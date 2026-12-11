@@ -34,6 +34,7 @@ import AccountInitPanel from './components/common/accounts/AccountInitPanel';
 import AccountSwitcherOverlay from './components/common/accounts/AccountSwitcherOverlay';
 import TelegramIncomingCall from './components/chat/telegram/quick/TelegramIncomingCall';
 import { UpdateNotification } from './components/common/notifications/UpdateNotification';
+import { SupportReportModal } from './components/common/support/SupportReportForm';
 import { useAppStore } from './store/app/appStore';
 import { useAccountStore } from './store/accounts/accountStore';
 import { useChatStore } from './store/chat/chatStore';
@@ -2065,6 +2066,7 @@ export default function App() {
 
       {/* Auto-update notification - bottom-right corner */}
       <UpdateNotification />
+      <SupportReportModal />
       <AccountSwitcherOverlay />
       {/* Incoming Telegram call: decline / open chat (Zago Care cannot answer the call yet) */}
       <TelegramIncomingCall />

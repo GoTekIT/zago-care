@@ -360,6 +360,42 @@ export interface PluginsIpc {
   command: (pluginId: string, buttonId: string, context?: any) => PlResult<{ result: any }>;
 }
 
+export interface SystemDiagnostics {
+  appVersion: string;
+  platform: string;
+  arch: string;
+  archLabel: string;
+  osLabel: string;
+  osRelease: string;
+  cpuModel: string;
+  cpuCores: number;
+  totalMemoryGB: string;
+  freeMemoryGB: string;
+  hostname: string;
+  electronVersion: string;
+  nodeVersion: string;
+  locale: string;
+  uptimeMinutes: number;
+}
+
+export interface SupportReportPayload {
+  reporterName: string;
+  contact?: string;
+  department?: string;
+  category: string;
+  severity: 'critical' | 'high' | 'medium' | 'low';
+  errorCode?: string;
+  title: string;
+  description: string;
+  stepsToReproduce?: string;
+  includeLogs?: boolean;
+  workspaceMode?: string;
+  activeChannels?: string;
+  currentView?: string;
+}
+
+export type UpdateSourceMode = 'auto' | 'gotekit' | 'gomediait';
+
 declare global {
   interface Window {
     electronAPI: {
@@ -869,11 +905,18 @@ declare global {
         (channel: string, callback: (...args: any[]) => void): () => void;
       };
       removeAllListeners: (channel: string) => void;
+      arch?: string;
       update: {
-        check:    () => void;
-        download: () => void;
-        install:  () => void;
+        check:         () => void;
+        download:      () => void;
+        install:       () => void;
         rendererReady?: () => void;
+        getConfig?:    () => Promise<{ source: UpdateSourceMode; activeRepo: string; lastCheckedAt: number | null; intervalMinutes: number }>;
+        setSource?:    (source: UpdateSourceMode) => Promise<{ success: boolean; source: UpdateSourceMode; activeRepo: string }>;
+      };
+      support?: {
+        getDiagnostics:   () => Promise<{ success: boolean; system: SystemDiagnostics; recentErrorCount: number; recentLogsPreview: string }>;
+        submitLarkReport: (payload: SupportReportPayload) => Promise<{ success: boolean; ticketId?: string; sentAt?: string; error?: string }>;
       };
       logs: {
         getBuffer: () => Promise<{ ts: number; level: string; msg: string }[]>;

@@ -1034,12 +1034,11 @@ export default function TopBar() {
                 </div>
               </button>
 
-              {/* Report a bug */}
+              {/* Report a bug — opens Lark Support Form modal directly */}
               <button
                 onClick={() => {
                   setMoreOpen(false);
-                  window.dispatchEvent(new CustomEvent('nav:view', { detail: { view: 'settings' } }));
-                  setTimeout(() => window.dispatchEvent(new CustomEvent('nav:settings', { detail: { tab: 'introduction', subtab: 'bugreport' } })), 80);
+                  window.dispatchEvent(new CustomEvent('support:openForm'));
                 }}
                 className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-foreground/80 hover:bg-muted hover:text-red-400 transition-colors text-left border-t border-border/50"
               >

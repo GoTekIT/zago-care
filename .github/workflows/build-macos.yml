@@ -152,7 +152,7 @@ jobs:
             release-files/latest-mac.yml
       - uses: softprops/action-gh-release@v2
         with:
-          repository: gomediait/zago-full-app
+          repository: ${{ github.repository }}
           tag_name: ${{ steps.prep.outputs.tag }}
           name: "Zago Care ${{ steps.prep.outputs.tag }}"
           files: release-files/*

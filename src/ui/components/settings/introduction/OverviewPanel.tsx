@@ -10,7 +10,7 @@ import { Badge, BulletList, Card, SectionTitle } from './introUi';
 import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
 
-const RELEASES_URL = 'https://github.com/gomediait/zago-full-app/releases';
+const RELEASES_URL = 'https://github.com/GoTekIT/zago-care/releases';
 
 type InfoItem = { icon: React.ReactNode; title: string; desc: string };
 

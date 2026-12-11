@@ -315,7 +315,7 @@ jobs:
       - name: 🚀 Publish Zago Care Release (Windows + macOS Intel + macOS M+)
         uses: softprops/action-gh-release@v2
         with:
-          repository: gomediait/zago-full-app
+          repository: ${{ github.repository }}
           tag_name: ${{ needs.resolve-tag.outputs.tag }}
           name: "Zago Care ${{ needs.resolve-tag.outputs.tag }}"
           files: release-files/*

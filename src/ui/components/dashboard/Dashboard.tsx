@@ -156,7 +156,7 @@ export default function Dashboard() {
         >{trx('<0/> Đăng nhập dành cho nhân viên', { 0: <UserIcon className="w-4 h-4 inline" /> })}
         </button>
         <button
-          onClick={() => ipc.shell?.openExternal(SUPPORT_GITHUB_URL)}
+          onClick={() => window.dispatchEvent(new CustomEvent('support:openForm'))}
           className="flex items-center gap-1.5 text-xs text-sky-400 hover:text-sky-300 transition-colors mt-2"
         >
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -308,8 +308,8 @@ export default function Dashboard() {
           {/* Support button - always visible */}
           <div className="relative group">
             <button
-                onClick={() => ipc.shell?.openExternal(SUPPORT_GITHUB_URL)}
-                className="flex text-white items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-600 transition-colors"
+                onClick={() => window.dispatchEvent(new CustomEvent('support:openForm'))}
+                className="flex text-white items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-primary hover:bg-primary-hover transition-colors"
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>

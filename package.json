@@ -12,6 +12,7 @@
     "build:electron": "tsc -p tsconfig.electron.json",
     "build:renderer": "vite build",
     "rebuild:native": "node scripts/rebuild-native.js",
+    "sync:upstream": "node scripts/sync-upstream-deplao.js",
     "production": "npm run build:bridge-e2ee && tsc -p tsconfig.electron.prod.json && node scripts/strip-console.js && npm run build:renderer && npm run rebuild:native && electron-builder --publish never"
   },
   "author": "Go Media Vietnam <info@gonetwork.vn>",
@@ -105,8 +106,8 @@
     "publish": [
       {
         "provider": "github",
-        "owner": "gomediait",
-        "repo": "zago-full-app"
+        "owner": "GoTekIT",
+        "repo": "zago-care"
       }
     ],
     "extraResources": [

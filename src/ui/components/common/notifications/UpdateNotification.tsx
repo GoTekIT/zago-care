@@ -9,10 +9,12 @@ import { trx } from '@/lib/i18n/trx';
 const DOWNLOAD_STALL_TIMEOUT_MS = 45_000;
 const APP_VERSION: string = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '?';
 
+const DEFAULT_RELEASE_REPO = 'GoTekIT/zago-care';
+
 /** Fetch aggregated release notes from GitHub for all versions between current and target */
-async function fetchAggregatedNotes(currentVersion: string, targetVersion: string): Promise<string> {
+async function fetchAggregatedNotes(currentVersion: string, targetVersion: string, repoSlug = DEFAULT_RELEASE_REPO): Promise<string> {
   try {
-    const res = await fetch(`https://api.github.com/repos/gomediait/zago-full-app/releases?per_page=30`);
+    const res = await fetch(`https://api.github.com/repos/${repoSlug}/releases?per_page=30`);
     if (!res.ok) return '';
     const releases: any[] = await res.json();
 
@@ -72,6 +74,9 @@ export function UpdateNotification() {
   const stallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isLight = useAppStore(s => s.theme) === 'light';
   const isMac = platform === 'darwin';
+  const currentArch = updateInfo?.arch || (window as any).electronAPI?.arch || 'arm64';
+  const isAppleSilicon = currentArch === 'arm64';
+  const releaseRepo = updateInfo?.repo || DEFAULT_RELEASE_REPO;
   const [aggregatedNotes, setAggregatedNotes] = useState('');
   const [notesLoading, setNotesLoading] = useState(false);
 
@@ -87,7 +92,7 @@ export function UpdateNotification() {
         : updateInfo.releaseNotes)
       : '';
     setNotesLoading(true);
-    fetchAggregatedNotes(APP_VERSION, updateInfo.version)
+    fetchAggregatedNotes(APP_VERSION, updateInfo.version, updateInfo.repo || DEFAULT_RELEASE_REPO)
       .then((notes) => {
         if (alive) setAggregatedNotes(notes || (typeof updaterNotes === 'string' ? updaterNotes : String(updaterNotes)));
       })
@@ -220,13 +225,13 @@ export function UpdateNotification() {
                   {tr('macOS không hỗ trợ cập nhật tự động. Vui lòng tải bản mới nhất về cài đặt:')}
                 </p>
                 <div className="flex gap-2">
-                  <a href={`https://github.com/gomediait/zago-full-app/releases/latest/download/Zago-Care-${updateInfo.version}-arm64.dmg`} target="_blank" rel="noopener noreferrer" onClick={dismiss}
-                    className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors no-underline">
-                    Apple Silicon (M)
+                  <a href={`https://github.com/${releaseRepo}/releases/latest/download/Zago-Care-${updateInfo.version}-arm64.dmg`} target="_blank" rel="noopener noreferrer" onClick={dismiss}
+                    className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-medium transition-colors no-underline ${isAppleSilicon ? 'bg-primary hover:bg-primary-hover text-primary-foreground' : 'bg-accent hover:bg-accent/80 text-foreground'}`}>
+                    Apple Silicon (M+){isAppleSilicon ? ' ★' : ''}
                   </a>
-                  <a href={`https://github.com/gomediait/zago-full-app/releases/latest/download/Zago-Care-${updateInfo.version}-x64.dmg`} target="_blank" rel="noopener noreferrer" onClick={dismiss}
-                    className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl bg-accent hover:bg-accent text-foreground text-sm font-medium transition-colors no-underline">
-                    Intel Mac
+                  <a href={`https://github.com/${releaseRepo}/releases/latest/download/Zago-Care-${updateInfo.version}-x64.dmg`} target="_blank" rel="noopener noreferrer" onClick={dismiss}
+                    className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-medium transition-colors no-underline ${!isAppleSilicon ? 'bg-primary hover:bg-primary-hover text-primary-foreground' : 'bg-accent hover:bg-accent/80 text-foreground'}`}>
+                    Intel Mac{!isAppleSilicon ? ' ★' : ''}
                   </a>
                 </div>
                 <button onClick={() => { startDownload(); }}
@@ -296,13 +301,13 @@ export function UpdateNotification() {
               </button>
               {isMac ? (
                 <div className="flex-1 flex gap-1">
-                  <a href={`https://github.com/gomediait/zago-full-app/releases/latest/download/Zago-Care-${updateInfo.version}-arm64.dmg`} target="_blank" rel="noopener noreferrer" onClick={dismiss}
-                    className="flex-1 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium text-center no-underline">ARM (chip M+)</a>
-                  <a href={`https://github.com/gomediait/zago-full-app/releases/latest/download/Zago-Care-${updateInfo.version}-x64.dmg`} target="_blank" rel="noopener noreferrer" onClick={dismiss}
+                  <a href={`https://github.com/${releaseRepo}/releases/latest/download/Zago-Care-${updateInfo.version}-arm64.dmg`} target="_blank" rel="noopener noreferrer" onClick={dismiss}
+                    className="flex-1 py-2 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-medium text-center no-underline">ARM (chip M+)</a>
+                  <a href={`https://github.com/${releaseRepo}/releases/latest/download/Zago-Care-${updateInfo.version}-x64.dmg`} target="_blank" rel="noopener noreferrer" onClick={dismiss}
                     className="flex-1 py-2 rounded-xl bg-accent hover:bg-accent text-foreground text-xs font-medium text-center no-underline">Intel</a>
                 </div>
               ) : (
-                <a href={`https://github.com/gomediait/zago-full-app/releases/tag/v${updateInfo.version}`} target="_blank" rel="noopener noreferrer"
+                <a href={`https://github.com/${releaseRepo}/releases/tag/v${updateInfo.version}`} target="_blank" rel="noopener noreferrer"
                   className="flex-1 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium text-center no-underline">
                   {tr('Tải thủ công')}
                 </a>

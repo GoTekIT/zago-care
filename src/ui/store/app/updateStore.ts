@@ -3,6 +3,8 @@ import { create } from 'zustand';
 export interface UpdateInfo {
   version: string;
   releaseNotes?: string | Array<{ note: string }>;
+  repo?: string;
+  arch?: string;
 }
 
 export interface ProgressInfo {

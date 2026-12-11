@@ -562,12 +562,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
     translate: (params: { text: string; to: string; manual?: boolean }) => ipcRenderer.invoke('chat:translate', params),
   },
 
-  // ─── Auto-update ─────────────────────────────────────────────────
+  // ─── Auto-update (Realtime + Dual-Repo: GoTekIT / gomediait) ─────
+  arch: process.arch,
   update: {
     check:         () => ipcRenderer.send('update:check'),
     download:      () => ipcRenderer.send('update:download'),
     install:       () => ipcRenderer.send('update:install'),
     rendererReady: () => ipcRenderer.send('update:renderer-ready'),
+    getConfig:     () => ipcRenderer.invoke('update:getConfig'),
+    setSource:     (source: 'auto' | 'gotekit' | 'gomediait') => ipcRenderer.invoke('update:setSource', source),
+  },
+
+  // ─── Support & Lark Bug Report Webhook ───────────────────────────
+  support: {
+    getDiagnostics:   () => ipcRenderer.invoke('support:getDiagnostics'),
+    submitLarkReport: (payload: any) => ipcRenderer.invoke('support:submitLarkReport', payload),
   },
 
   // ─── Log (Logger) ─────────────────────────────────────────────────
@@ -1174,6 +1183,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       'update:available',
       'update:progress',
       'update:downloaded',
+      'update:not-available',
+      'update:checked',
       'update:error',
       'app:openThread',
       'app:openChatLink',

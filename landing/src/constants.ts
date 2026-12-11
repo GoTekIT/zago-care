@@ -8,7 +8,7 @@
 /** Phiên bản hiện tại — đồng bộ với package.json root */
 export const APP_VERSION = '2.0.0';
 
-const GH_RELEASES = 'https://github.com/gomediait/zago-full-app/releases';
+const GH_RELEASES = 'https://github.com/GoTekIT/zago-care/releases';
 const GH_LATEST   = `${GH_RELEASES}/latest/download`;
 
 /** Trang releases GitHub */

@@ -17,6 +17,7 @@ docs/*
 !docs/fbchat-v*-vendor-manifest.json
 scripts/*
 !scripts/merge-latest-mac-yml.js
+!scripts/sync-upstream-deplao.js
 .vscode/
 src/__tests__/*
 src/.tmp-go-build-cache/*

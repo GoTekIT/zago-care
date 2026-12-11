@@ -84,7 +84,7 @@ jobs:
         if: github.event.inputs.publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          repository: gomediait/zago-full-app
+          repository: ${{ github.repository }}
           tag_name: ${{ steps.get_tag.outputs.tag }}
           name: "Zago Care ${{ steps.get_tag.outputs.tag }}"
           files: |

@@ -36,6 +36,8 @@ import { registerPluginIpc } from './ipc/plugins/pluginIpc';
 import { registerI18nIpc } from './ipc/i18n/i18nIpc';
 import { registerChatIpc } from './ipc/chat/chatIpc';
 import { registerCloudflareIpc } from './ipc/cloud/cloudflareIpc';
+import { registerSupportIpc } from './ipc/support/supportIpc';
+import { setupRealtimeUpdater } from './app/realtimeUpdater';
 import ApiPlatform from '../src/services/api/ApiPlatform';
 import WorkspaceManager from '../src/utils/app/WorkspaceManager';
 import HttpConnectionManager from '../src/services/http/HttpConnectionManager';
@@ -1703,6 +1705,7 @@ app.whenReady().then(async () => {
   registerEmployeeIpc();
   registerRelayIpc();
   registerWorkspaceIpc(mainWindow);
+  registerSupportIpc();
   registerFacebookIpc();
   registerTelegramIpc();
   registerTelegramUserIpc();
@@ -1892,72 +1895,8 @@ app.whenReady().then(async () => {
   });
   console.log('[MediaCleanup] Scheduler initialized - runs daily at 3:00 AM');
 
-  // Check for updates: wait for the renderer to be ready first
-  if (!isDev) {
-    autoUpdater.autoDownload = false;
-    autoUpdater.autoInstallOnAppQuit = false;
-
-    // Wait for the renderer to finish loading before checking for updates (avoids a race condition)
-    // IPC: the renderer reports it is ready to receive update events
-    ipcMain.once('update:renderer-ready', () => {
-      console.log('[AutoUpdate] Renderer ready — checking for updates');
-      autoUpdater.checkForUpdates();
-    });
-    // Fallback: if the renderer does not report back after 10s, check on its own
-    setTimeout(() => {
-      autoUpdater.checkForUpdates();
-    }, 10_000);
-    setInterval(() => autoUpdater.checkForUpdates(), 4 * 60 * 60 * 1000);
-
-    autoUpdater.on('update-available', (info) => {
-      mainWindow?.webContents.send('update:available', {
-        version: info.version,
-        releaseNotes: info.releaseNotes,
-      });
-    });
-
-    autoUpdater.on('download-progress', (progress) => {
-      mainWindow?.webContents.send('update:progress', {
-        percent: Math.round(progress.percent),
-        bytesPerSecond: progress.bytesPerSecond,
-        total: progress.total,
-        transferred: progress.transferred,
-      });
-    });
-
-    autoUpdater.on('update-downloaded', (info) => {
-      mainWindow?.webContents.send('update:downloaded', {
-        version: info.version,
-      });
-    });
-
-    autoUpdater.on('update-not-available', () => {
-      mainWindow?.webContents.send('update:not-available');
-    });
-
-    autoUpdater.on('error', (err) => {
-      console.error('[AutoUpdate] Error:', err.message);
-      mainWindow?.webContents.send('update:error', {
-        message: err.message,
-        platform: process.platform,
-      });
-    });
-  }
-
-  // IPC from the renderer: trigger check for update
-  ipcMain.on('update:check', () => {
-    if (!isDev) autoUpdater.checkForUpdates();
-  });
-
-  // IPC from the renderer: trigger download (user confirmed)
-  ipcMain.on('update:download', () => {
-    if (!isDev) autoUpdater.downloadUpdate();
-  });
-
-  // IPC from the renderer: install and restart
-  ipcMain.on('update:install', () => {
-    if (!isDev) autoUpdater.quitAndInstall(false, true);
-  });
+  // Realtime dual-repo auto-updater (GoTekIT/zago-care + gomediait/zago-full-app)
+  setupRealtimeUpdater(() => mainWindow, isDev);
 });
 
 app.on('window-all-closed', () => {

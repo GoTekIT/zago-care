@@ -1,0 +1,82 @@
+# ─── Auto-Sync Upstream babyvibe/deplao-builder → Zago Care ──────────────────
+# Tự động kiểm tra bản mới nhất từ https://github.com/babyvibe/deplao-builder.git,
+# merge sạch không làm mất bộ nhận diện thương hiệu Zago Care / Go Media Vietnam,
+# kiểm tra biên dịch Electron + Vite rồi tạo Pull Request để duyệt & phát hành.
+# ─────────────────────────────────────────────────────────────────────────────
+
+name: Sync Upstream Deplao
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+on:
+  schedule:
+    # Tự động kiểm tra mỗi thứ Hai lúc 09:00 giờ Việt Nam (02:00 UTC)
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+
+jobs:
+  sync-upstream:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: 📥 Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: 🟢 Setup Node.js 22.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: 🔍 Check for new upstream commits
+        id: check
+        run: |
+          git remote add upstream https://github.com/babyvibe/deplao-builder.git || git remote set-url upstream https://github.com/babyvibe/deplao-builder.git
+          git fetch upstream main --no-tags
+          BEHIND=$(git rev-list --count HEAD..upstream/main)
+          UP_VER=$(git show upstream/main:package.json | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.version)")
+          echo "behind=${BEHIND}" >> $GITHUB_OUTPUT
+          echo "upstream_version=${UP_VER}" >> $GITHUB_OUTPUT
+          echo "ℹ️ Behind upstream by ${BEHIND} commits (upstream v${UP_VER})"
+
+      - name: 🔀 Sync upstream & preserve Zago Care branding
+        if: steps.check.outputs.behind != '0'
+        run: |
+          BRANCH="sync/upstream-v${{ steps.check.outputs.upstream_version }}"
+          git checkout -B "$BRANCH"
+          node scripts/sync-upstream-deplao.js
+
+      - name: 📦 Verify dependencies & production compilation
+        if: steps.check.outputs.behind != '0'
+        run: |
+          npm ci --legacy-peer-deps
+          npx tsc -p tsconfig.electron.prod.json
+          NODE_ENV=production BUILD_TARGET=production npx vite build
+
+      - name: 📬 Commit & open Pull Request for review
+        if: steps.check.outputs.behind != '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="sync/upstream-v${{ steps.check.outputs.upstream_version }}"
+          git config user.name "Zago Care Sync Bot"
+          git config user.email "info@gonetwork.vn"
+          git add -A
+          git add -f scripts/merge-latest-mac-yml.js scripts/sync-upstream-deplao.js
+          git commit -m "chore(sync): merge upstream deplao-builder v${{ steps.check.outputs.upstream_version }} (Zago Care branding preserved)"
+          git push -f origin "$BRANCH"
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "🔄 Sync upstream deplao-builder v${{ steps.check.outputs.upstream_version }} vào Zago Care" \
+            --body "Tự động đồng bộ **${{ steps.check.outputs.behind }}** commit mới từ \`babyvibe/deplao-builder v${{ steps.check.outputs.upstream_version }}\`.\n\n- ✅ Đã bảo toàn bộ nhận diện **Zago Care / Go Media Vietnam**, icon, bảng màu, Landing Page, Lark Support Webhook và Dual-Repo Realtime Updater.\n- ✅ Đã kiểm thử biên dịch \`tsc\` Electron prod + \`vite build\` thành công.\n\n👉 Sau khi merge vào \`main\`, gắn tag phiên bản mới (vd \`v2.1.0\`) để tự động build & phát hành đồng thời **Windows x64 + macOS Intel x64 + macOS Apple Silicon (M+)**." \
+            || echo "PR already exists for $BRANCH"

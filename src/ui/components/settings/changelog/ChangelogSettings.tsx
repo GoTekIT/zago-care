@@ -1,9 +1,9 @@
-﻿import React, { useState } from 'react';
+﻿import React, { useEffect, useState } from 'react';
 import { BugIcon, ChevronDownIcon, LightningIcon, LockIcon, SparklesIcon, TrashIcon} from '@/components/common/icons';
 import { Button } from '@/components/ui';
 import { SettingsPage } from '../settingsUi';
 import { useUpdateStore } from '@/store/app/updateStore';
-import ipc from '@/lib/ipc';
+import ipc, { type UpdateSourceMode } from '@/lib/ipc';
 import { tr } from '../../../../shared/i18n';
 
 interface VersionEntry {
@@ -2210,9 +2210,43 @@ export default function ChangelogSettings() {
   const [expandedVersions, setExpandedVersions] = useState<Set<string>>(
     new Set([CHANGELOG[0]?.version]) // expand latest by default
   );
+  const [updateSource, setUpdateSource] = useState<UpdateSourceMode>('auto');
+  const [activeRepo, setActiveRepo] = useState<string>('GoTekIT/zago-care');
+  const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
+  const [intervalMinutes, setIntervalMinutes] = useState<number>(15);
+
+  useEffect(() => {
+    let alive = true;
+    ipc.update?.getConfig?.().then((cfg) => {
+      if (!alive || !cfg) return;
+      setUpdateSource(cfg.source);
+      setActiveRepo(cfg.activeRepo);
+      setLastCheckedAt(cfg.lastCheckedAt);
+      setIntervalMinutes(cfg.intervalMinutes || 15);
+    }).catch(() => {});
+
+    const offChecked = ipc.on?.('update:checked', (info: any) => {
+      if (!alive || !info) return;
+      if (info.source) setUpdateSource(info.source);
+      if (info.activeRepo) setActiveRepo(info.activeRepo);
+      if (info.checkedAt) setLastCheckedAt(info.checkedAt);
+    });
+    return () => {
+      alive = false;
+      offChecked?.();
+    };
+  }, []);
 
   const handleCheckUpdate = () => {
     ipc.update?.check();
+  };
+
+  const handleSourceChange = async (next: UpdateSourceMode) => {
+    setUpdateSource(next);
+    try {
+      const res = await ipc.update?.setSource?.(next);
+      if (res?.activeRepo) setActiveRepo(res.activeRepo);
+    } catch {}
   };
 
   const toggle = (version: string) => {
@@ -2247,6 +2281,31 @@ export default function ChangelogSettings() {
       )}
     >
       <div className="space-y-3">
+        {/* Realtime dual-repo update channel selector */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/25 bg-primary/5 px-4 py-3 text-xs">
+          <div className="space-y-0.5">
+            <p className="font-semibold text-foreground">
+              {tr('Cập nhật tự động Realtime (mỗi {{v1}} phút)', { v1: intervalMinutes })}
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              {tr('Nguồn đang hoạt động:')} <code className="font-mono text-primary">{activeRepo}</code>
+              {lastCheckedAt ? ` · ${tr('Kiểm tra lúc')} ${new Date(lastCheckedAt).toLocaleTimeString('vi-VN')}` : ''}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-[11px] text-muted-foreground">{tr('Kênh cập nhật:')}</label>
+            <select
+              value={updateSource}
+              onChange={(e) => handleSourceChange(e.target.value as UpdateSourceMode)}
+              className="rounded-lg border border-input bg-card px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:border-primary"
+            >
+              <option value="auto">{tr('Tự động (GoTekIT + GoMediaIT)')}</option>
+              <option value="gotekit">GoTekIT / zago-care</option>
+              <option value="gomediait">gomediait / zago-full-app</option>
+            </select>
+          </div>
+        </div>
+
         {CHANGELOG.map((entry, idx) => {
           const isExpanded = expandedVersions.has(entry.version);
           const typeStyle = TYPE_STYLES[entry.type];

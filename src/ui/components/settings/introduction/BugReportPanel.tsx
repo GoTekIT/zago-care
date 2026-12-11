@@ -2,6 +2,7 @@ import React from 'react';
 import ipc from '@/lib/ipc';
 import { ActivityIcon, AlertIcon, BookIcon, BugIcon, CheckIcon, ClipboardListIcon, CloseIcon, EditIcon, LightningIcon, LinkIcon, SearchIcon, StarIcon, UsersIcon, WifiIcon } from '@/components/common/icons';
 import { BulletList, Card, SectionTitle, StepList } from './introUi';
+import { SupportReportForm } from '@/components/common/support/SupportReportForm';
 import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
 
@@ -20,6 +21,11 @@ export function BugReportPanel() {
           </p>
         </div>
       </div>
+
+      <Card>
+        <SectionTitle>{trx('<0/> Gửi yêu cầu hỗ trợ & Báo lỗi trực tiếp (Lark Bot)', { 0: <BugIcon className="w-4 h-4 inline" /> })}</SectionTitle>
+        <SupportReportForm />
+      </Card>
 
       <div className="flex justify-center gap-2">
         <button
