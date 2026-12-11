@@ -6,7 +6,7 @@
 // ──────────────────────────────────────────────────────────────
 
 /** Phiên bản hiện tại — đồng bộ với package.json root */
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '2.0.0';
 
 const GH_RELEASES = 'https://github.com/gomediait/zago-full-app/releases';
 const GH_LATEST   = `${GH_RELEASES}/latest/download`;
@@ -18,13 +18,13 @@ export const RELEASES_URL = GH_RELEASES;
 export const GITHUB_URL = 'https://gonetwork.vn';
 
 /** Windows — NSIS installer */
-export const DOWNLOAD_FILENAME      = `Zago Care-Setup-${APP_VERSION}.exe`;
+export const DOWNLOAD_FILENAME      = `Zago-Care-Setup-${APP_VERSION}.exe`;
 export const DOWNLOAD_URL           = RELEASES_URL;
 
-/** macOS — Apple Silicon (M1/M2/M3) */
-export const DOWNLOAD_FILENAME_MAC_ARM64 = `Zago Care-${APP_VERSION}-arm64.dmg`;
+/** macOS — Apple Silicon (M1/M2/M3/M4+) */
+export const DOWNLOAD_FILENAME_MAC_ARM64 = `Zago-Care-${APP_VERSION}-arm64.dmg`;
 export const DOWNLOAD_URL_MAC_ARM64      = RELEASES_URL;
 
 /** macOS — Intel (x64) */
-export const DOWNLOAD_FILENAME_MAC_X64 = `Zago Care-${APP_VERSION}.dmg`;
+export const DOWNLOAD_FILENAME_MAC_X64 = `Zago-Care-${APP_VERSION}-x64.dmg`;
 export const DOWNLOAD_URL_MAC_X64      = RELEASES_URL;

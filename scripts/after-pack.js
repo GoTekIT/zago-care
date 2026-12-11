@@ -1,12 +1,12 @@
 /**
- * after-pack.js — runs after electron-builder packs the app.
+ * after-pack.js - runs after electron-builder packs the app.
  *
  * On Windows: uses rcedit to embed the correct icon and version metadata
  * into the main Electron executable, because electron-builder's built-in
  * icon injection requires signAndEditExecutable=true (which also triggers
  * code signing). This script provides the icon embedding without signing.
  *
- * On macOS/Linux: no action needed — icons are handled by the bundle format.
+ * On macOS/Linux: no action needed - icons are handled by the bundle format.
  */
 
 'use strict';
@@ -42,9 +42,11 @@ module.exports = async function afterPack(context) {
       icon: iconPath,
       'version-string': {
         ProductName:      pkg.build.productName || pkg.name,
-        FileDescription:  pkg.description || pkg.name,
-        CompanyName:      'gomediait',
-        LegalCopyright:   `Copyright © ${new Date().getFullYear()} gomediait`,
+        // Tên hiện ở Task Manager, Ứng dụng khởi động, Trình trộn âm lượng, hộp thoại tường lửa: giữ ngắn "Deplao"
+        // (trước đây là cả câu mô tả trong package.json). Dev: scripts/patch-electron-icon.js cũng dùng productName.
+        FileDescription:  pkg.build.productName || pkg.name,
+        CompanyName:      'Go Media Vietnam',
+        LegalCopyright:   `Copyright © ${new Date().getFullYear()} Go Media Vietnam`,
         OriginalFilename: `${productName}.exe`,
       },
       'file-version':    pkg.version,
@@ -54,7 +56,7 @@ module.exports = async function afterPack(context) {
     console.log(`[after-pack] ✅ Icon & version metadata embedded into ${productName}.exe`);
   } catch (err) {
     console.error('[after-pack] ❌ rcedit failed:', err.message);
-    // Non-fatal — build continues without icon embed
+    // Non-fatal - build continues without icon embed
   }
 };
 

@@ -1,6 +1,8 @@
-# ─── Build Deplao — Windows + macOS cùng lúc ─────────────────────────────────
-# Workflow tổng hợp: trigger cả 2 job song song, publish lên cùng 1 Release tag
-# ─────────────────────────────────────────────────────────────────────────────
+# ─── Build Zago Care — Windows (x64) + macOS Apple Silicon (arm64) + macOS Intel (x64) ───
+# Builds all 3 native targets in parallel (each with its own native Go E2EE bridge &
+# better-sqlite3 binary), merges latest-mac.yml for arm64 + x64 without conflict, and
+# publishes all installers atomically to a single GitHub Release on gomediait/zago-full-app.
+# ────────────────────────────────────────────────────────────────────────────────────────
 
 name: Build All Platforms
 
@@ -22,7 +24,7 @@ on:
           - 'false'
           - 'true'
       tag_name:
-        description: 'Tag cho release (vd: v26.4.0). Bỏ trống = tự lấy từ package.json'
+        description: 'Tag cho release (vd: v2.0.0). Bỏ trống = tự lấy từ package.json'
         required: false
         default: ''
         type: string
@@ -31,15 +33,12 @@ on:
     tags:
       - 'v*'
 
-# ─── SECRETS cần cấu hình ────────────────────────────────────────────────────
-#   GH_TOKEN — GitHub Personal Access Token (repo scope)
-
 jobs:
   # ═══════════════════════════════════════════════════════════════════════════
-  # Resolve tag một lần — chia sẻ cho cả 2 job build
+  # Resolve release tag once and share across all platform builds
   # ═══════════════════════════════════════════════════════════════════════════
   resolve-tag:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.get_tag.outputs.tag }}
       should_publish: ${{ steps.get_tag.outputs.should_publish }}
@@ -66,16 +65,18 @@ jobs:
           echo "✅ Tag: ${TAG} | Publish: ${SHOULD_PUBLISH}"
 
   # ═══════════════════════════════════════════════════════════════════════════
-  # Windows (x64)
+  # 1. Windows (x64)
   # ═══════════════════════════════════════════════════════════════════════════
   build-windows:
     needs: resolve-tag
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
 
     steps:
       - name: 📥 Checkout code
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: 🟢 Setup Node.js 22.x
         uses: actions/setup-node@v4
@@ -83,8 +84,17 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
+      - name: 🐹 Setup Go (for Facebook E2EE bridge)
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+
       - name: 📦 Install dependencies
         run: npm ci --legacy-peer-deps
+
+      - name: 🔐 Build Facebook E2EE bridge (Windows x64)
+        run: node scripts/build-bridge-e2ee.js --skip-tests
 
       - name: 🏗️ Compile TypeScript (electron)
         run: npx tsc -p tsconfig.electron.prod.json
@@ -94,38 +104,36 @@ jobs:
         env:
           NODE_ENV: production
           BUILD_TARGET: production
+
+      - name: 🔧 Rebuild native modules for Electron
+        run: npm run rebuild:native
 
       - name: 📦 Build Windows app (x64)
         run: npx electron-builder --win --x64 --publish never
 
-      - name: 🚀 Publish Windows → GitHub Releases
-        if: needs.resolve-tag.outputs.should_publish == 'true'
-        uses: softprops/action-gh-release@v2
+      - name: 📤 Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
         with:
-          repository: gomediait/zago-full-app
-          tag_name: ${{ needs.resolve-tag.outputs.tag }}
-          name: "Zago App ${{ needs.resolve-tag.outputs.tag }}"
-          files: |
+          name: windows-x64-artifacts
+          path: |
             dist-electron-build/*.exe
             dist-electron-build/*.blockmap
             dist-electron-build/latest.yml
-          token: ${{ secrets.GITHUB_TOKEN }}
-          draft: false
-          prerelease: false
-          make_latest: false
-          fail_on_unmatched_files: false
+          retention-days: 7
 
   # ═══════════════════════════════════════════════════════════════════════════
-  # macOS (arm64 — Apple Silicon)
+  # 2. macOS Apple Silicon (M1/M2/M3/M4+ — arm64)
   # ═══════════════════════════════════════════════════════════════════════════
   build-mac-arm64:
     needs: resolve-tag
-    runs-on: macos-14
-    timeout-minutes: 30
+    runs-on: macos-15
+    timeout-minutes: 35
 
     steps:
       - name: 📥 Checkout code
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: 🟢 Setup Node.js 22.x
         uses: actions/setup-node@v4
@@ -133,8 +141,19 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
+      - name: 🐹 Setup Go (for Facebook E2EE bridge)
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+
       - name: 📦 Install dependencies
         run: npm ci --legacy-peer-deps
+
+      - name: 🧹 Remove Windows bridge binaries & build native macOS arm64 bridge
+        run: |
+          rm -f src/bridge-e2ee/build/*.exe
+          node scripts/build-bridge-e2ee.js --skip-tests
 
       - name: 🏗️ Compile TypeScript (electron)
         run: npx tsc -p tsconfig.electron.prod.json
@@ -145,23 +164,163 @@ jobs:
           NODE_ENV: production
           BUILD_TARGET: production
 
-      - name: 📦 Build macOS app (arm64)
-        run: npx electron-builder --mac --arm64 --publish never
+      - name: 🔧 Rebuild native modules for Electron (arm64)
+        run: npm run rebuild:native
 
-      - name: 🚀 Publish macOS → GitHub Releases
-        if: needs.resolve-tag.outputs.should_publish == 'true'
+      - name: 🛡️ Giảm lỗi hdiutil (tắt XProtect)
+        run: |
+          sudo pkill -9 XProtect >/dev/null 2>&1 || true
+          for i in $(seq 1 20); do pgrep XProtect >/dev/null || break; sleep 3; done
+
+      - name: 📦 Build macOS app (Apple Silicon arm64)
+        run: |
+          for attempt in 1 2 3; do
+            if npx electron-builder --mac --arm64 --publish never; then exit 0; fi
+            echo "::warning::Đóng gói macOS arm64 lỗi lần ${attempt}/3 (hdiutil), thử lại..."
+            for v in /Volumes/Zago*; do [ -d "$v" ] && hdiutil detach "$v" -force || true; done
+            sudo pkill -9 XProtect >/dev/null 2>&1 || true
+            sleep 20
+          done
+          exit 1
+
+      - name: 📤 Upload macOS arm64 build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-artifacts
+          path: |
+            dist-electron-build/*-arm64.dmg
+            dist-electron-build/*-arm64.dmg.blockmap
+            dist-electron-build/*-arm64.zip
+            dist-electron-build/*-arm64.zip.blockmap
+            dist-electron-build/latest-mac.yml
+          retention-days: 7
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # 3. macOS Intel (x64)
+  # ═══════════════════════════════════════════════════════════════════════════
+  build-mac-x64:
+    needs: resolve-tag
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: 🟢 Setup Node.js 22.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: 🐹 Setup Go (for Facebook E2EE bridge)
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: 📦 Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: 🧹 Remove Windows bridge binaries & build native macOS x64 bridge
+        run: |
+          rm -f src/bridge-e2ee/build/*.exe
+          node scripts/build-bridge-e2ee.js --skip-tests
+
+      - name: 🏗️ Compile TypeScript (electron)
+        run: npx tsc -p tsconfig.electron.prod.json
+
+      - name: 🏗️ Build renderer (Vite)
+        run: npx vite build
+        env:
+          NODE_ENV: production
+          BUILD_TARGET: production
+
+      - name: 🔧 Rebuild native modules for Electron (x64)
+        run: npm run rebuild:native
+
+      - name: 🛡️ Giảm lỗi hdiutil (tắt XProtect)
+        run: |
+          sudo pkill -9 XProtect >/dev/null 2>&1 || true
+          for i in $(seq 1 20); do pgrep XProtect >/dev/null || break; sleep 3; done
+
+      - name: 📦 Build macOS app (Intel x64)
+        run: |
+          for attempt in 1 2 3; do
+            if npx electron-builder --mac --x64 --publish never; then exit 0; fi
+            echo "::warning::Đóng gói macOS x64 lỗi lần ${attempt}/3 (hdiutil), thử lại..."
+            for v in /Volumes/Zago*; do [ -d "$v" ] && hdiutil detach "$v" -force || true; done
+            sudo pkill -9 XProtect >/dev/null 2>&1 || true
+            sleep 20
+          done
+          exit 1
+
+      - name: 📤 Upload macOS x64 build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-x64-artifacts
+          path: |
+            dist-electron-build/*-x64.dmg
+            dist-electron-build/*-x64.dmg.blockmap
+            dist-electron-build/*-x64.zip
+            dist-electron-build/*-x64.zip.blockmap
+            dist-electron-build/latest-mac.yml
+          retention-days: 7
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # 4. Merge latest-mac.yml (arm64 + x64) & Atomic GitHub Release Publish
+  # ═══════════════════════════════════════════════════════════════════════════
+  publish-release:
+    needs: [resolve-tag, build-windows, build-mac-arm64, build-mac-x64]
+    if: needs.resolve-tag.outputs.should_publish == 'true'
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: 📥 Checkout code (for merge script)
+        uses: actions/checkout@v4
+
+      - name: 🟢 Setup Node.js 22.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 📥 Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: 🔀 Merge latest-mac.yml (arm64 + x64) & collect release files
+        run: |
+          mkdir -p release-files
+          cp release-artifacts/windows-x64-artifacts/* release-files/
+          cp release-artifacts/macos-arm64-artifacts/*.dmg release-files/ || true
+          cp release-artifacts/macos-arm64-artifacts/*.zip release-files/ || true
+          cp release-artifacts/macos-arm64-artifacts/*.blockmap release-files/ || true
+          cp release-artifacts/macos-x64-artifacts/*.dmg release-files/ || true
+          cp release-artifacts/macos-x64-artifacts/*.zip release-files/ || true
+          cp release-artifacts/macos-x64-artifacts/*.blockmap release-files/ || true
+
+          node scripts/merge-latest-mac-yml.js \
+            release-artifacts/macos-arm64-artifacts/latest-mac.yml \
+            release-artifacts/macos-x64-artifacts/latest-mac.yml \
+            release-files/latest-mac.yml
+
+          echo "=== Final release files ==="
+          ls -lh release-files/
+          echo "=== Merged latest-mac.yml ==="
+          cat release-files/latest-mac.yml
+
+      - name: 🚀 Publish Zago Care Release (Windows + macOS Intel + macOS M+)
         uses: softprops/action-gh-release@v2
         with:
           repository: gomediait/zago-full-app
           tag_name: ${{ needs.resolve-tag.outputs.tag }}
-          name: "Zago App ${{ needs.resolve-tag.outputs.tag }}"
-          files: |
-            dist-electron-build/*.dmg
-            dist-electron-build/*.blockmap
-            dist-electron-build/latest-mac.yml
+          name: "Zago Care ${{ needs.resolve-tag.outputs.tag }}"
+          files: release-files/*
           token: ${{ secrets.GITHUB_TOKEN }}
           draft: false
           prerelease: false
           make_latest: true
-          fail_on_unmatched_files: false
-
+          fail_on_unmatched_files: true

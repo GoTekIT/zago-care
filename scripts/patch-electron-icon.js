@@ -6,7 +6,7 @@
  * Patches the Electron dev binary with Deplao's icon and version metadata.
  * Run once after `npm install` or any time the electron package is updated.
  *
- * Only applicable on Windows — on macOS/Linux the app bundle handles icons.
+ * Only applicable on Windows - on macOS/Linux the app bundle handles icons.
  */
 
 const path = require('path');
@@ -14,7 +14,7 @@ const fs   = require('fs');
 
 async function main() {
   if (process.platform !== 'win32') {
-    console.log('[patch-icon] Non-Windows platform — skipping exe patch');
+    console.log('[patch-icon] Non-Windows platform - skipping exe patch');
     return;
   }
 
@@ -45,15 +45,15 @@ async function main() {
     await rcedit(electronExePath, {
       icon: iconPath,
       'version-string': {
-        ProductName:     pkg.build?.productName || 'Deplao',
-        FileDescription: pkg.build?.productName || 'Deplao',
-        CompanyName:     'Deplao',
+        ProductName:     pkg.build?.productName || 'Zago Care',
+        FileDescription: pkg.build?.productName || 'Zago Care',
+        CompanyName:     'Go Media Vietnam',
       },
       'file-version':    pkg.version,
       'product-version': pkg.version,
     });
 
-    console.log('[patch-icon] ✅ electron.exe patched with Deplao icon');
+    console.log('[patch-icon] ✅ electron.exe patched with Zago Care icon');
   } catch (err) {
     console.error('[patch-icon] ❌ rcedit failed:', err.message);
     console.error('             Try running as Administrator if permission denied.');

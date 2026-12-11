@@ -10,7 +10,7 @@ const faqs: FaqItem[] = [
   {
     question: 'Zago Care là gì?',
     answer:
-      'Zago Care là phần mềm quản lý đa tài khoản Zalo trên máy tính. Bạn có thể đăng nhập và sử dụng nhiều tài khoản Zalo cùng lúc trên một giao diện duy nhất — chat, quản lý bạn bè, nhóm, CRM, chiến dịch marketing, tự động hoá workflow, tích hợp các công công cụ bán hàng và  AI Assistant.',
+      'Zago Care là phần mềm quản lý đa kênh & đa tài khoản (Zalo, Facebook Messenger E2EE, Telegram & Telegram Bot) trên máy tính. Bạn có thể đăng nhập và sử dụng nhiều tài khoản cùng lúc trên một giao diện duy nhất — chat, quản lý bạn bè, nhóm, CRM, chiến dịch marketing, tự động hoá workflow, tích hợp các công cụ bán hàng, Plugin/API và AI Assistant.',
   },
   {
     question: 'Dùng Zago Care có mất phí không?',
@@ -30,7 +30,7 @@ const faqs: FaqItem[] = [
   {
     question: 'Cài đặt trên hệ điều hành nào?',
     answer:
-      'Hiện tại Zago Care hỗ trợ Windows và macOS. Bộ cài gọn nhẹ khoảng 150MB, khi vận hành thực tế chỉ tiêu thụ khoảng 500MB RAM nên chạy nhanh và ổn định.',
+      'Zago Care hỗ trợ đầy đủ Windows (x64), macOS Intel (x64) và macOS Apple Silicon (M1/M2/M3/M4+ trở lên) với bộ cài riêng cho từng kiến trúc, đảm bảo chạy mượt và không xung đột.',
   },
   {
     question: 'Dữ liệu của tôi có an toàn không?',

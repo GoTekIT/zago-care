@@ -1,6 +1,10 @@
 import { create } from 'zustand';
-import ipc from '@/lib/ipc';
+import DataAccessor from '@/lib/data/DataAccessor';
 import type { CreateTaskInput, ErpProject, ErpTask, ErpTaskPriority, ErpTaskStatus, TaskInboxFilter, UpdateTaskInput } from '../../../models/erp';
+import { withErpDeniedNotice } from './erpStoreHelpers';
+
+// Projects / tasks: every command goes through DataAccessor (employee → REST; the owner's machine checks the ERP permission from the employee profile).
+// Same result shape as IPC in both modes; read error → keep the data currently shown, write error → state unchanged.
 
 type TaskListFilter = {
   projectId?: string;
@@ -25,14 +29,15 @@ interface ErpTaskState {
   loading: boolean;
   error: string | null;
 
-  // Actions — actor IDs are resolved server-side via ErpAuthContext;
+  // Actions - actor IDs are resolved server-side via ErpAuthContext;
   // callers no longer need to pass them (kept optional for back-compat).
   loadProjects: () => Promise<void>;
   createProject: (params: any) => Promise<ErpProject | null>;
   setActiveProject: (id: string | null) => void;
   loadTasks: (filter?: TaskListFilter) => Promise<void>;
   createTask: (input: CreateTaskInput) => Promise<ErpTask | null>;
-  updateTask: (id: string, patch: UpdateTaskInput) => Promise<void>;
+  /** Save result (owner's machine / handler refused → success:false + error); the caller shows the error instead of "đã lưu" (saved). */
+  updateTask: (id: string, patch: UpdateTaskInput) => Promise<{ success: boolean; error?: string; task?: ErpTask }>;
   updateTaskStatus: (id: string, status: string) => Promise<void>;
   deleteTask: (id: string) => Promise<void>;
   loadInbox: (filter: TaskInboxFilter) => Promise<void>;
@@ -57,62 +62,84 @@ export const useErpTaskStore = create<ErpTaskState>((set) => ({
 
   loadProjects: async () => {
     set({ loading: true });
-    const res = await ipc.erp?.projectList();
-    if (res?.success) set({ projects: res.projects, loading: false });
-    else set({ error: res?.error, loading: false });
+    try {
+      const res: any = await DataAccessor.erpProjects();
+      if (res?.success && Array.isArray(res.projects)) set({ projects: res.projects, loading: false, error: null });
+      else set({ error: res?.error || null, loading: false });
+    } catch (e: any) { set({ error: e.message, loading: false }); }
   },
 
   createProject: async (params) => {
-    const res = await ipc.erp?.projectCreate({ ...params });
-    if (res?.success && res.project) {
-      set(s => ({ projects: [...s.projects, res.project] }));
-      return res.project;
-    }
-    return null;
+    try {
+      const res: any = withErpDeniedNotice(await DataAccessor.erpCreateProject({ ...params }));
+      if (res?.success && res.project) {
+        set(s => ({ projects: s.projects.some(p => p.id === res.project.id) ? s.projects : [...s.projects, res.project] }));
+        return res.project;
+      }
+      return null;
+    } catch { return null; }
   },
 
   setActiveProject: (id) => set({ activeProjectId: id }),
 
   loadTasks: async (filter = {}) => {
     set({ loading: true, lastFilter: filter });
-    const res = await ipc.erp?.taskList(filter);
-    if (res?.success) {
-      set({ ...buildTaskCollections(res.tasks as ErpTask[]), loading: false });
-    } else set({ error: res?.error, loading: false });
+    try {
+      const res: any = await DataAccessor.erpTasks(filter);
+      if (res?.success && Array.isArray(res.tasks)) {
+        set({ ...buildTaskCollections(res.tasks as ErpTask[]), loading: false, error: null });
+      } else set({ error: res?.error || null, loading: false });
+    } catch (e: any) { set({ error: e.message, loading: false }); }
   },
 
   createTask: async (input) => {
-    const res = await ipc.erp?.taskCreate({ input });
-    if (res?.success && res.task) {
-      const task = res.task as ErpTask;
-      set(state => reconcileTaskInState(state, task));
-      return task;
-    }
-    return null;
+    try {
+      const res: any = withErpDeniedNotice(await DataAccessor.erpCreateTask(input));
+      if (res?.success && res.task) {
+        const task = res.task as ErpTask;
+        set(state => reconcileTaskInState(state, task));
+        return task;
+      }
+      return null;
+    } catch { return null; }
   },
 
   updateTask: async (id, patch) => {
-    const res = await ipc.erp?.taskUpdate({ id, patch });
-    if (res?.success && res.task) {
-      set(state => reconcileTaskInState(state, res.task as ErpTask));
+    try {
+      const res: any = withErpDeniedNotice(await DataAccessor.erpUpdateTask(id, patch));
+      if (res?.success && res.task) {
+        set(state => reconcileTaskInState(state, res.task as ErpTask));
+        return { success: true, task: res.task as ErpTask };
+      }
+      return { success: !!res?.success, error: res?.error };
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
     }
   },
 
   updateTaskStatus: async (id, status) => {
-    const res = await ipc.erp?.taskUpdateStatus({ id, status });
-    if (res?.success && res.task) {
-      set(state => reconcileTaskInState(state, res.task as ErpTask));
-    }
+    try {
+      const res: any = withErpDeniedNotice(await DataAccessor.erpUpdateTaskStatus(id, status));
+      if (res?.success && res.task) {
+        set(state => reconcileTaskInState(state, res.task as ErpTask));
+      }
+    } catch {}
   },
 
+  // Owner's machine refused / connection lost → keep the task on the board
   deleteTask: async (id) => {
-    await ipc.erp?.taskDelete({ id });
+    try {
+      const res: any = withErpDeniedNotice(await DataAccessor.erpDeleteTask(id));
+      if (res && res.success === false) return;
+    } catch { return; }
     set(state => removeTaskFromState(state, id));
   },
 
   loadInbox: async (filter) => {
-    const res = await ipc.erp?.taskListMyInbox({ filter });
-    if (res?.success) set({ inboxTasks: res.tasks });
+    try {
+      const res: any = await DataAccessor.erpMyInbox(filter);
+      if (res?.success && Array.isArray(res.tasks)) set({ inboxTasks: res.tasks });
+    } catch {}
   },
 
   _onProjectCreated: (project) => set(state => ({

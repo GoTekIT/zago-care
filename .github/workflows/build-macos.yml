@@ -1,26 +1,13 @@
-# ─── Build Deplao cho macOS ─────────────────────────────────────────────────
-# Chạy trên macOS runner (GitHub Actions) vì:
-#   1. bytenode compile V8 bytecode PHẢI chạy trên target OS + arch
-#   2. ffmpeg-static download binary theo platform khi npm install
-#   3. electron-builder cần macOS để tạo .dmg
-#
-# Trigger: push tag v* HOẶC chạy tay (workflow_dispatch)
-# Chi phí: macOS runner = $0.08/phút (private repo). ~15 phút/build = ~$1.2/build
-# ─────────────────────────────────────────────────────────────────────────────
-
+# ─── Build Zago Care cho macOS — Apple Silicon (arm64) + Intel (x64) (Manual) ───
 name: Build macOS
 
-# Cấp quyền write để tạo GitHub Release
 permissions:
   contents: write
 
-# Opt-in Node.js 24 để tắt warning deprecation Node.js 20
-# (bắt buộc từ June 2, 2026 — xem https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/)
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 on:
-  # Chạy tay từ Actions tab
   workflow_dispatch:
     inputs:
       publish:
@@ -32,108 +19,145 @@ on:
           - 'false'
           - 'true'
       tag_name:
-        description: 'Tag cho release (vd: v26.2.7-mac). Bỏ trống = tự lấy từ package.json'
+        description: 'Tag cho release (vd: v2.0.0). Bỏ trống = tự lấy từ package.json'
         required: false
         default: ''
         type: string
 
-  # Tự động khi push tag
-  push:
-    tags:
-      - 'v*'
-
-# ─── SECRETS cần cấu hình trong GitHub repo Settings → Secrets ──────────────
-# Bắt buộc:
-#   GH_TOKEN          — GitHub Personal Access Token (repo scope)
-#
-# Tùy chọn (Code Signing - thêm sau nếu có Apple Developer Account):
-#   CSC_LINK           — Base64 của file .p12 certificate
-#   CSC_KEY_PASSWORD   — Password của .p12
-#   APPLE_ID           — Apple ID email
-#   APPLE_APP_SPECIFIC_PASSWORD — App-specific password
-#   APPLE_TEAM_ID      — Apple Developer Team ID
-
 jobs:
-  # ═══════════════════════════════════════════════════════════════════════════
-  # Build cho Intel Mac (x64)
-  # Intel Mac giờ rất hiếm (< 5% market), chỉ cần build arm64
-  # Xóa toàn bộ job build-mac-x64
-  # ═══════════════════════════════════════════════════════════════════════════
-
-  # ═══════════════════════════════════════════════════════════════════════════
-  # Build cho Apple Silicon Mac (arm64)
-  # ═══════════════════════════════════════════════════════════════════════════
   build-mac-arm64:
-    runs-on: macos-14  # Apple Silicon (M1) runner
-    timeout-minutes: 30
-
+    runs-on: macos-15
+    timeout-minutes: 35
     steps:
-      - name: 📥 Checkout code
-        uses: actions/checkout@v4
-
-      - name: 🟢 Setup Node.js 22.x
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: 'npm'
-
-      - name: 📦 Install dependencies
-        run: npm ci --legacy-peer-deps
-
-      - name: 🏗️ Compile TypeScript (electron)
-        run: npx tsc -p tsconfig.electron.prod.json
-
-      - name: 🏗️ Build renderer (Vite)
-        run: npx vite build
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+      - run: npm ci --legacy-peer-deps
+      - run: |
+          rm -f src/bridge-e2ee/build/*.exe
+          node scripts/build-bridge-e2ee.js --skip-tests
+      - run: npx tsc -p tsconfig.electron.prod.json
+      - run: npx vite build
         env:
           NODE_ENV: production
           BUILD_TARGET: production
+      - run: npm run rebuild:native
+      - run: |
+          sudo pkill -9 XProtect >/dev/null 2>&1 || true
+          for i in $(seq 1 20); do pgrep XProtect >/dev/null || break; sleep 3; done
+      - run: |
+          for attempt in 1 2 3; do
+            if npx electron-builder --mac --arm64 --publish never; then exit 0; fi
+            for v in /Volumes/Zago*; do [ -d "$v" ] && hdiutil detach "$v" -force || true; done
+            sudo pkill -9 XProtect >/dev/null 2>&1 || true
+            sleep 20
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-artifacts
+          path: |
+            dist-electron-build/*-arm64.dmg
+            dist-electron-build/*-arm64.dmg.blockmap
+            dist-electron-build/*-arm64.zip
+            dist-electron-build/*-arm64.zip.blockmap
+            dist-electron-build/latest-mac.yml
 
-      - name: 🏷️ Xác định tag name
-        id: get_tag
-        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.publish == 'true'
+  build-mac-x64:
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+      - run: npm ci --legacy-peer-deps
+      - run: |
+          rm -f src/bridge-e2ee/build/*.exe
+          node scripts/build-bridge-e2ee.js --skip-tests
+      - run: npx tsc -p tsconfig.electron.prod.json
+      - run: npx vite build
+        env:
+          NODE_ENV: production
+          BUILD_TARGET: production
+      - run: npm run rebuild:native
+      - run: |
+          sudo pkill -9 XProtect >/dev/null 2>&1 || true
+          for i in $(seq 1 20); do pgrep XProtect >/dev/null || break; sleep 3; done
+      - run: |
+          for attempt in 1 2 3; do
+            if npx electron-builder --mac --x64 --publish never; then exit 0; fi
+            for v in /Volumes/Zago*; do [ -d "$v" ] && hdiutil detach "$v" -force || true; done
+            sudo pkill -9 XProtect >/dev/null 2>&1 || true
+            sleep 20
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-x64-artifacts
+          path: |
+            dist-electron-build/*-x64.dmg
+            dist-electron-build/*-x64.dmg.blockmap
+            dist-electron-build/*-x64.zip
+            dist-electron-build/*-x64.zip.blockmap
+            dist-electron-build/latest-mac.yml
+
+  publish-macos:
+    needs: [build-mac-arm64, build-mac-x64]
+    if: github.event.inputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+      - name: 🏷️ Resolve tag & merge latest-mac.yml
+        id: prep
         run: |
-          # Ưu tiên 1: Input thủ công từ workflow_dispatch
           if [ -n "${{ github.event.inputs.tag_name }}" ]; then
-            echo "tag=${{ github.event.inputs.tag_name }}" >> $GITHUB_OUTPUT
-          # Ưu tiên 2: Tag từ git push (refs/tags/v*)
-          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            echo "tag=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
-          # Ưu tiên 3: Lấy từ package.json — KHÔNG có hậu tố -mac
-          # (phải khớp với tag Windows để electron-updater tìm đúng latest-mac.yml)
+            TAG="${{ github.event.inputs.tag_name }}"
           else
             VERSION=$(node -p "require('./package.json').version")
-            echo "tag=v${VERSION}" >> $GITHUB_OUTPUT
+            TAG="v${VERSION}"
           fi
-          echo "✅ Tag: $(grep '^tag=' $GITHUB_OUTPUT | cut -d= -f2)"
-
-      - name: 📦 Build macOS app (arm64)
-        run: npx electron-builder --mac --arm64 --publish never
-        env:
-          GH_TOKEN: ${{ secrets.GH_TOKEN }}
-          # CSC_LINK: ${{ secrets.CSC_LINK }}
-          # CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-
-      - name: 🚀 Publish .dmg lên zago-full-app
-        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.publish == 'true'
-        uses: softprops/action-gh-release@v2
+          echo "tag=${TAG}" >> $GITHUB_OUTPUT
+          mkdir -p release-files
+          cp release-artifacts/macos-arm64-artifacts/*.dmg release-files/ || true
+          cp release-artifacts/macos-arm64-artifacts/*.zip release-files/ || true
+          cp release-artifacts/macos-arm64-artifacts/*.blockmap release-files/ || true
+          cp release-artifacts/macos-x64-artifacts/*.dmg release-files/ || true
+          cp release-artifacts/macos-x64-artifacts/*.zip release-files/ || true
+          cp release-artifacts/macos-x64-artifacts/*.blockmap release-files/ || true
+          node scripts/merge-latest-mac-yml.js \
+            release-artifacts/macos-arm64-artifacts/latest-mac.yml \
+            release-artifacts/macos-x64-artifacts/latest-mac.yml \
+            release-files/latest-mac.yml
+      - uses: softprops/action-gh-release@v2
         with:
           repository: gomediait/zago-full-app
-          tag_name: ${{ steps.get_tag.outputs.tag }}
-          name: "Zago App ${{ steps.get_tag.outputs.tag }}"
-          files: |
-            dist-electron-build/*.dmg
-            dist-electron-build/*.blockmap
-            dist-electron-build/latest-mac.yml
-          token: ${{ secrets.GH_TOKEN }}
+          tag_name: ${{ steps.prep.outputs.tag }}
+          name: "Zago Care ${{ steps.prep.outputs.tag }}"
+          files: release-files/*
+          token: ${{ secrets.GITHUB_TOKEN }}
           draft: false
           prerelease: false
           make_latest: true
-          fail_on_unmatched_files: false
-
-      # ─── File .dmg sau khi publish ──────────────────────────────────────────
-      # Xem release tại: https://github.com/gomediait/zago-full-app/releases
-      # Link tải cố định:
-      #   https://github.com/gomediait/zago-full-app/releases/latest/download/Zago-App-{version}-arm64.dmg
-      # ─────────────────────────────────────────────────────────────────────────
-
+          fail_on_unmatched_files: true

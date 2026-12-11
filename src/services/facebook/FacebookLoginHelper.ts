@@ -1,19 +1,20 @@
 /**
  * FacebookLoginHelper.ts
- * Port từ Python _core/_facebookLogin.py
- * Đăng nhập Facebook bằng username/password (+ 2FA optional)
+ * Ported from the Python _core/_facebookLogin.py
+ * Logs in to Facebook with username/password (+ optional 2FA)
  */
 
 import axios from 'axios';
-import { TOTP } from 'otplib';
+import { generate } from 'otplib';
 import { FBLoginResult } from './FacebookTypes';
 import { randStr } from './FacebookUtils';
 import Logger from '../../utils/Logger';
+import { tr } from '../../shared/i18n';
 
 const FB_AUTH_URL = 'https://b-graph.facebook.com/auth/login';
 const REQUEST_TIMEOUT = 20000;
 
-// Android Facebook app headers (như trong Python original)
+// Android Facebook app headers (as in the original Python)
 const AUTH_HEADERS = {
   'Host': 'b-graph.facebook.com',
   'Content-Type': 'application/x-www-form-urlencoded',
@@ -51,8 +52,8 @@ function buildLoginResult(dataJson: any, statusLogin: 1 | 0, cookies?: string[])
   const error = dataJson?.error || {};
   return {
     error: {
-      title: error.error_user_title || 'Đăng nhập thất bại',
-      description: error.error_user_msg || 'Lỗi không xác định',
+      title: error.error_user_title || tr('Đăng nhập thất bại'),
+      description: error.error_user_msg || tr('Lỗi không xác định'),
       error_subcode: error.error_subcode,
       error_code: error.code,
       fbtrace_id: error.fbtrace_id,
@@ -60,41 +61,62 @@ function buildLoginResult(dataJson: any, statusLogin: 1 | 0, cookies?: string[])
   };
 }
 
-async function postLogin(data: Record<string, string>): Promise<any> {
+async function postLogin(data: Record<string, string>, httpsAgent?: any): Promise<any> {
   try {
     const body = new URLSearchParams(data).toString();
     const response = await axios.post(FB_AUTH_URL, body, {
       headers: AUTH_HEADERS,
       timeout: REQUEST_TIMEOUT,
+      ...(httpsAgent ? { httpsAgent } : {}),
     });
     return response.data;
   } catch (err: any) {
-    return { error: { error_user_msg: err.message, code: -1 } };
+    // Read the response body from Facebook (always JSON, even with status 400/401/403...)
+    if (err.response?.data) {
+      const fbError = err.response.data;
+      Logger.warn(`[FacebookLoginHelper] Facebook API error (HTTP ${err.response.status}):`, JSON.stringify(fbError));
+      // Facebook returns { error: { ... } } in the body
+      if (fbError.error) {
+        return { error: fbError.error };
+      }
+      // Some other error responses have a different structure
+      return { error: { error_user_msg: JSON.stringify(fbError), code: err.response.status } };
+    }
+    Logger.warn(`[FacebookLoginHelper] Network error:`, err.message);
+    return { error: { error_user_msg: err.message, code: err.response?.status || -1 } };
   }
 }
 
 async function getToken2FA(key2FA: string): Promise<string> {
-  try {
-    if (!key2FA) return '';
-    const cleaned = key2FA.replace(/\s/g, '');
-    const totp = new TOTP();
-    return await totp.generate({secret: cleaned});
-  } catch (err: any) {
-    Logger.warn(`[FacebookLoginHelper] 2FA token error: ${err.message}`);
-    return String(100000 + Math.floor(Math.random() * 900000));
+  if (!key2FA) throw new Error(tr('Thiếu mã bí mật 2FA'));
+
+  // `TOTP` instances in otplib v13 have no crypto plugin by default. The old
+  // implementation therefore threw CryptoPluginMissingError, then submitted a
+  // random six-digit value which Facebook quite correctly rejected. The bundle
+  // level `generate` API wires its audited crypto/base32 defaults for Node.
+  const cleaned = key2FA.replace(/[\s-]/g, '').toUpperCase();
+  if (!/^[A-Z2-7]+=*$/.test(cleaned)) {
+    throw new Error(tr('Mã bí mật 2FA không đúng định dạng Base32'));
   }
+
+  const token = await generate({ secret: cleaned });
+  if (!/^\d{6}$/.test(token)) {
+    throw new Error(tr('Không thể tạo mã 2FA gồm 6 chữ số'));
+  }
+  return token;
 }
 
 /**
- * Đăng nhập Facebook bằng username/password
- * username: SĐT, email hoặc Facebook ID
- * password: Mật khẩu
- * twoFASecret: Chuỗi 16 ký tự từ Facebook 2FA setup (optional)
+ * Logs in to Facebook with username/password
+ * username: phone number, email or Facebook ID
+ * password: the password
+ * twoFASecret: 16-character string from the Facebook 2FA setup (optional)
  */
 export async function loginWithCredentials(
   username: string,
   password: string,
-  twoFASecret?: string
+  twoFASecret?: string,
+  httpsAgent?: any
 ): Promise<FBLoginResult> {
   const deviceId = generateDeviceId();
   const machineId = randStr(24);
@@ -141,7 +163,7 @@ export async function loginWithCredentials(
 
   // Step 1: Login with password
   const dataForm = baseForm(password, 'password', 1);
-  const dataJson = await postLogin(dataForm);
+  const dataJson = await postLogin(dataForm, httpsAgent);
   const error = dataJson?.error;
 
   // Success on first try
@@ -150,20 +172,38 @@ export async function loginWithCredentials(
     return buildLoginResult(dataJson, 1, [cookies]);
   }
 
-  // Not a 2FA challenge — return error
+  // Not a 2FA challenge - return error
   if (error.error_subcode !== 1348162) {
     return buildLoginResult(dataJson, 0);
   }
 
+  // 2FA required but user didn't provide a secret - return the 2FA error immediately
+  // (do not try step 2 with an empty password: avoids a 400 error overwriting the state)
+  if (!twoFASecret) {
+    return buildLoginResult(dataJson, 0);
+  }
+
   // Step 2: Handle 2FA challenge
-  const token2FA = getToken2FA(twoFASecret || '');
-  const dataForm2FA = baseForm(await token2FA, 'two_factor', 2);
+  let totpCode: string;
+  try {
+    totpCode = await getToken2FA(twoFASecret);
+  } catch (err: any) {
+    Logger.warn(`[FacebookLoginHelper] 2FA token error: ${err.message}`);
+    return {
+      error: {
+        title: tr('Mã bí mật 2FA không hợp lệ'),
+        description: err.message || tr('Không thể tạo mã xác thực 2FA.'),
+      },
+    };
+  }
+  const dataForm2FA = baseForm(totpCode, 'two_factor', 2);
   const errorData = error.error_data || {};
-  dataForm2FA.twofactor_code = await token2FA;
+  dataForm2FA.twofactor_code = totpCode;
   dataForm2FA.userid = String(errorData.uid || '');
   dataForm2FA.first_factor = String(errorData.login_first_factor || '');
+  dataForm2FA.auth_token = String(errorData.auth_token || '');
 
-  const pass2FA = await postLogin(dataForm2FA);
+  const pass2FA = await postLogin(dataForm2FA, httpsAgent);
   if (pass2FA?.error) {
     return buildLoginResult(pass2FA, 0);
   }
@@ -171,4 +211,3 @@ export async function loginWithCredentials(
   const cookies2FA = buildCookieExport(pass2FA?.session_cookies || []);
   return buildLoginResult(pass2FA, 1, [cookies2FA]);
 }
-

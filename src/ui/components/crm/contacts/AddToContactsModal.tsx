@@ -1,10 +1,18 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import ipc from '@/lib/ipc';
-import { useAccountStore } from '@/store/accountStore';
-import { useAppStore, LabelData } from '@/store/appStore';
+import DataAccessor, { isReadFailure } from '@/lib/data/DataAccessor';
+import ipc, { buildZaloAuth } from '@/lib/ipc';
+import { useAccountStore } from '@/store/accounts/accountStore';
+import { useAppStore, LabelData } from '@/store/app/appStore';
+import { useEmployeeResync } from '@/hooks/accounts/useEmployeeResync';
+import { readOutcome } from '@/lib/crm/loadFailure';
 import ZaloLabelBadge from '../tags/ZaloLabelBadge';
-import type { LocalLabelItem } from '@/components/common/LocalLabelSelector';
-import { extractUserProfile } from '../../../../utils/profileUtils';
+import LoadFailedNotice from '../LoadFailedNotice';
+import type { LocalLabelItem } from '@/components/common/inputs/LocalLabelSelector';
+import { extractUserProfile } from '../../../../utils/zalo/profileUtils';
+import { CloudIcon, CloseIcon, HardDriveIcon, SearchIcon } from '@/components/common/icons';
+import { CHANNEL } from '@/lib/channels/channelHelper';
+import { tr } from '../../../../shared/i18n';
+import { trx } from '@/lib/i18n/trx';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -19,12 +27,12 @@ type InputMode = 'list' | 'phones';
 type TagTab = 'none' | 'local' | 'zalo';
 
 interface AddToContactsModalProps {
-  /** Danh sách liên hệ cần thêm (từ group members, v.v.) — nếu null thì dùng mode nhập SĐT */
+  /** Contacts to add (from group members, etc.); if null, use the phone-number entry mode */
   contacts?: ContactToAdd[];
-  /** Override account (nếu không truyền dùng activeAccountId) */
+  /** Account override (if not passed, use activeAccountId) */
   zaloId?: string;
   onClose: () => void;
-  /** Callback sau khi thêm xong */
+  /** Callback after adding is finished */
   onDone?: (addedCount: number) => void;
 }
 
@@ -37,8 +45,11 @@ const SpinIcon = (
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, onClose, onDone }: AddToContactsModalProps) {
-  const { activeAccountId, getActiveAccount } = useAccountStore();
-  const { showNotification, labels: allLabelsMap } = useAppStore();
+  const activeAccountId = useAccountStore(s => s.activeAccountId);
+  const getActiveAccount = useAccountStore(s => s.getActiveAccount);
+  const isZaloAccount = useAccountStore(s => s.accounts.find(a => a.zalo_id === s.activeAccountId)?.channel === CHANNEL.ZALO);
+  const showNotification = useAppStore(s => s.showNotification);
+  const allLabelsMap = useAppStore(s => s.labels);
   const accountId = overrideZaloId || activeAccountId || '';
 
   // ── Input mode state ─────────────────────────────────────────────────────
@@ -57,6 +68,12 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
   // ── Labels data ──────────────────────────────────────────────────────────
   const [localLabels, setLocalLabels] = useState<LocalLabelItem[]>([]);
   const zaloLabels: LabelData[] = allLabelsMap[accountId] || [];
+  // The last Local label load failed (employee: lost connection to BOSS): keep the labels on screen, show "Không tải được - Thử lại" (Failed to load - Retry)
+  const [localLabelsFailed, setLocalLabelsFailed] = useState(false);
+  const [localLabelsLoading, setLocalLabelsLoading] = useState(false);
+  /** Account of the `localLabels` on screen: an error only keeps the old labels when they belong to this account. */
+  const localLabelsOwnerRef = useRef<string | null>(null);
+  const localLabelsSeqRef = useRef(0);
 
   // ── Processing state ─────────────────────────────────────────────────
   const [processing, setProcessing] = useState(false);
@@ -64,12 +81,42 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
 
 
   // ── Load local labels ────────────────────────────────────────────────────
-  useEffect(() => {
+  const loadLocalLabels = useCallback(async () => {
     if (!accountId) return;
-    ipc.db?.getLocalLabels({ zaloId: accountId }).then(res => {
-      if (res?.labels) setLocalLabels(res.labels);
-    }).catch(() => {});
+    const owner = accountId;
+    const seq = ++localLabelsSeqRef.current;
+    setLocalLabelsLoading(true);
+    let res: any;
+    try {
+      res = await DataAccessor.getLocalLabels({ zaloId: owner });
+    } catch (err: any) {
+      res = { success: false, error: err?.message };
+    }
+    if (seq !== localLabelsSeqRef.current) return; // a newer load has already finished
+    setLocalLabelsLoading(false);
+    const changedOwner = localLabelsOwnerRef.current !== null && localLabelsOwnerRef.current !== owner;
+    if (isReadFailure(res)) {
+      // Error → keep the labels of the exact account; labels of another account are dropped (including the selected ones)
+      if (readOutcome(true, localLabelsOwnerRef.current, owner) === 'clear') {
+        localLabelsOwnerRef.current = owner;
+        setLocalLabels([]);
+        if (changedOwner) setSelectedLocalLabelIds([]);
+      }
+      setLocalLabelsFailed(true);
+      return;
+    }
+    if (res?.labels) {
+      localLabelsOwnerRef.current = owner;
+      setLocalLabels(res.labels);
+      if (changedOwner) setSelectedLocalLabelIds([]);
+    }
+    setLocalLabelsFailed(false);
   }, [accountId]);
+
+  useEffect(() => { loadLocalLabels(); }, [loadLocalLabels]);
+
+  // Employee mode: BOSS connection restored → reload the Local labels
+  useEmployeeResync(loadLocalLabels);
 
   // ── Contact list to process ──────────────────────────────────────────────
   const finalContacts = inputMode === 'list' ? (contacts || []) : resolvedContacts;
@@ -86,12 +133,12 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
   const handleResolvePhones = useCallback(async () => {
     const phones = parsePhones();
     if (phones.length === 0) {
-      showNotification('Không tìm thấy SĐT hợp lệ nào', 'info');
+      showNotification(tr('Không tìm thấy SĐT hợp lệ nào'), 'info');
       return;
     }
     const acc = getActiveAccount();
     if (!acc) return;
-    const auth = { cookies: acc.cookies, imei: acc.imei, userAgent: acc.user_agent };
+    const auth = buildZaloAuth(acc);
 
     setResolving(true);
     setResolveProgress({ current: 0, total: phones.length });
@@ -118,7 +165,7 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
             });
             // Pre-save gender/birthday so they appear in CRM right away
             if (extracted && (extracted.gender !== null || extracted.birthday)) {
-              ipc.db?.updateContactProfile({
+              DataAccessor.updateContactProfile({
                 zaloId: accountId,
                 contactId: user.uid,
                 displayName: extracted.displayName,
@@ -150,7 +197,7 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
     setResolving(false);
     setResolveProgress(null);
     if (results.length === 0) {
-      showNotification('Không tìm thấy người dùng nào từ danh sách SĐT', 'info');
+      showNotification(tr('Không tìm thấy người dùng nào từ danh sách SĐT'), 'info');
     }
   }, [parsePhones, getActiveAccount, showNotification]);
 
@@ -170,7 +217,7 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
       for (let i = 0; i < finalContacts.length; i++) {
         setProcessProgress({ current: i + 1, total: finalContacts.length });
         const c = finalContacts[i];
-        await ipc.db?.updateContactProfile({
+        await DataAccessor.updateContactProfile({
           zaloId: accountId,
           contactId: c.contactId,
           displayName: c.displayName || c.contactId,
@@ -180,53 +227,75 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
         });
       }
 
-      // 2. Assign local labels if selected
+      // 2. Assign local labels if selected (bulk transaction)
       if (tagTab === 'local' && selectedLocalLabelIds.length > 0) {
-        for (const labelId of selectedLocalLabelIds) {
-          for (const c of finalContacts) {
-            await ipc.db?.assignLocalLabelToThread({ zaloId: accountId, labelId, threadId: c.contactId });
-          }
-        }
+        await DataAccessor.bulkAssignLocalLabelToThread({
+          zaloId: accountId,
+          labelIds: selectedLocalLabelIds,
+          threadIds: finalContacts.map(c => c.contactId),
+        });
         window.dispatchEvent(new CustomEvent('local-labels-changed', { detail: { zaloId: accountId } }));
       }
 
-      // 3. Assign Zalo labels if selected
-      if (tagTab === 'zalo' && selectedZaloLabelIds.length > 0) {
+      // 3. Assign Zalo labels if selected — batch in chunks to avoid API limit
+      if (tagTab === CHANNEL.ZALO && selectedZaloLabelIds.length > 0) {
         try {
           const acc = getActiveAccount();
           if (acc) {
-            const auth = { cookies: acc.cookies, imei: acc.imei, userAgent: acc.user_agent };
-            const freshRes = await ipc.zalo?.getLabels({ auth });
-            const freshLabels: LabelData[] = freshRes?.response?.labelData || zaloLabels;
-            const version: number = freshRes?.response?.version || 0;
-
+            const auth = buildZaloAuth(acc, accountId);
+            const BATCH_SIZE = 50;
             const contactIds = finalContacts.map(c => c.contactId);
-            const updated = freshLabels.map(label => {
-              if (!selectedZaloLabelIds.includes(label.id)) return label;
-              const existing = new Set(label.conversations || []);
-              contactIds.forEach(id => existing.add(id));
-              return { ...label, conversations: [...existing] };
-            });
 
-            const res = await ipc.zalo?.updateLabels({ auth, labelData: updated, version });
-            if (res?.success) {
+            // Process in batches to avoid Zalo API limit
+            for (let i = 0; i < contactIds.length; i += BATCH_SIZE) {
+              const batch = contactIds.slice(i, i + BATCH_SIZE);
+
+              // Fetch fresh labels each batch (version changes after each update)
+              const freshRes = await ipc.zalo?.getLabels({ auth });
+              const freshLabels: LabelData[] = freshRes?.response?.labelData || [];
+              const version: number = freshRes?.response?.version || 0;
+
+              if (freshLabels.length === 0) break;
+
+              const updated = freshLabels.map(label => {
+                if (!selectedZaloLabelIds.includes(label.id)) return label;
+                const existing = new Set(label.conversations || []);
+                batch.forEach(id => existing.add(id));
+                return { ...label, conversations: [...existing] };
+              });
+
+              const res = await ipc.zalo?.updateLabels({ auth, labelData: updated, version });
+              if (!res?.success) {
+                console.warn(`[AddToContacts] Zalo label batch ${i / BATCH_SIZE + 1} failed:`, res?.error);
+              }
+
+              // Small delay between batches to avoid rate limiting
+              if (i + BATCH_SIZE < contactIds.length) {
+                await new Promise(r => setTimeout(r, 300));
+              }
+            }
+
+            // Final sync: fetch and save latest labels
+            const finalRes = await ipc.zalo?.getLabels({ auth });
+            if (finalRes?.response?.labelData) {
               const { setLabels } = useAppStore.getState();
-              const finalLabels: LabelData[] = res.response?.labelData || updated;
-              setLabels(accountId, finalLabels);
+              setLabels(accountId, finalRes.response.labelData);
             }
           }
         } catch (err: any) {
-          showNotification('Cảnh báo: Gán nhãn Zalo thất bại — ' + (err?.message || ''), 'error');
+          showNotification(tr('Cảnh báo: Gán nhãn Zalo thất bại - {{v1}}', { v1: (err?.message || '') }), 'error');
         }
       }
 
       // Note: Workflow events are emitted by backend (databaseIpc.ts and zaloIpc.ts) to avoid duplicates
 
-      showNotification(`Đã thêm ${finalContacts.length} liên hệ vào CRM`, 'success');
+      showNotification(tr('Đã thêm {{count}} liên hệ vào CRM', { count: finalContacts.length }), 'success');
+      // Trigger contacts list refresh in CRMPage
+      window.dispatchEvent(new CustomEvent('crm-contacts-changed', { detail: { zaloId: accountId } }));
       onDone?.(finalContacts.length);
       onClose();
     } catch (err: any) {
-      showNotification('Lỗi: ' + (err?.message || 'Không rõ'), 'error');
+      showNotification(tr('Lỗi: {{v1}}', { v1: (err?.message || tr('Không rõ')) }), 'error');
     } finally {
       setProcessing(false);
       setProcessProgress(null);
@@ -237,11 +306,11 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
 
   return (
     <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50" onClick={onClose}>
-      <div className="bg-gray-800 border border-gray-600 rounded-2xl w-[520px] max-h-[85vh] flex flex-col shadow-2xl"
+      <div className="bg-card border border-input rounded-2xl w-[520px] max-h-[85vh] flex flex-col shadow-2xl"
         onClick={e => e.stopPropagation()}>
 
         {/* ── Header ─────────────────────────────────────────────────────────── */}
-        <div className="px-6 pt-5 pb-3 border-b border-gray-700 flex-shrink-0">
+        <div className="px-6 pt-5 pb-3 border-b border-border flex-shrink-0">
           <div className="flex items-center gap-3 mb-1">
             <div className="w-9 h-9 rounded-xl bg-green-500/15 border border-green-500/30 flex items-center justify-center flex-shrink-0">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4ade80" strokeWidth="2.5">
@@ -250,11 +319,11 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
               </svg>
             </div>
             <div>
-              <h3 className="font-semibold text-white text-sm">Thêm vào Liên hệ CRM</h3>
-              <p className="text-xs text-gray-400 mt-0.5">
+              <h3 className="font-semibold text-foreground text-sm">{tr('Thêm vào Liên hệ CRM')}</h3>
+              <p className="text-xs text-muted-foreground mt-0.5">
                 {inputMode === 'list'
-                  ? `${finalContacts.length} liên hệ đã chọn`
-                  : 'Nhập danh sách SĐT để tra cứu & thêm vào liên hệ'}
+                  ? tr('{{count}} liên hệ đã chọn', { count: finalContacts.length })
+                  : tr('Nhập danh sách SĐT để tra cứu & thêm vào liên hệ')}
               </p>
             </div>
           </div>
@@ -266,8 +335,9 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
           {/* ── Phone input mode ───────────────────────────────────────────── */}
           {inputMode === 'phones' && resolvedContacts.length === 0 && (
             <div>
-              <label className="text-xs text-gray-400 mb-1.5 block">
-                Nhập danh sách SĐT <span className="text-gray-600">(mỗi dòng 1 số, hoặc cách nhau bởi dấu phẩy)</span>
+              <div className="text-red-400 text-xs">{tr('Zalo hạn chế bạn tìm kiếm SĐT theo ngày để tránh trục lợi từ tính năng tìm kiếm, nên nhập tối đa 30 số 1 giờ và không quá 100-200 số 1 ngày để hoạt động an toàn.')}</div>
+              <label className="text-xs text-muted-foreground mb-1.5 block mt-2">
+                {trx('Nhập danh sách SĐT <0>(mỗi dòng 1 số, hoặc cách nhau bởi dấu phẩy)</0>', { 0: <span className="text-muted-foreground" /> })}
               </label>
               <textarea
                 value={phoneInput}
@@ -275,33 +345,33 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
                 placeholder={"0901234567\n0912345678\n+84987654321"}
                 rows={6}
                 disabled={resolving}
-                className="w-full bg-gray-700 border border-gray-600 rounded-xl px-3 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-green-500 disabled:opacity-60 resize-none font-mono"
+                className="w-full bg-muted border border-input rounded-xl px-3 py-2.5 text-sm text-foreground placeholder-subtle-foreground focus:outline-none focus:border-green-500 disabled:opacity-60 resize-none font-mono"
               />
               {phoneInput.trim() && (
-                <p className="text-xs text-gray-500 mt-1.5">
-                  Phát hiện <span className="text-green-400 font-medium">{phoneCount}</span> SĐT hợp lệ
+                <p className="text-xs text-muted-foreground mt-1.5">
+                  {trx('Phát hiện <0>{{phoneCount}}</0> SĐT hợp lệ', { 0: <span className="text-green-400 font-medium" />, phoneCount })}
                 </p>
               )}
 
               {/* Resolve progress */}
               {resolveProgress && (
                 <div className="mt-3">
-                  <div className="flex items-center justify-between text-xs text-gray-400 mb-1.5">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground mb-1.5">
                     <span className="flex items-center gap-1.5">
                       {SpinIcon}
-                      <span>Đang tra cứu: <span className="text-white font-medium">{resolveProgress.current}</span>/{resolveProgress.total}</span>
+                      <span>{trx('Đang tra cứu: <0>{{current}}</0>/{{total}}', { 0: <span className="text-foreground font-medium" />, current: resolveProgress.current, total: resolveProgress.total })}</span>
                     </span>
                     <span className="text-green-400 font-medium">
                       {Math.round((resolveProgress.current / resolveProgress.total) * 100)}%
                     </span>
                   </div>
-                  <div className="h-1.5 bg-gray-700 rounded-full overflow-hidden">
+                  <div className="h-1.5 bg-muted rounded-full overflow-hidden">
                     <div className="h-full bg-green-500 rounded-full transition-all duration-200"
                       style={{ width: `${(resolveProgress.current / resolveProgress.total) * 100}%` }} />
                   </div>
                   <button onClick={() => { stopRef.current = true; }}
                     className="mt-2 text-xs text-red-400 hover:text-red-300 transition-colors">
-                    Dừng tra cứu
+                    {tr('Dừng tra cứu')}
                   </button>
                 </div>
               )}
@@ -312,27 +382,27 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
           {inputMode === 'phones' && resolvedContacts.length > 0 && (
             <div>
               <div className="flex items-center justify-between mb-2">
-                <span className="text-xs text-gray-400">
-                  Tìm thấy <span className="text-green-400 font-medium">{resolvedContacts.length}</span> người dùng
+                <span className="text-xs text-muted-foreground">
+                  {trx('Tìm thấy <0>{{count}}</0> người dùng', { 0: <span className="text-green-400 font-medium" />, count: resolvedContacts.length })}
                 </span>
                 <button
                   onClick={() => { setResolvedContacts([]); }}
-                  className="text-xs text-gray-500 hover:text-gray-300 transition-colors">
-                  ← Nhập lại
+                  className="text-xs text-muted-foreground hover:text-foreground/80 transition-colors">
+                  {tr('← Nhập lại')}
                 </button>
               </div>
-              <div className="max-h-48 overflow-y-auto border border-gray-700 rounded-xl divide-y divide-gray-700/50">
+              <div className="max-h-48 overflow-y-auto border border-border rounded-xl divide-y divide-border/50">
                 {resolvedContacts.map(c => (
                   <div key={c.contactId} className="flex items-center gap-2.5 px-3 py-2">
                     {c.avatar
                       ? <img src={c.avatar} alt="" className="w-8 h-8 rounded-full object-cover flex-shrink-0" />
                       : <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-white text-xs font-bold flex-shrink-0">{(c.displayName || '?').charAt(0).toUpperCase()}</div>}
                     <div className="flex-1 min-w-0">
-                      <p className="text-sm text-white truncate">{c.displayName}</p>
-                      {c.phone && <p className="text-[11px] text-gray-500">{c.phone}</p>}
+                      <p className="text-sm text-foreground truncate">{c.displayName}</p>
+                      {c.phone && <p className="text-[11px] text-muted-foreground">{c.phone}</p>}
                     </div>
                     <button onClick={() => removeResolved(c.contactId)}
-                      className="text-gray-600 hover:text-red-400 transition-colors flex-shrink-0 p-0.5">
+                      className="text-muted-foreground hover:text-red-400 transition-colors flex-shrink-0 p-0.5">
                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                         <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
                       </svg>
@@ -346,22 +416,22 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
           {/* ── List mode: preview contacts ────────────────────────────────── */}
           {inputMode === 'list' && finalContacts.length > 0 && (
             <div>
-              <span className="text-xs text-gray-400 mb-1.5 block">Danh sách liên hệ</span>
-              <div className="max-h-40 overflow-y-auto border border-gray-700 rounded-xl divide-y divide-gray-700/50">
+              <span className="text-xs text-muted-foreground mb-1.5 block">{tr('Danh sách liên hệ')}</span>
+              <div className="max-h-40 overflow-y-auto border border-border rounded-xl divide-y divide-border/50">
                 {finalContacts.slice(0, 50).map(c => (
                   <div key={c.contactId} className="flex items-center gap-2.5 px-3 py-2">
                     {c.avatar
                       ? <img src={c.avatar} alt="" className="w-8 h-8 rounded-full object-cover flex-shrink-0" />
                       : <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-white text-xs font-bold flex-shrink-0">{(c.displayName || '?').charAt(0).toUpperCase()}</div>}
                     <div className="flex-1 min-w-0">
-                      <p className="text-sm text-white truncate">{c.displayName}</p>
-                      {c.phone && <p className="text-[11px] text-gray-500">{c.phone}</p>}
+                      <p className="text-sm text-foreground truncate">{c.displayName}</p>
+                      {c.phone && <p className="text-[11px] text-muted-foreground">{c.phone}</p>}
                     </div>
                   </div>
                 ))}
                 {finalContacts.length > 50 && (
-                  <p className="text-xs text-gray-500 px-3 py-2 text-center">
-                    ... và {finalContacts.length - 50} liên hệ khác
+                  <p className="text-xs text-muted-foreground px-3 py-2 text-center">
+                    {trx('... và {{v1}} liên hệ khác', { v1: finalContacts.length - 50 })}
                   </p>
                 )}
               </div>
@@ -370,34 +440,37 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
 
           {/* ── Tag assignment section ─────────────────────────────────────── */}
           {(inputMode === 'list' || resolvedContacts.length > 0) && (
-            <div className="border border-gray-700 rounded-xl overflow-hidden">
-              <div className="px-4 py-2.5 bg-gray-750 border-b border-gray-700">
-                <p className="text-xs text-gray-300 font-medium">Gắn nhãn <span className="text-gray-500">(tuỳ chọn)</span></p>
+            <div className="border border-border rounded-xl overflow-hidden">
+              <div className="px-4 py-2.5 bg-muted border-b border-border">
+                <p className="text-xs text-foreground/80 font-medium">{trx('Gắn nhãn <0>(tuỳ chọn)</0>', { 0: <span className="text-muted-foreground" /> })}</p>
               </div>
 
               {/* Tag mode tabs */}
               <div className="px-3 pt-3 pb-2">
-                <div className="flex bg-gray-700/60 rounded-lg p-0.5 gap-0.5">
+                <div className="flex bg-muted/60 rounded-lg p-0.5 gap-0.5">
                   <button onClick={() => setTagTab('none')}
-                    className={`flex-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${tagTab === 'none' ? 'bg-gray-600 text-white' : 'text-gray-400 hover:text-gray-200'}`}>
-                    ❌ Không gắn
+                    className={`flex-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${tagTab === 'none' ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>
+                    {trx('<0/> Không gắn', { 0: <CloseIcon className="w-4 h-4 inline" /> })}
                   </button>
                   <button onClick={() => setTagTab('local')}
-                    className={`flex-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${tagTab === 'local' ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-gray-200'}`}>
-                    💾 Nhãn Local
+                    className={`flex-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${tagTab === 'local' ? 'bg-blue-600 text-white' : 'text-muted-foreground hover:text-foreground'}`}>{trx('<0/> Nhãn Local', { 0: <HardDriveIcon className="w-4 h-4 inline" /> })}
                   </button>
-                  <button onClick={() => setTagTab('zalo')}
-                    className={`flex-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${tagTab === 'zalo' ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-gray-200'}`}>
-                    ☁️ Nhãn Zalo
-                  </button>
+                  {isZaloAccount && (
+                    <button onClick={() => setTagTab('zalo')}
+                      className={`flex-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${tagTab === CHANNEL.ZALO ? 'bg-blue-600 text-white' : 'text-muted-foreground hover:text-foreground'}`}>
+                      {trx('<0/> Nhãn Zalo', { 0: <CloudIcon className="w-4 h-4 inline" /> })}
+                    </button>
+                  )}
                 </div>
               </div>
 
               {/* Local labels list */}
               {tagTab === 'local' && (
                 <div className="px-3 pb-3 max-h-36 overflow-y-auto">
-                  {localLabels.length === 0 ? (
-                    <p className="text-xs text-gray-500 py-2 text-center">Chưa có Nhãn Local nào</p>
+                  {localLabels.length === 0 && localLabelsFailed ? (
+                    <LoadFailedNotice text={tr('Không tải được Nhãn Local')} onRetry={loadLocalLabels} busy={localLabelsLoading} />
+                  ) : localLabels.length === 0 ? (
+                    <p className="text-xs text-muted-foreground py-2 text-center">{tr('Chưa có Nhãn Local nào')}</p>
                   ) : (
                     <div className="space-y-1">
                       {localLabels.map(label => {
@@ -407,15 +480,15 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
                             onClick={() => setSelectedLocalLabelIds(prev =>
                               isSelected ? prev.filter(x => x !== label.id) : [...prev, label.id]
                             )}
-                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-gray-700 transition-colors text-left">
+                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-muted transition-colors text-left">
                             <span className={`w-4 h-4 rounded border flex-shrink-0 flex items-center justify-center text-xs ${
-                              isSelected ? 'bg-blue-600 border-blue-600 text-white' : 'border-gray-500'
+                              isSelected ? 'bg-blue-600 border-blue-600 text-white' : 'border-border-strong'
                             }`}>
                               {isSelected && '✓'}
                             </span>
                             <span className="w-3 h-3 rounded-full flex-shrink-0" style={{ backgroundColor: label.color || '#3b82f6' }} />
                             {label.emoji && <span className="text-xs">{label.emoji}</span>}
-                            <span className="text-sm text-white truncate">{label.name}</span>
+                            <span className="text-sm text-foreground truncate">{label.name}</span>
                           </button>
                         );
                       })}
@@ -425,11 +498,11 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
               )}
 
               {/* Zalo labels list */}
-              {tagTab === 'zalo' && (
+              {tagTab === CHANNEL.ZALO && (
                 <div className="px-3 pb-3 max-h-36 overflow-y-auto">
-                  <p className="text-[10px] text-gray-500 mb-1.5">Zalo chỉ cho phép 1 nhãn / hội thoại</p>
+                  <p className="text-[10px] text-muted-foreground mb-1.5">{tr('Zalo chỉ cho phép 1 nhãn / hội thoại')}</p>
                   {zaloLabels.length === 0 ? (
-                    <p className="text-xs text-gray-500 py-2 text-center">Chưa có nhãn Zalo nào</p>
+                    <p className="text-xs text-muted-foreground py-2 text-center">{tr('Chưa có nhãn Zalo nào')}</p>
                   ) : (
                     <div className="space-y-1">
                       {zaloLabels.map(label => {
@@ -439,9 +512,9 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
                             onClick={() => setSelectedZaloLabelIds(
                               isSelected ? [] : [label.id]
                             )}
-                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-gray-700 transition-colors text-left">
+                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-muted transition-colors text-left">
                             <span className={`w-4 h-4 rounded-full border flex-shrink-0 flex items-center justify-center text-xs ${
-                              isSelected ? 'bg-blue-600 border-blue-600 text-white' : 'border-gray-500'
+                              isSelected ? 'bg-blue-600 border-blue-600 text-white' : 'border-border-strong'
                             }`}>
                               {isSelected && '●'}
                             </span>
@@ -460,16 +533,16 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
           {/* ── Processing progress ───────────────────────────────────────── */}
           {processProgress && (
             <div>
-              <div className="flex items-center justify-between text-xs text-gray-400 mb-1.5">
+              <div className="flex items-center justify-between text-xs text-muted-foreground mb-1.5">
                 <span className="flex items-center gap-1.5">
                   {SpinIcon}
-                  <span>Đang thêm liên hệ: <span className="text-white font-medium">{processProgress.current}</span>/{processProgress.total}</span>
+                  <span>{trx('Đang thêm liên hệ: <0>{{current}}</0>/{{total}}', { 0: <span className="text-foreground font-medium" />, current: processProgress.current, total: processProgress.total })}</span>
                 </span>
                 <span className="text-green-400 font-medium">
                   {Math.round((processProgress.current / processProgress.total) * 100)}%
                 </span>
               </div>
-              <div className="h-1.5 bg-gray-700 rounded-full overflow-hidden">
+              <div className="h-1.5 bg-muted rounded-full overflow-hidden">
                 <div className="h-full bg-green-500 rounded-full transition-all duration-200"
                   style={{ width: `${(processProgress.current / processProgress.total) * 100}%` }} />
               </div>
@@ -478,21 +551,21 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
         </div>
 
         {/* ── Footer ─────────────────────────────────────────────────────────── */}
-        <div className="px-6 py-4 border-t border-gray-700 flex gap-2 flex-shrink-0">
+        <div className="px-6 py-4 border-t border-border flex gap-2 flex-shrink-0">
           <button
             onClick={onClose}
             disabled={processing}
-            className="flex-1 py-2.5 rounded-xl bg-gray-700 text-gray-300 text-sm hover:bg-gray-600 disabled:opacity-40 transition-colors">
-            Hủy
+            className="flex-1 py-2.5 rounded-xl bg-muted text-foreground/80 text-sm hover:bg-accent disabled:opacity-40 transition-colors">
+            {tr('Hủy')}
           </button>
 
-          {/* Phone mode: "Tra cứu" button */}
+          {/* Phone mode: "Tra cứu" (Look up) button */}
           {inputMode === 'phones' && resolvedContacts.length === 0 && (
             <button
               onClick={handleResolvePhones}
               disabled={resolving || phoneCount === 0}
               className="flex-1 py-2.5 rounded-xl bg-blue-600 text-white text-sm hover:bg-blue-700 disabled:opacity-40 transition-colors flex items-center justify-center gap-1.5">
-              {resolving ? <>{SpinIcon} Đang tra cứu...</> : `🔍 Tra cứu ${phoneCount > 0 ? phoneCount + ' SĐT' : ''}`}
+              {resolving ? <>{trx('{{SpinIcon}} Đang tra cứu...', { SpinIcon })}</> : <>{trx('<0/> Tra cứu {{v1}}', { 0: <SearchIcon className="w-4 h-4 inline" />, v1: phoneCount > 0 ? tr('{{v1}} SĐT', { v1: (phoneCount) }) : '' })}</>}
             </button>
           )}
 
@@ -503,13 +576,13 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
               disabled={processing || finalContacts.length === 0}
               className="flex-1 py-2.5 rounded-xl bg-green-600 text-white text-sm hover:bg-green-700 disabled:opacity-40 transition-colors flex items-center justify-center gap-1.5">
               {processing
-                ? <>{SpinIcon} Đang xử lý...</>
+                ? <>{trx('{{SpinIcon}} Đang xử lý...', { SpinIcon })}</>
                 : <>
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                       <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/>
                       <line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/>
                     </svg>
-                    Thêm {finalContacts.length} liên hệ
+                    {trx('Thêm {{count}} liên hệ', { count: finalContacts.length })}
                   </>
               }
             </button>
@@ -519,4 +592,3 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
     </div>
   );
 }
-

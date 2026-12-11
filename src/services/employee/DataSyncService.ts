@@ -1,5 +1,6 @@
 import Logger from '../../utils/Logger';
 import DatabaseService from '../database/DatabaseService';
+import { tr } from '../../shared/i18n';
 
 /**
  * Tables to sync from Boss → Employee, filtered by assigned zaloIds.
@@ -34,26 +35,29 @@ const SYNCABLE_TABLES_BY_ZALO = [
     { table: 'employee_message_log', zaloCol: 'zalo_id',        tsCol: 'timestamp' },
 ];
 
-/** Tables synced fully (device-wide, no zaloId filter) */
+/**
+ * Tables synced fully (device-wide, no zaloId filter).
+ * NOT app_settings: this table holds the employee JWT signing key (employee_jwt_secret), the tunnel tokens
+ * (relay_cf_tunnel_token, relay_ngrok_authtoken)…; sending it out would let an employee impersonate someone else with their token.
+ */
 const SYNCABLE_TABLES_GLOBAL = [
     { table: 'stickers',              tsCol: 'updated_at' },
     { table: 'sticker_packs',         tsCol: 'updated_at' },
     { table: 'recent_stickers',       tsCol: 'used_at' },
     { table: 'keyword_stickers',      tsCol: 'updated_at' },
     { table: 'local_labels',          tsCol: 'updated_at' },
-    { table: 'app_settings',          tsCol: null },
     // AI assistants & usage
     { table: 'ai_assistants',         tsCol: 'updated_at' },
     { table: 'ai_assistant_files',    tsCol: 'created_at' },
     { table: 'ai_account_assistants', tsCol: null },
     { table: 'ai_usage_logs',         tsCol: 'created_at' },
-    // Workflows
-    { table: 'workflows',             tsCol: 'updated_at' },
+    // Workflows - synced via custom filter (page_ids must match assigned accounts)
+    // { table: 'workflows',          tsCol: 'updated_at' },  // MOVED to custom export
     { table: 'workflow_run_logs',     tsCol: 'started_at' },
     // Integrations
     { table: 'integrations',          tsCol: 'updated_at' },
-    // ─── ERP module (Phase 1) — shared within the workspace ────────
-    // NOTE: `erp_notifications` is intentionally NOT synced — each actor
+    // ─── ERP module (Phase 1) - shared within the workspace ────────
+    // NOTE: `erp_notifications` is intentionally NOT synced - each actor
     // manages their own inbox locally to avoid noisy cross-device fan-out.
     { table: 'erp_projects',          tsCol: 'updated_at' },
     { table: 'erp_tasks',             tsCol: 'updated_at' },
@@ -93,8 +97,29 @@ const PRIVACY_FILTERED_ERP_TABLES = new Set([
     'erp_note_shares',
 ]);
 
-/** Account info to sync (no imei/user_agent/cookies — employee doesn't need login credentials) */
+/** Account info to sync (no imei/user_agent/cookies - employee doesn't need login credentials) */
 const ACCOUNT_SAFE_COLUMNS = 'zalo_id, full_name, avatar_url, phone, is_business, is_active, last_seen, listener_active';
+
+/**
+ * Secret columns never leave the Boss machine: integration credentials (API keys, the Casso / SePay webhook security keys…) and
+ * the AI assistant API key. credentials_encrypted is plain JSON when the machine has no safeStorage; an encrypted copy is useless on
+ * another machine. Employees see integrations through REST /api/query/integrations (listConfigs, credentials removed).
+ */
+const SECRET_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+    integrations: ['credentials_encrypted'],
+    ai_assistants: ['api_key_encrypted'],
+};
+
+/** Remove the secret columns of the table before putting it into the payload sent to employees. */
+export function withoutSecretColumns(table: string, rows: any[]): any[] {
+    const secret = SECRET_COLUMNS[table];
+    if (!secret || rows.length === 0) return rows;
+    return rows.map(row => {
+        const copy = { ...row };
+        for (const column of secret) delete copy[column];
+        return copy;
+    });
+}
 
 export interface SyncPayload {
     /** Timestamp of this sync snapshot */
@@ -112,10 +137,13 @@ interface ProgressCallback {
 }
 
 /**
- * DataSyncService — Handles DB sync between Boss and Employee machines.
+ * DataSyncService - Handles DB sync between Boss and Employee machines.
  *
- * Boss side: exports filtered data for employee's assigned zaloIds.
- * Employee side: imports data into local DB.
+ * Boss side: exports filtered data for the employee's assigned zaloIds.
+ * Employee side: imports data into the local DB.
+ *
+ * Currently NOT wired to anything (no caller since 26.7.0): employees read data through REST /api/query/* and
+ * /api/sync/snapshot. If it is wired again: the payload must not contain secrets (SECRET_COLUMNS, no app_settings).
  */
 class DataSyncService {
     private static instance: DataSyncService;
@@ -162,7 +190,7 @@ class DataSyncService {
                     offset += PAGE_SIZE;
                 }
                 if (allRows.length > 0) {
-                    tables[spec.table] = allRows;
+                    tables[spec.table] = withoutSecretColumns(spec.table, allRows);
                 }
             } catch (err: any) {
                 Logger.warn(`[DataSyncService] Export skip ${spec.table}: ${err.message}`);
@@ -185,12 +213,15 @@ class DataSyncService {
                     offset += PAGE_SIZE;
                 }
                 if (allRows.length > 0) {
-                    tables[spec.table] = allRows;
+                    tables[spec.table] = withoutSecretColumns(spec.table, allRows);
                 }
             } catch (err: any) {
                 Logger.warn(`[DataSyncService] Export skip ${spec.table}: ${err.message}`);
             }
         }
+
+        // Workflows - filter by page_ids matching assigned accounts
+        this.exportWorkflowsFiltered(db, zaloIds, tables);
 
         if (employeeId) this.appendPrivateErpTables(tables, employeeId);
 
@@ -216,7 +247,7 @@ class DataSyncService {
             zaloIds
         );
 
-        // Export zaloId-filtered tables — only rows with timestamp > sinceTs
+        // Export zaloId-filtered tables - only rows with timestamp > sinceTs
         for (const spec of SYNCABLE_TABLES_BY_ZALO) {
             try {
                 let rows: any[];
@@ -226,21 +257,21 @@ class DataSyncService {
                         [...zaloIds, sinceTs]
                     );
                 } else {
-                    // No timestamp column — full re-export for this table
+                    // No timestamp column - full re-export for this table
                     rows = db.query<any>(
                         `SELECT * FROM ${spec.table} WHERE ${spec.zaloCol} IN (${placeholders})`,
                         zaloIds
                     );
                 }
                 if (rows.length > 0) {
-                    tables[spec.table] = rows;
+                    tables[spec.table] = withoutSecretColumns(spec.table, rows);
                 }
             } catch (err: any) {
                 Logger.warn(`[DataSyncService] Delta skip ${spec.table}: ${err.message}`);
             }
         }
 
-        // Global tables — only changed rows
+        // Global tables - only changed rows
         for (const spec of SYNCABLE_TABLES_GLOBAL) {
             if (employeeId && PRIVACY_FILTERED_ERP_TABLES.has(spec.table)) continue;
             try {
@@ -254,12 +285,15 @@ class DataSyncService {
                     rows = db.query<any>(`SELECT * FROM ${spec.table}`);
                 }
                 if (rows.length > 0) {
-                    tables[spec.table] = rows;
+                    tables[spec.table] = withoutSecretColumns(spec.table, rows);
                 }
             } catch (err: any) {
                 Logger.warn(`[DataSyncService] Delta skip ${spec.table}: ${err.message}`);
             }
         }
+
+        // Workflows - filter by page_ids matching assigned accounts
+        this.exportWorkflowsFiltered(db, zaloIds, tables, sinceTs);
 
         if (employeeId) this.appendPrivateErpTables(tables, employeeId);
 
@@ -278,7 +312,7 @@ class DataSyncService {
         const db = DatabaseService.getInstance();
         const inClause = zaloIds.map(id => `'${this.esc(id)}'`).join(',');
 
-        onProgress?.('Đang xóa dữ liệu cũ...', 5);
+        onProgress?.(tr('Đang xóa dữ liệu cũ...'), 5);
 
         // Clear existing data for assigned zaloIds in zaloId-filtered tables
         for (const spec of SYNCABLE_TABLES_BY_ZALO) {
@@ -299,7 +333,7 @@ class DataSyncService {
             db.exec(`DELETE FROM accounts WHERE zalo_id IN (${inClause})`);
         } catch {}
 
-        onProgress?.('Đang nhập tài khoản...', 10);
+        onProgress?.(tr('Đang nhập tài khoản...'), 10);
 
         // Import safe account info (create minimal account records)
         for (const acc of payload.accounts || []) {
@@ -319,7 +353,7 @@ class DataSyncService {
             if (!rows || rows.length === 0) continue;
 
             const percent = 10 + Math.round((tableIdx / tableNames.length) * 85);
-            onProgress?.(`Đang nhập ${tableName} (${rows.length} dòng)...`, percent);
+            onProgress?.(tr('Đang nhập {{tableName}} ({{count}} dòng)...', { tableName, count: rows.length }), percent);
 
             this.bulkInsert(db, tableName, rows);
             tableIdx++;
@@ -327,7 +361,7 @@ class DataSyncService {
 
         // Save
         db.forceFlush();
-        onProgress?.('Hoàn tất đồng bộ!', 100);
+        onProgress?.(tr('Hoàn tất đồng bộ!'), 100);
         Logger.log(`[DataSyncService] Full import complete: ${tableNames.length} tables`);
     }
 
@@ -337,7 +371,7 @@ class DataSyncService {
     public importDeltaSync(payload: SyncPayload, onProgress?: ProgressCallback): void {
         const db = DatabaseService.getInstance();
 
-        onProgress?.('Đang cập nhật tài khoản...', 5);
+        onProgress?.(tr('Đang cập nhật tài khoản...'), 5);
 
         // Update account safe info
         for (const acc of payload.accounts || []) {
@@ -360,14 +394,14 @@ class DataSyncService {
             if (!rows || rows.length === 0) continue;
 
             const percent = 5 + Math.round((tableIdx / tableNames.length) * 90);
-            onProgress?.(`Đang cập nhật ${tableName} (${rows.length})...`, percent);
+            onProgress?.(tr('Đang cập nhật {{tableName}} ({{count}})...', { tableName, count: rows.length }), percent);
 
             this.bulkInsert(db, tableName, rows);
             tableIdx++;
         }
 
         db.forceFlush();
-        onProgress?.('Hoàn tất cập nhật!', 100);
+        onProgress?.(tr('Hoàn tất cập nhật!'), 100);
         Logger.log(`[DataSyncService] Delta import complete: ${tableNames.length} tables`);
     }
 
@@ -394,6 +428,35 @@ class DataSyncService {
 
         db.forceFlush();
         Logger.log(`[DataSyncService] Employee DB reset for ${zaloIds.length} accounts`);
+    }
+
+    /**
+     * Export workflows filtered by page_ids matching the assigned accounts.
+     * Workflows with no page_ids (empty/global) are always included.
+     */
+    private exportWorkflowsFiltered(db: DatabaseService, zaloIds: string[], tables: Record<string, any[]>, sinceTs?: number): void {
+        try {
+            const zaloSet = new Set(zaloIds);
+            let allWorkflows: any[];
+            if (sinceTs) {
+                allWorkflows = db.query<any>(`SELECT * FROM workflows WHERE updated_at > ?`, [sinceTs]);
+            } else {
+                allWorkflows = db.query<any>(`SELECT * FROM workflows`);
+            }
+            const filtered = allWorkflows.filter(wf => {
+                const pageIdsRaw: string = wf.page_ids || wf.page_id || '';
+                const ids = pageIdsRaw.split(',').filter(Boolean);
+                // Global workflows (no page_ids) - always include
+                if (ids.length === 0) return true;
+                // Include if any page_id matches assigned accounts
+                return ids.some(id => zaloSet.has(id));
+            });
+            if (filtered.length > 0) {
+                tables.workflows = filtered;
+            }
+        } catch (err: any) {
+            Logger.warn(`[DataSyncService] Export skip workflows: ${err.message}`);
+        }
     }
 
     private appendPrivateErpTables(tables: Record<string, any[]>, employeeId: string): void {
@@ -493,22 +556,44 @@ class DataSyncService {
         if (cols.length === 0) return;
 
         const colList = cols.join(', ');
+        const BATCH_SIZE = 200; // 200 rows per INSERT batch
 
         let inserted = 0;
+        const totalRows = rows.length;
         try {
             db.exec(`BEGIN TRANSACTION`);
-            for (const row of rows) {
-                try {
+            for (let i = 0; i < totalRows; i += BATCH_SIZE) {
+                const batch = rows.slice(i, i + BATCH_SIZE);
+                const valueStrings = batch.map(row => {
                     const escapedValues = cols.map(c => {
                         const v = row[c];
                         if (v === null || v === undefined) return 'NULL';
                         if (typeof v === 'number') return String(v);
                         return `'${this.esc(String(v))}'`;
                     }).join(', ');
-                    db.exec(`INSERT OR REPLACE INTO ${tableName} (${colList}) VALUES (${escapedValues})`);
-                    inserted++;
-                } catch {
-                    // Skip individual row errors
+                    return `(${escapedValues})`;
+                }).join(',\n');
+
+                try {
+                    db.exec(`INSERT OR REPLACE INTO ${tableName} (${colList}) VALUES ${valueStrings}`);
+                    inserted += batch.length;
+                } catch (err: any) {
+                    // Batch failed - fallback to row-by-row for this batch
+                    Logger.warn(`[DataSyncService] Batch insert failed for ${tableName}[${i}-${i + batch.length}]: ${err.message}. Falling back to row-by-row.`);
+                    for (const row of batch) {
+                        try {
+                            const escapedValues = cols.map(c => {
+                                const v = row[c];
+                                if (v === null || v === undefined) return 'NULL';
+                                if (typeof v === 'number') return String(v);
+                                return `'${this.esc(String(v))}'`;
+                            }).join(', ');
+                            db.exec(`INSERT OR REPLACE INTO ${tableName} (${colList}) VALUES (${escapedValues})`);
+                            inserted++;
+                        } catch {
+                            // Skip individual row errors
+                        }
+                    }
                 }
             }
             db.exec(`COMMIT`);
@@ -518,7 +603,9 @@ class DataSyncService {
         }
 
         if (inserted > 0) {
-            Logger.info(`[DataSyncService] Inserted ${inserted}/${rows.length} rows into ${tableName}`);
+            Logger.info(`[DataSyncService] Inserted ${inserted}/${totalRows} rows into ${tableName}`);
+        } else {
+            Logger.error(`[DataSyncService] FAILED to insert ANY rows into ${tableName} (${totalRows} total)`);
         }
     }
 
