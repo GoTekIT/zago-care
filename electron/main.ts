@@ -1896,7 +1896,9 @@ app.whenReady().then(async () => {
   console.log('[MediaCleanup] Scheduler initialized - runs daily at 3:00 AM');
 
   // Realtime dual-repo auto-updater (GoTekIT/zago-care + gomediait/zago-full-app)
-  setupRealtimeUpdater(() => mainWindow, isDev);
+  setupRealtimeUpdater(() => mainWindow, isDev, () => {
+    isQuitting = true;
+  });
 });
 
 app.on('window-all-closed', () => {

@@ -12,6 +12,7 @@ export interface ProgressInfo {
   transferred: number;
   total: number;
   bytesPerSecond: number;
+  phase?: 'downloading' | 'verifying' | 'extracting';
 }
 
 export interface UpdateError {

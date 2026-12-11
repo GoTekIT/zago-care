@@ -20,6 +20,32 @@ interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.0.5',
+    date: '12/2026',
+    type: 'minor',
+    highlights: [
+      tr('⚡ Cập nhật trực tiếp ngay trong ứng dụng trên cả macOS (chip Intel & chip M+) và Windows — không cần mở trình duyệt hay tải lại từ GitHub.'),
+      tr('🔒 Tự động kiểm tra toàn vẹn SHA-512, tự thay thế ứng dụng an toàn có rollback và tự khởi động lại ở phiên bản mới.'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('Cơ chế cập nhật trực tiếp cho macOS (cả Intel x64 và Apple Silicon arm64): tải trực tiếp gói .zip theo đúng chip, kiểm tra SHA-512, giải nén bằng ditto, tự thay thế Zago Care.app an toàn (có rollback nếu lỗi) và tự khởi động lại ứng dụng.'),
+          tr('Cập nhật im lặng (silent install) trên Windows và tự khởi động lại ngay sau khi cài xong, không hiện lại trình cài đặt thủ công.'),
+          tr('Tuỳ chọn tự động khởi động lại & cài đặt ngay khi tải xong (đếm ngược 3 giây, có thể hoãn) ngay trong hộp thoại cập nhật.'),
+        ],
+      },
+      {
+        category: 'improved',
+        items: [
+          tr('Kiểm tra phiên bản mới trực tiếp qua CDN (latest-mac.yml / latest.yml), không còn bị giới hạn 60 lượt/giờ theo IP văn phòng của GitHub API.'),
+          tr('Đảm bảo cờ thoát ứng dụng khi cập nhật không bị chặn bởi chế độ ẩn xuống khay hệ thống.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.0.4',
     date: '12/2026',
     type: 'patch',
@@ -2278,6 +2304,7 @@ const CATEGORY_STYLES: Record<string, { icon: React.ReactNode; label: string; cl
 // ─── Main component ───────────────────────────────────────────────────────────
 export default function ChangelogSettings() {
   const updateStatus = useUpdateStore(s => s.status);
+  const openUpdatePopup = useUpdateStore(s => s.openUpdatePopup);
   const [expandedVersions, setExpandedVersions] = useState<Set<string>>(
     new Set([CHANGELOG[0]?.version]) // expand latest by default
   );
@@ -2309,6 +2336,10 @@ export default function ChangelogSettings() {
   }, []);
 
   const handleCheckUpdate = () => {
+    if (updateStatus === 'available' || updateStatus === 'downloading' || updateStatus === 'downloaded') {
+      openUpdatePopup();
+      return;
+    }
     ipc.update?.check();
   };
 
@@ -2340,11 +2371,15 @@ export default function ChangelogSettings() {
       actions={(
         <>
           <Button variant="secondary" size="sm" onClick={handleCheckUpdate}>
-            {updateStatus === 'available' || updateStatus === 'downloading'
-              ? tr('Đang tải bản mới...')
-              : updateStatus === 'not-available'
-                ? tr('✅ Đã ở bản mới nhất')
-                : tr('🔄 Kiểm tra phiên bản mới')}
+            {updateStatus === 'downloaded'
+              ? tr('🚀 Cài đặt bản mới ngay')
+              : updateStatus === 'downloading'
+                ? tr('Đang tải bản mới...')
+                : updateStatus === 'available'
+                  ? tr('✨ Cập nhật bản mới ngay')
+                  : updateStatus === 'not-available'
+                    ? tr('✅ Đã ở bản mới nhất')
+                    : tr('🔄 Kiểm tra phiên bản mới')}
           </Button>
           <Button variant="ghost" size="sm" onClick={expandAll}>{tr('Mở rộng tất cả')}</Button>
           <Button variant="ghost" size="sm" onClick={collapseAll}>{tr('Thu gọn')}</Button>

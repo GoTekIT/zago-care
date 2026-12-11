@@ -75,10 +75,11 @@ export function UpdateNotification() {
   const isLight = useAppStore(s => s.theme) === 'light';
   const isMac = platform === 'darwin';
   const currentArch = updateInfo?.arch || (window as any).electronAPI?.arch || 'arm64';
-  const isAppleSilicon = currentArch === 'arm64';
   const releaseRepo = updateInfo?.repo || DEFAULT_RELEASE_REPO;
   const [aggregatedNotes, setAggregatedNotes] = useState('');
   const [notesLoading, setNotesLoading] = useState(false);
+  const [autoInstallOnReady, setAutoInstallOnReady] = useState(true);
+  const [installCountdown, setInstallCountdown] = useState<number | null>(null);
 
   // Release notes of every skipped version, read from the GitHub API: its raw text carries the hidden Vietnamese notes.
   // electron-updater's releaseNotes is GitHub's rendered HTML (English only, hidden part dropped): used only when the
@@ -129,7 +130,11 @@ export function UpdateNotification() {
     const offProgress = api.on('update:progress', (p: ProgressInfo) => {
       setStatus('downloading');
       setProgress(p);
-      resetStallTimer();
+      if (p.phase === 'verifying' || p.phase === 'extracting') {
+        if (stallTimerRef.current) clearTimeout(stallTimerRef.current);
+      } else {
+        resetStallTimer();
+      }
     });
 
     const offDownloaded = api.on('update:downloaded', (info: UpdateInfo) => {
@@ -137,6 +142,7 @@ export function UpdateNotification() {
       setUpdateInfo(info);
       setError(null);
       setProgress(null);
+      setShowPopup(true);
       if (stallTimerRef.current) clearTimeout(stallTimerRef.current);
     });
 
@@ -152,6 +158,7 @@ export function UpdateNotification() {
     const offError = api.on('update:error', (err: UpdateError) => {
       setError(err);
       setStatus('error');
+      setInstallCountdown(null);
       if (stallTimerRef.current) clearTimeout(stallTimerRef.current);
     });
 
@@ -163,7 +170,28 @@ export function UpdateNotification() {
       offError?.();
       if (stallTimerRef.current) clearTimeout(stallTimerRef.current);
     };
-  }, [resetStallTimer, setStatus, setUpdateInfo, setProgress, setError]);
+  }, [resetStallTimer, setStatus, setUpdateInfo, setProgress, setError, setShowPopup]);
+
+  // Automatic 3-second countdown to apply update immediately once downloaded when user chose direct update
+  useEffect(() => {
+    if (status !== 'downloaded' || !autoInstallOnReady) {
+      setInstallCountdown(null);
+      return;
+    }
+    setInstallCountdown(3);
+    const interval = setInterval(() => {
+      setInstallCountdown((prev) => {
+        if (prev === null) return null;
+        if (prev <= 1) {
+          clearInterval(interval);
+          installUpdate();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [status, autoInstallOnReady, installUpdate]);
 
   if (!showPopup || !updateInfo) return null;
 
@@ -173,9 +201,15 @@ export function UpdateNotification() {
   };
 
   const handleConfirmDownload = () => {
-    if (isMac) return;
+    setInstallCountdown(null);
     startDownload();
   };
+
+  const progressPhaseLabel = progress?.phase === 'verifying'
+    ? tr('Đang kiểm tra toàn vẹn (SHA-512)...')
+    : progress?.phase === 'extracting'
+      ? tr('Đang giải nén gói ứng dụng...')
+      : tr('Đang tải trực tiếp...');
 
   return (
     <div className="fixed inset-0 z-[9999] flex items-center justify-center" onClick={() => { if (status !== 'downloading') dismiss(); }}>
@@ -201,7 +235,7 @@ export function UpdateNotification() {
             <p className={`text-sm mt-0.5 ${isLight ? 'text-subtle-foreground' : 'text-muted-foreground'}`}>{trx('Phiên bản {{APP_VERSION}} → <0>{{version}}</0>', { APP_VERSION, 0: <span className="font-semibold text-foreground" />, version: updateInfo.version })}</p>
           </div>
           {status !== 'downloading' && (
-            <button onClick={dismiss} className={`w-7 h-7 flex items-center justify-center rounded-full transition-colors ${isLight ? 'text-muted-foreground hover:bg-gray-100' : 'text-muted-foreground hover:bg-muted'}`}>
+            <button onClick={() => { setInstallCountdown(null); if (status === 'downloaded') setAutoInstallOnReady(false); dismiss(); }} className={`w-7 h-7 flex items-center justify-center rounded-full transition-colors ${isLight ? 'text-muted-foreground hover:bg-gray-100' : 'text-muted-foreground hover:bg-muted'}`}>
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
             </button>
           )}
@@ -218,74 +252,78 @@ export function UpdateNotification() {
         ) : null}
 
         {status === 'available' && !error && (
-          <>
-            {isMac ? (
-              <div className="space-y-3">
-                <p className={`text-xs ${isLight ? 'text-subtle-foreground' : 'text-muted-foreground'}`}>
-                  {tr('macOS không hỗ trợ cập nhật tự động. Vui lòng tải bản mới nhất về cài đặt:')}
-                </p>
-                <div className="flex gap-2">
-                  <a href={`https://github.com/${releaseRepo}/releases/latest/download/Zago-Care-${updateInfo.version}-arm64.dmg`} target="_blank" rel="noopener noreferrer" onClick={dismiss}
-                    className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-medium transition-colors no-underline ${isAppleSilicon ? 'bg-primary hover:bg-primary-hover text-primary-foreground' : 'bg-accent hover:bg-accent/80 text-foreground'}`}>
-                    Apple Silicon (M+){isAppleSilicon ? ' ★' : ''}
-                  </a>
-                  <a href={`https://github.com/${releaseRepo}/releases/latest/download/Zago-Care-${updateInfo.version}-x64.dmg`} target="_blank" rel="noopener noreferrer" onClick={dismiss}
-                    className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-medium transition-colors no-underline ${!isAppleSilicon ? 'bg-primary hover:bg-primary-hover text-primary-foreground' : 'bg-accent hover:bg-accent/80 text-foreground'}`}>
-                    Intel Mac{!isAppleSilicon ? ' ★' : ''}
-                  </a>
-                </div>
-                <button onClick={() => { startDownload(); }}
-                  className={`w-full py-2 rounded-xl text-xs transition-colors ${isLight ? 'bg-gray-100 hover:bg-gray-200 text-subtle-foreground' : 'bg-muted hover:bg-accent text-foreground/80'}`}>
-                  {tr('Thử cập nhật tự động (có thể không hoạt động)')}
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <p className={`text-xs ${isLight ? 'text-subtle-foreground' : 'text-muted-foreground'}`}>
-                  {tr('Nhấn "Cập nhật ngay" để tải và cài đặt bản mới. Ứng dụng sẽ khởi động lại sau khi cài xong.')}
-                </p>
-                <div className="flex gap-2">
-                  <button onClick={dismiss}
-                    className={`flex-1 py-2.5 rounded-xl text-sm font-medium transition-colors ${isLight ? 'bg-gray-100 hover:bg-gray-200 text-subtle-foreground' : 'bg-muted hover:bg-accent text-foreground/80'}`}>
-                    {tr('Để sau')}
-                  </button>
-                  <button onClick={handleConfirmDownload}
-                    className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors">
-                    {tr('Cập nhật ngay')}
-                  </button>
-                </div>
-              </div>
-            )}
-          </>
+          <div className="space-y-3">
+            <p className={`text-xs ${isLight ? 'text-subtle-foreground' : 'text-muted-foreground'}`}>
+              {tr('Nhấn "Cập nhật ngay" để tải và cập nhật trực tiếp ngay trong ứng dụng (không cần tải lại từ GitHub). Ứng dụng sẽ tự động khởi động lại sau khi hoàn tất.')}
+            </p>
+            <label className={`flex items-center gap-2 text-xs cursor-pointer select-none ${isLight ? 'text-subtle-foreground' : 'text-muted-foreground'}`}>
+              <input
+                type="checkbox"
+                checked={autoInstallOnReady}
+                onChange={(e) => setAutoInstallOnReady(e.target.checked)}
+                className="rounded border-input accent-primary"
+              />
+              <span>{tr('Tự động khởi động lại & cài đặt ngay khi tải xong')}</span>
+            </label>
+            <div className="flex gap-2">
+              <button onClick={dismiss}
+                className={`flex-1 py-2.5 rounded-xl text-sm font-medium transition-colors ${isLight ? 'bg-gray-100 hover:bg-gray-200 text-subtle-foreground' : 'bg-muted hover:bg-accent text-foreground/80'}`}>
+                {tr('Để sau')}
+              </button>
+              <button onClick={handleConfirmDownload}
+                className="flex-1 py-2.5 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-sm font-medium transition-colors">
+                {tr('Cập nhật ngay')}
+              </button>
+            </div>
+          </div>
         )}
 
         {status === 'downloading' && (
           <div className="space-y-3">
             <div className="flex justify-between text-xs">
-              <span className={isLight ? 'text-subtle-foreground' : 'text-muted-foreground'}>{tr('Đang tải...')}</span>
+              <span className={isLight ? 'text-subtle-foreground' : 'text-muted-foreground'}>{progressPhaseLabel}</span>
               <span className="text-blue-400 font-medium">{progress?.percent ?? 0}%</span>
             </div>
             <div className={`h-2 rounded-full overflow-hidden ${isLight ? 'bg-gray-200' : 'bg-muted'}`}>
               <div className="h-full bg-blue-500 rounded-full transition-all duration-300" style={{ width: `${progress?.percent ?? 0}%` }} />
             </div>
-            {progress && (
+            {progress && progress.total > 0 && progress.phase !== 'extracting' && progress.phase !== 'verifying' && (
               <div className={`flex justify-between text-xs ${isLight ? 'text-muted-foreground' : 'text-subtle-foreground'}`}>
                 <span>{formatBytes(progress.transferred)} / {formatBytes(progress.total)}</span>
                 <span>{formatBytes(progress.bytesPerSecond)}/s</span>
               </div>
             )}
+            <label className={`flex items-center gap-2 text-xs cursor-pointer select-none ${isLight ? 'text-subtle-foreground' : 'text-muted-foreground'}`}>
+              <input
+                type="checkbox"
+                checked={autoInstallOnReady}
+                onChange={(e) => setAutoInstallOnReady(e.target.checked)}
+                className="rounded border-input accent-primary"
+              />
+              <span>{tr('Tự động khởi động lại & cài đặt ngay khi tải xong')}</span>
+            </label>
           </div>
         )}
 
         {status === 'downloaded' && (
           <div className="space-y-3">
             <p className={`text-sm ${isLight ? 'text-green-600' : 'text-green-400'}`}>
-              {tr('Đã tải xong! Nhấn "Khởi động lại" để cài đặt.')}
+              {installCountdown !== null && installCountdown > 0
+                ? tr('Đã tải xong! Tự động khởi động lại & cập nhật sau {{v1}}s...', { v1: installCountdown })
+                : tr('Đã tải xong! Nhấn "Khởi động lại & cài đặt" để hoàn tất cập nhật.')}
             </p>
-            <button onClick={installUpdate}
-              className="w-full py-2.5 rounded-xl bg-green-600 hover:bg-green-700 text-white text-sm font-medium transition-colors">
-              {tr('Khởi động lại & cài đặt')}
-            </button>
+            <div className="flex gap-2">
+              {installCountdown !== null && installCountdown > 0 && (
+                <button onClick={() => { setAutoInstallOnReady(false); setInstallCountdown(null); }}
+                  className={`flex-1 py-2.5 rounded-xl text-sm font-medium transition-colors ${isLight ? 'bg-gray-100 hover:bg-gray-200 text-subtle-foreground' : 'bg-muted hover:bg-accent text-foreground/80'}`}>
+                  {tr('Để sau')}
+                </button>
+              )}
+              <button onClick={() => { setInstallCountdown(null); installUpdate(); }}
+                className="flex-1 py-2.5 rounded-xl bg-green-600 hover:bg-green-700 text-white text-sm font-medium transition-colors">
+                {tr('Khởi động lại & cài đặt')}
+              </button>
+            </div>
           </div>
         )}
 
@@ -299,19 +337,17 @@ export function UpdateNotification() {
                 className={`flex-1 py-2 rounded-xl text-xs font-medium transition-colors ${isLight ? 'bg-gray-100 hover:bg-gray-200 text-subtle-foreground' : 'bg-muted hover:bg-accent text-foreground/80'}`}>
                 {tr('Thử lại')}
               </button>
-              {isMac ? (
-                <div className="flex-1 flex gap-1">
-                  <a href={`https://github.com/${releaseRepo}/releases/latest/download/Zago-Care-${updateInfo.version}-arm64.dmg`} target="_blank" rel="noopener noreferrer" onClick={dismiss}
-                    className="flex-1 py-2 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-medium text-center no-underline">ARM (chip M+)</a>
-                  <a href={`https://github.com/${releaseRepo}/releases/latest/download/Zago-Care-${updateInfo.version}-x64.dmg`} target="_blank" rel="noopener noreferrer" onClick={dismiss}
-                    className="flex-1 py-2 rounded-xl bg-accent hover:bg-accent text-foreground text-xs font-medium text-center no-underline">Intel</a>
-                </div>
-              ) : (
-                <a href={`https://github.com/${releaseRepo}/releases/tag/v${updateInfo.version}`} target="_blank" rel="noopener noreferrer"
-                  className="flex-1 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium text-center no-underline">
-                  {tr('Tải thủ công')}
-                </a>
-              )}
+              <a
+                href={isMac
+                  ? `https://github.com/${releaseRepo}/releases/latest/download/Zago-Care-${updateInfo.version}-${currentArch === 'arm64' ? 'arm64' : 'x64'}.dmg`
+                  : `https://github.com/${releaseRepo}/releases/tag/v${updateInfo.version}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={dismiss}
+                className="flex-1 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium text-center no-underline"
+              >
+                {tr('Tải dự phòng')}
+              </a>
             </div>
           </div>
         )}

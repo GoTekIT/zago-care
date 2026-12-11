@@ -104,9 +104,8 @@ function NotificationList({ onClose, onOpenSettings, tab, onTabChange }: Pick<Pr
     }
     onClose?.();
   };
-  const { status, updateInfo, progress, platform, setShowPopup, openUpdatePopup } = useUpdateStore();
-  const isMac = platform === 'darwin';
-  const hasUpdate = !!updateInfo && status === 'available';
+  const { status, updateInfo, progress, openUpdatePopup } = useUpdateStore();
+  const hasUpdate = !!updateInfo && (status === 'available' || status === 'downloading' || status === 'downloaded');
 
   useEffect(() => {
     if (erpPerms.can('erp.access')) loadInbox(eid);
