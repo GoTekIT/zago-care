@@ -94,9 +94,15 @@ function main() {
   const arm64 = parseLatestMacYml(fs.readFileSync(arm64Path, 'utf8'));
   const x64 = parseLatestMacYml(fs.readFileSync(x64Path, 'utf8'));
 
+  // Each runner may generate entries for both architectures if package.json lists both.
+  // Always take -arm64 entries exclusively from the arm64 runner and -x64 entries exclusively from the x64 runner!
+  const arm64Only = arm64.files.filter((f) => f.url && f.url.includes('arm64'));
+  const x64Only = x64.files.filter((f) => f.url && !f.url.includes('arm64'));
+  const sourceFiles = [...(arm64Only.length ? arm64Only : arm64.files), ...(x64Only.length ? x64Only : x64.files)];
+
   const seen = new Set();
   const mergedFiles = [];
-  for (const f of [...arm64.files, ...x64.files]) {
+  for (const f of sourceFiles) {
     if (!f.url || seen.has(f.url)) continue;
     seen.add(f.url);
     mergedFiles.push(f);
