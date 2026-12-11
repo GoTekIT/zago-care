@@ -196,12 +196,12 @@ jobs:
           retention-days: 7
 
   # ═══════════════════════════════════════════════════════════════════════════
-  # 3. macOS Intel (x64)
+  # 3. macOS Intel (x64 — hỗ trợ từ macOS 11 Big Sur 11.0+ đến macOS 15)
   # ═══════════════════════════════════════════════════════════════════════════
   build-mac-x64:
     needs: resolve-tag
     runs-on: macos-15-intel
-    timeout-minutes: 35
+    timeout-minutes: 45
 
     steps:
       - name: 📥 Checkout code
@@ -224,6 +224,9 @@ jobs:
       - name: 📦 Install dependencies
         run: npm ci --legacy-peer-deps
 
+      - name: ⚡ Use Electron 37.10.3 for Intel Mac (macOS 11 Big Sur+ compatibility)
+        run: npm install --no-save --legacy-peer-deps electron@37.10.3
+
       - name: 🧹 Remove Windows bridge binaries & build native macOS x64 bridge
         run: |
           rm -f src/bridge-e2ee/build/*.exe
@@ -238,7 +241,7 @@ jobs:
           NODE_ENV: production
           BUILD_TARGET: production
 
-      - name: 🔧 Rebuild native modules for Electron (x64)
+      - name: 🔧 Rebuild native modules for Electron 37.10.3 (x64)
         run: npm run rebuild:native
 
       - name: 🛡️ Giảm lỗi hdiutil (tắt XProtect)
@@ -246,10 +249,10 @@ jobs:
           sudo pkill -9 XProtect >/dev/null 2>&1 || true
           for i in $(seq 1 20); do pgrep XProtect >/dev/null || break; sleep 3; done
 
-      - name: 📦 Build macOS app (Intel x64)
+      - name: 📦 Build macOS app (Intel x64 — macOS 11+)
         run: |
           for attempt in 1 2 3; do
-            if npx electron-builder --mac --x64 --publish never; then exit 0; fi
+            if npx electron-builder --mac --x64 --publish never -c.mac.extendInfo.LSMinimumSystemVersion=11.0; then exit 0; fi
             echo "::warning::Đóng gói macOS x64 lỗi lần ${attempt}/3 (hdiutil), thử lại..."
             for v in /Volumes/Zago*; do [ -d "$v" ] && hdiutil detach "$v" -force || true; done
             sudo pkill -9 XProtect >/dev/null 2>&1 || true

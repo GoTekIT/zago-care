@@ -20,6 +20,24 @@ interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.0.1',
+    date: '12/2026',
+    type: 'patch',
+    highlights: [
+      tr('🍎 Tối ưu tương thích macOS Intel (x64): hỗ trợ chạy mượt từ macOS 11 Big Sur (11.7.10+) trở lên.'),
+      tr('🎨 Căn chỉnh lại bố cục cửa sổ bộ cài đặt .dmg gọn gàng hơn trên macOS.'),
+    ],
+    changes: [
+      {
+        category: 'fixed',
+        items: [
+          tr('Khắc phục lỗi "Ứng dụng yêu cầu macOS 12.0 hoặc mới hơn" trên máy Mac chip Intel chạy macOS 11 Big Sur (đóng gói bản Intel với Electron 37.10.3 + better-sqlite3 native x64).'),
+          tr('Căn chỉnh bố cục cửa sổ DMG (540×380) giúp kéo thả Zago Care vào Applications rõ ràng và đẹp mắt hơn.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.0.0',
     date: '12/2026',
     type: 'major',

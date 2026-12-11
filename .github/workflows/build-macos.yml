@@ -73,7 +73,7 @@ jobs:
 
   build-mac-x64:
     runs-on: macos-15-intel
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -87,6 +87,7 @@ jobs:
           go-version: 'stable'
           cache: false
       - run: npm ci --legacy-peer-deps
+      - run: npm install --no-save --legacy-peer-deps electron@37.10.3
       - run: |
           rm -f src/bridge-e2ee/build/*.exe
           node scripts/build-bridge-e2ee.js --skip-tests
@@ -101,7 +102,7 @@ jobs:
           for i in $(seq 1 20); do pgrep XProtect >/dev/null || break; sleep 3; done
       - run: |
           for attempt in 1 2 3; do
-            if npx electron-builder --mac --x64 --publish never; then exit 0; fi
+            if npx electron-builder --mac --x64 --publish never -c.mac.extendInfo.LSMinimumSystemVersion=11.0; then exit 0; fi
             for v in /Volumes/Zago*; do [ -d "$v" ] && hdiutil detach "$v" -force || true; done
             sudo pkill -9 XProtect >/dev/null 2>&1 || true
             sleep 20
