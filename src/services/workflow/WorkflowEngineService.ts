@@ -2734,7 +2734,7 @@ class WorkflowEngineService {
           idTo: m.thread_id,
           ts: m.timestamp,
           isSelf: m.is_sent === 1 || m.sender_id === zaloId,
-        }));
+        })).reverse();
         let lastSelfMessageAt = 0;
         let lastSelfMessageMinutesAgo = -1;
         for (const m of messages) {

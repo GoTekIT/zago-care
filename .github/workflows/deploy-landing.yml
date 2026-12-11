@@ -43,14 +43,29 @@ jobs:
         run: npm run build
         working-directory: landing
 
+      - name: 🔍 Check if GitHub Pages is enabled on this repo
+        id: pages_check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh api "repos/${{ github.repository }}/pages" >/dev/null 2>&1; then
+            echo "enabled=true" >> $GITHUB_OUTPUT
+          else
+            echo "enabled=false" >> $GITHUB_OUTPUT
+            echo "ℹ️ GitHub Pages chưa bật trên ${{ github.repository }} — đã kiểm thử build landing thành công, bỏ qua bước deploy Pages."
+          fi
+
       - name: ⚙️ Setup Pages
+        if: steps.pages_check.outputs.enabled == 'true'
         uses: actions/configure-pages@v5
 
       - name: 📤 Upload artifact
+        if: steps.pages_check.outputs.enabled == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: landing/dist
 
       - name: 🚀 Deploy to GitHub Pages
+        if: steps.pages_check.outputs.enabled == 'true'
         id: deployment
         uses: actions/deploy-pages@v4

@@ -20,6 +20,26 @@ interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.0.3',
+    date: '12/2026',
+    type: 'patch',
+    highlights: [
+      tr('🛠️ Sửa lỗi kết nối IPC cho Form hỗ trợ Lark Bot và bộ chọn kênh cập nhật Realtime trong Cài đặt.'),
+      tr('🤖 Chuẩn hoá thứ tự lịch sử tin nhắn (cũ → mới) cho Workflow AI và sửa nút thử cập nhật tự động trên macOS.'),
+    ],
+    changes: [
+      {
+        category: 'fixed',
+        items: [
+          tr('Bổ sung getter ipc.support và ipc.update trong src/ui/lib/ipc.ts giúp Form gửi báo lỗi Lark tự động đọc thông số máy & gửi ticket thành công, đồng thời kích hoạt nút kiểm tra/chọn kênh cập nhật Realtime.'),
+          tr('Sửa nút "Thử cập nhật tự động" trên macOS không còn bị kẹt ở trạng thái Đang tải 0%.'),
+          tr('Đảo thứ tự tin nhắn trong node zalo.getMessageHistory sang cũ → mới để AI hiểu đúng mạch hội thoại.'),
+          tr('Escape chuỗi backtick trong log lỗi gửi Lark Bot để thẻ thông báo luôn hiển thị chuẩn.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.0.2',
     date: '12/2026',
     type: 'hotfix',

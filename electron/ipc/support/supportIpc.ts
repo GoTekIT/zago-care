@@ -85,6 +85,7 @@ export function collectSystemDiagnostics(): SystemDiagnostics {
 
 function redactSensitive(text: string): string {
   return text
+    .replace(/```/g, "'''")
     .replace(/(bearer\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]')
     .replace(/(cookie|token|password|secret|api[_-]?key)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]');
 }

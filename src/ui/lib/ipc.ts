@@ -1613,6 +1613,9 @@ export const ipc = {
   lockScreen: window.electronAPI?.lockScreen,
   library: window.electronAPI?.library,
   logs: window.electronAPI?.logs,
+  update: window.electronAPI?.update,
+  support: window.electronAPI?.support,
+  arch: window.electronAPI?.arch,
   on: window.electronAPI?.on,
   removeAllListeners: window.electronAPI?.removeAllListeners,
 };

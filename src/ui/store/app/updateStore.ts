@@ -61,11 +61,8 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
   openUpdatePopup: () => set({ showPopup: true }),
 
   startDownload: () => {
-    const { platform } = get();
     set({ status: 'downloading', progress: null, error: null, showPopup: true });
-    if (platform !== 'darwin') {
-      (window as any).electronAPI?.update?.download();
-    }
+    (window as any).electronAPI?.update?.download();
   },
 
   installUpdate: () => {
