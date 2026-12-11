@@ -51,8 +51,8 @@ export function googleFontCssUrl(name: string, weights = true): string {
 
 /** The @font-face rules of Google's answer whose files all come from fonts.gstatic.com; nothing else reaches the page. */
 export function fontFaceRules(css: string): string {
-  const blocks = String(css || '').match(/@font-face\s*\{[^{}]*\}/g) || [];
-  return blocks.filter(block => {
+  const blocks: string[] = String(css || '').match(/@font-face\s*\{[^{}]*\}/g) ?? [];
+  return blocks.filter((block: string) => {
     const urls = [...block.matchAll(/url\(([^)]*)\)/g)].map(m => m[1].trim().replace(/^["']|["']$/g, ''));
     return urls.length > 0 && urls.every(u => u.startsWith('https://fonts.gstatic.com/'));
   }).join('\n');

@@ -20,6 +20,23 @@ interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.0.4',
+    date: '12/2026',
+    type: 'patch',
+    highlights: [
+      tr('✅ Hoàn thiện rà soát toàn bộ mã nguồn: 0 lỗi TypeScript trên cả Electron & toàn bộ giao diện React, đồng bộ metadata Landing Page.'),
+    ],
+    changes: [
+      {
+        category: 'fixed',
+        items: [
+          tr('Sửa triệt để cảnh báo kiểu dữ liệu trong bộ tải phông chữ appFont.ts (đạt 0 lỗi tsc --noEmit toàn dự án).'),
+          tr('Đồng bộ hoàn toàn tên gói & metadata JSON-LD của Landing Page về Go Media Vietnam / gonetwork.vn.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.0.3',
     date: '12/2026',
     type: 'patch',
