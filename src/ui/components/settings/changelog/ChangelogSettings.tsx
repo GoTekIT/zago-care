@@ -20,6 +20,22 @@ interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.0.2',
+    date: '12/2026',
+    type: 'hotfix',
+    highlights: [
+      tr('🐛 Sửa lỗi crash ngay khi mở app trên macOS 11 Big Sur (Intel x64) do kiểu dữ liệu LSMinimumSystemVersion trong Info.plist.'),
+    ],
+    changes: [
+      {
+        category: 'fixed',
+        items: [
+          tr('Sửa lỗi __NSCFNumber _getCString trong LaunchServices trên macOS 11.7.10 Intel bằng cách giữ nguyên LSMinimumSystemVersion kiểu chuỗi ("11.0") của Electron 37.10.3.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.0.1',
     date: '12/2026',
     type: 'patch',

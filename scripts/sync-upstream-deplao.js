@@ -153,10 +153,7 @@ function ensureZagoPackageMetadata(prevVersion) {
   pkg.build.nsis = Object.assign({}, pkg.build.nsis, { artifactName: 'Zago-Care-Setup-${version}.${ext}' });
   pkg.build.mac = Object.assign({}, pkg.build.mac, {
     artifactName: 'Zago-Care-${version}-${arch}.${ext}',
-    target: [
-      { target: 'dmg', arch: ['x64', 'arm64'] },
-      { target: 'zip', arch: ['x64', 'arm64'] },
-    ],
+    target: ['dmg', 'zip'],
   });
   pkg.build.dmg = Object.assign({}, pkg.build.dmg, {
     title: 'Zago Care',

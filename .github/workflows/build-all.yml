@@ -252,7 +252,12 @@ jobs:
       - name: 📦 Build macOS app (Intel x64 — macOS 11+)
         run: |
           for attempt in 1 2 3; do
-            if npx electron-builder --mac --x64 --publish never -c.mac.extendInfo.LSMinimumSystemVersion=11.0; then exit 0; fi
+            if npx electron-builder --mac --x64 --publish never; then
+              echo "=== Verify Info.plist LSMinimumSystemVersion is string (not number) ==="
+              plutil -p "dist-electron-build/mac/Zago Care.app/Contents/Info.plist" | grep LSMinimumSystemVersion
+              plutil -p "dist-electron-build/mac/Zago Care.app/Contents/Info.plist" | grep -E '"LSMinimumSystemVersion" => "[0-9]+\.[0-9]+"'
+              exit 0
+            fi
             echo "::warning::Đóng gói macOS x64 lỗi lần ${attempt}/3 (hdiutil), thử lại..."
             for v in /Volumes/Zago*; do [ -d "$v" ] && hdiutil detach "$v" -force || true; done
             sudo pkill -9 XProtect >/dev/null 2>&1 || true
