@@ -23,6 +23,8 @@ export const DEFAULT_CAMPAIGN_SEND_OPTIONS: CampaignSendOptions = { order: 'text
 
 /** Telegram caption limit (Bot API + MTProto, non-premium). */
 export const TELEGRAM_CAPTION_LIMIT = 1024;
+/** Zalo photo description (`desc`) silently drops or truncates long / multi-paragraph text — send separately above this limit. */
+export const ZALO_CAPTION_LIMIT = 200;
 
 /** Zalo shows a caption ("mô tả" (description)) only on a single jpg / png / webp photo. */
 const ZALO_CAPTION_IMAGE = /\.(jpe?g|png|webp)$/i;
@@ -99,7 +101,10 @@ export function planBlockSend(input: {
       if (images.length === 1) return { steps: [{ kind: 'captioned', images }, ...trailer], fallback: null };
       fallback = 'facebook_multi_image';
     } else if (images.length === 1 && ZALO_CAPTION_IMAGE.test(images[0])) {
-      return { steps: [{ kind: 'captioned', images }, ...trailer], fallback: null };
+      if (input.text.length <= ZALO_CAPTION_LIMIT && !input.text.includes('\n')) {
+        return { steps: [{ kind: 'captioned', images }, ...trailer], fallback: null };
+      }
+      fallback = 'caption_too_long';
     } else {
       fallback = images.length > 1 ? 'zalo_multi_image' : 'zalo_not_photo';
     }
@@ -115,5 +120,5 @@ export const COMBINE_FALLBACK_LABEL: Record<CombineFallback, string> = {
   zalo_multi_image: tr('Zalo chỉ gắn chữ vào 1 ảnh — nhiều ảnh sẽ gửi chữ riêng'),
   zalo_not_photo: tr('Zalo chỉ gắn chữ vào ảnh jpg / png / webp'),
   facebook_multi_image: tr('Facebook chỉ gắn chữ vào 1 ảnh — nhiều ảnh sẽ gửi chữ riêng'),
-  caption_too_long: tr('Chữ dài hơn {{TELEGRAM_CAPTION_LIMIT}} ký tự — Telegram không cho làm chú thích ảnh', { TELEGRAM_CAPTION_LIMIT }),
+  caption_too_long: tr('Chữ dài hoặc có xuống dòng — sẽ tự tách gửi riêng tin chữ và tin ảnh để không bị mất nội dung'),
 };

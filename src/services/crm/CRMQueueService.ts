@@ -595,12 +595,18 @@ class CRMQueueService {
             const liveZaloApi = () => (channel === 'zalo' ? (ConnectionManager.getConnection(zaloId)?.api || conn?.api) : conn?.api);
 
             // ── Phone resolution at send time ──────────────────────────────
-            if (channel === 'zalo' && item.contact_id.startsWith('phone:')) {
-                const phone = item.contact_id.slice(6);
-                Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Resolving phone ${phone} at send time...`);
-                const resolved = await this.resolvePhoneContact(phone, liveZaloApi());
-                if (!resolved) {
-                    Logger.warn(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Phone ${phone} not found on Zalo, marking failed`);
+            // Resolve BOTH explicit `phone:09...` AND raw phone numbers accidentally stored in contact_id
+            // (e.g. `0906498882`, `+8490649882`, `8490649882` pasted into UID tab or CSV import).
+            // Without resolving to a real Zalo UID first, Zalo rejects the phone string with "Tham số không hợp lệ".
+            const phoneToResolve = channel === 'zalo' ? extractZaloPhoneToResolve(item.contact_id) : null;
+            if (channel === 'zalo' && phoneToResolve) {
+                Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Resolving phone ${phoneToResolve} (from contact_id=${item.contact_id}) at send time...`);
+                const resolved = await this.resolvePhoneContact(phoneToResolve, liveZaloApi());
+                if (resolved?.rateLimitError) {
+                    throw resolved.rateLimitError;
+                }
+                if (!resolved?.uid) {
+                    Logger.warn(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Phone ${phoneToResolve} not found on Zalo, marking failed`);
                     db.updateCampaignContactStatus(item.id!, 'failed', tr('Không tìm thấy SĐT trên Zalo'));
                     db.save();
                     this.lastSentAt.set(zaloId, Date.now());
@@ -612,7 +618,7 @@ class CRMQueueService {
                 effectiveDisplayName = resolved.name;
                 try { strangerTarget = !db.checkIsFriend(zaloId, resolved.uid); } catch { /* keep: an unknown phone = a stranger */ }
                 try { db.updateCampaignContactId(item.id!, resolved.uid, resolved.name); } catch { /* non-critical */ }
-                Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Phone ${phone} → UID ${resolved.uid} (${resolved.name})`);
+                Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Phone ${phoneToResolve} → UID ${resolved.uid} (${resolved.name})`);
             }
 
             // ── UID resolution at send time ────────────────────────────────
@@ -668,10 +674,13 @@ class CRMQueueService {
                     if (p && Array.isArray(p.blocks)) {
                         const blocks = (p.blocks as any[]).map((block) => ({
                             ...block,
+                            text: typeof block?.text === 'string' ? block.text : '',
                             images: stringList(block?.images),
                             videos: stringList(block?.videos),
                             files: stringList(block?.files),
-                        })) as ContentBlock[];
+                        })).filter((b) =>
+                            b.text.trim().length > 0 || b.images.length > 0 || b.videos.length > 0 || b.files.length > 0
+                        ) as ContentBlock[];
                         return { blocks, mode: p.mode === 'all' ? 'all' : 'random', options: readCampaignSendOptions(p) };
                     }
                 } catch {}
@@ -914,7 +923,7 @@ class CRMQueueService {
                 const groupIds = mixedGroupIds;
                 if (groupIds.length === 0) throw new Error(tr('Không có nhóm nào được chỉ định trong chiến dịch'));
                 const req = { type: 'inviteUserToGroups', userId: effectiveContactId, groupIds };
-                const resp = await (conn.api as any).inviteUserToGroups(effectiveContactId, groupIds);
+                const resp = await (liveZaloApi() as any).inviteUserToGroups(effectiveContactId, groupIds);
                 db.updateCampaignContactStatus(item.id!, 'sent');
                 db.saveSendLog({ ...logBase,
                     message: tr('[Mời nhóm] Mời vào {{count}} nhóm: {{v1}}', { count: groupIds.length, v1: groupIds.join(', ') }),
@@ -1150,18 +1159,20 @@ class CRMQueueService {
 
     /**
      * Resolve a phone number to Zalo UID via API.
+     * Normalizes +84/84 → 0 and surfaces Zalo search rate-limit errors instead of masking them as "not found".
      */
-    private async resolvePhoneContact(phone: string, api: any): Promise<{ uid: string; name: string } | null> {
+    private async resolvePhoneContact(phone: string, api: any): Promise<{ uid?: string; name?: string; rateLimitError?: Error } | null> {
         const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
             Promise.race([
                 promise,
                 new Promise<T>((_, reject) => setTimeout(() => reject(new Error('API timeout')), ms)),
             ]);
+        const normalizedPhone = normalizeVietnamesePhoneForZalo(phone);
         try {
-            const res: any = await withTimeout(api.findUser(phone), this.PHONE_RESOLVE_TIMEOUT_MS);
+            const res: any = await withTimeout(api.findUser(normalizedPhone), this.PHONE_RESOLVE_TIMEOUT_MS);
             const u: any = res?.response ?? res;
             if (!u?.uid) return null;
-            let name = u.display_name || u.zalo_name || phone;
+            let name = u.display_name || u.zalo_name || normalizedPhone;
             try {
                 const infoRes: any = await withTimeout(api.getUserInfo(u.uid), this.PHONE_RESOLVE_TIMEOUT_MS);
                 const profile: any = infoRes?.response?.changed_profiles?.[u.uid] ?? infoRes?.changed_profiles?.[u.uid];
@@ -1170,10 +1181,53 @@ class CRMQueueService {
                 }
             } catch { /* getUserInfo failure is non-fatal */ }
             return { uid: String(u.uid), name };
-        } catch {
+        } catch (err: any) {
+            const limit = classifyPlatformRateLimit({
+                channel: 'zalo',
+                actionType: 'find_user',
+                errorCode: err?.errorCode ?? err?.code ?? err?.error_code ?? undefined,
+                message: err?.message || String(err),
+            });
+            if (limit) {
+                const wrapped: any = new Error(err?.message || limit.message);
+                wrapped.code = err?.code ?? err?.errorCode ?? limit.error_code;
+                return { rateLimitError: wrapped };
+            }
             return null;
         }
     }
+}
+
+/** Normalize Vietnamese phone number (+84 / 84 / formatted) → 0xxxxxxxxx for Zalo findUser. */
+function normalizeVietnamesePhoneForZalo(raw: string): string {
+    const cleaned = String(raw || '').trim().replace(/[\s().-]/g, '');
+    if (cleaned.startsWith('+84')) return '0' + cleaned.slice(3).replace(/^0+/, '');
+    if (/^84[2-9]\d{8,9}$/.test(cleaned)) return '0' + cleaned.slice(2);
+    return cleaned;
+}
+
+/**
+ * Detect whether a Zalo campaign `contact_id` is a phone number that must be resolved to a UID via `findUser`.
+ * Handles both explicit `phone:0906498882` AND raw phone numbers like `0906498882`, `+8490649882`, `8490649882`.
+ * Real Zalo UIDs are 16–20 digit numeric IDs and never start with `0` or `+`.
+ */
+function extractZaloPhoneToResolve(contactId: string): string | null {
+    const raw = String(contactId || '').trim();
+    if (!raw) return null;
+    if (raw.startsWith('phone:')) {
+        const p = normalizeVietnamesePhoneForZalo(raw.slice(6));
+        return p || null;
+    }
+    const cleaned = raw.replace(/[\s().-]/g, '');
+    // Vietnamese mobile / landline: 0[2-9] + 8-9 digits, or +84/84 + [2-9] + 8-9 digits
+    if (/^0[2-9]\d{8,9}$/.test(cleaned) || /^\+?84[2-9]\d{8,9}$/.test(cleaned)) {
+        return normalizeVietnamesePhoneForZalo(cleaned);
+    }
+    // International E.164 with explicit leading '+'
+    if (/^\+\d{9,15}$/.test(cleaned)) {
+        return cleaned;
+    }
+    return null;
 }
 
 /** Result of one contact for the consecutive error streak. */

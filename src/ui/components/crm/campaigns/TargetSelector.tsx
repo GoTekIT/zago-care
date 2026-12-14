@@ -492,11 +492,22 @@ export default function TargetSelector({ zaloId, channel = CHANNEL.ZALO, allLabe
 
   // Confirm UID contacts - unresolved UIDs are added directly,
   // getUserInfo will be called at send time in CRMQueueService.
+  // If user accidentally pastes Vietnamese/international phone numbers into the UID box on Zalo,
+  // auto-convert them to `phone:<normalized>` so CRMQueueService resolves them via findUser instead of failing with "Tham số không hợp lệ".
   const handleConfirmUids = () => {
+    const isZaloPhone = (val: string): string | null => {
+      if (channel !== 'zalo') return null;
+      const cleaned = val.trim().replace(/[\s().-]/g, '');
+      if (/^0[2-9]\d{8,9}$/.test(cleaned)) return cleaned;
+      if (/^\+?84[2-9]\d{8,9}$/.test(cleaned)) return '0' + cleaned.replace(/^\+?84/, '');
+      return null;
+    };
     const contacts = uidList
       .map(uid => {
         const r = uidResolved.get(uid);
         if (r) return { contact_id: uid, display_name: r.name || uid, avatar: r.avatar || '' };
+        const asPhone = isZaloPhone(uid);
+        if (asPhone) return { contact_id: `phone:${asPhone}`, display_name: asPhone, avatar: '', phone: asPhone };
         // Not resolved locally - will be resolved at send time
         return { contact_id: uid, display_name: '', avatar: '' };
       })

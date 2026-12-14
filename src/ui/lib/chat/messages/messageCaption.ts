@@ -32,9 +32,11 @@ export function photoCaption(msg: any): string {
     const text = raw.trim();
     return text && !PHOTO_LABELS.some(label => text.startsWith(label)) ? text : '';
   }
-  const title = parsed && typeof parsed === 'object' ? (parsed as { title?: unknown }).title : undefined;
-  if (typeof title !== 'string') return '';
-  const text = title.trim();
+  const obj = parsed && typeof parsed === 'object' ? (parsed as { title?: unknown; description?: unknown }) : null;
+  const rawCaption = typeof obj?.title === 'string' && obj.title.trim()
+    ? obj.title
+    : (typeof obj?.description === 'string' ? obj.description : '');
+  const text = rawCaption.trim();
   return text && !text.startsWith('http') ? text : '';
 }
 

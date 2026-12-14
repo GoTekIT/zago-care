@@ -20,6 +20,25 @@ interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.0.10',
+    date: '12/2026',
+    type: 'patch',
+    highlights: [
+      tr('📞 Sửa dứt điểm lỗi "Tham số không hợp lệ" khi chạy chiến dịch Zalo gửi tới SĐT chưa có tiền tố phone: (như 0906..., +84..., 84...) — tự động tra UID Zalo trước khi gửi, kể cả với chiến dịch đã tạo sẵn.'),
+      tr('🖼️ Sửa lỗi gửi ảnh không kèm chữ trên Zalo: tự tách gửi riêng tin chữ + ảnh khi nội dung dài (>200 ký tự) hoặc có xuống dòng, tự dự phòng gửi chữ thường nếu Zalo từ chối định dạng (styles), hiển thị đủ mô tả ảnh (`title`/`description`) trong khung chat và loại bỏ biến thể trống.'),
+    ],
+    changes: [
+      {
+        category: 'fixed',
+        items: [
+          tr('Tự động nhận diện và chuẩn hoá SĐT Việt Nam/quốc tế (`09...`, `+84...`, `84...`) ngay cả khi lưu trực tiếp trong `contact_id` (không có tiền tố `phone:`) để gọi `findUser` lấy UID Zalo trước khi gửi, hết lỗi "Tham số không hợp lệ".'),
+          tr('Trong hộp chọn đối tượng chiến dịch (tab UID), tự động chuyển SĐT dán nhầm sang định dạng `phone:0...`; đồng thời phân biệt lỗi giới hạn tìm kiếm SĐT của Zalo thay vì báo nhầm "Không tìm thấy SĐT".'),
+          tr('Khắc phục tình trạng chỉ gửi ảnh mà mất chữ trên Zalo: thêm giới hạn `ZALO_CAPTION_LIMIT = 200` (tự động tách tin chữ + tin ảnh nếu nội dung dài hoặc nhiều dòng khi bật "Gộp ảnh + chữ"), tự thử lại chữ thường khi Zalo từ chối `styles`, tự thử lại bước gửi chữ nếu gửi sau ảnh bị gián đoạn, đọc đủ cả `title` và `description` ở `photoCaption()`, và lọc bỏ biến thể trống trước khi chọn ngẫu nhiên.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.0.9',
     date: '12/2026',
     type: 'patch',

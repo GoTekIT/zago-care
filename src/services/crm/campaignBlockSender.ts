@@ -231,11 +231,38 @@ export async function sendCampaignBlock(
 
   const api = target.zaloApi;
   if (!api) throw new Error(tr('Zalo chưa kết nối'));
+  const sendZaloTextStep = async () => {
+    const payload = zaloTextContent(block, cleanText, styles, threadType);
+    try {
+      return await api.sendMessage(payload, threadId, threadType);
+    } catch (textErr: any) {
+      // If Zalo rejected formatted textProperties (e.g. "Tham số không hợp lệ"), retry once as plain text
+      if (payload.styles && payload.styles.length > 0) {
+        Logger.warn(`[CRMQueue] Zalo text with styles failed (${textErr?.message || textErr}) — retrying plain text → ${threadId}`);
+        const plainPayload = { ...payload };
+        delete plainPayload.styles;
+        return await api.sendMessage(plainPayload, threadId, threadType);
+      }
+      throw textErr;
+    }
+  };
   for (let index = 0; index < plan.steps.length; index++) {
     const step = plan.steps[index];
     if (step.kind === 'images' || index > 0) await sleep(ZALO_STEP_GAP_MS);
     if (step.kind === 'text') {
-      responses.push(await api.sendMessage(zaloTextContent(block, cleanText, styles, threadType), threadId, threadType));
+      try {
+        responses.push(await sendZaloTextStep());
+      } catch (err: any) {
+        // If images were already sent first (images_first) and text hit a brief hiccup, retry once after 1.2s
+        // so the recipient does not receive an orphan image without text.
+        if (index > 0) {
+          Logger.warn(`[CRMQueue] Zalo text step after media failed (${err?.message || err}) — retrying once → ${threadId}`);
+          await sleep(1200);
+          responses.push(await sendZaloTextStep());
+        } else {
+          throw err;
+        }
+      }
     } else if (step.kind === 'images') {
       responses.push(await api.sendMessage({ msg: '', attachments: readZaloAttachments(step.images) }, threadId, threadType));
     } else if (step.kind === 'videos') {

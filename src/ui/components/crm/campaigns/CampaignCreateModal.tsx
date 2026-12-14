@@ -861,10 +861,16 @@ export default function CampaignCreateModal({
     // The custom input is only clamped when leaving the field → clamp again in case Save is pressed while still typing
     const [saveDelayMin, saveDelayMax] = effectiveContactDelayRange(delayMin, delayMax);
     const finalDelaySec = Math.round((saveDelayMin + saveDelayMax) / 2);
+    // Drop completely empty variant blocks before saving so random mode never picks a blank variant
+    const cleanedBlocks = contentConfig.blocks.filter(blockHasContent);
+    const saveContentConfig = {
+      ...contentConfig,
+      blocks: cleanedBlocks.length > 0 ? cleanedBlocks : contentConfig.blocks,
+    };
     await onSave({
       name: name.trim(),
       channel,
-      template_message: hasMsg ? JSON.stringify(contentConfig) : '',
+      template_message: hasMsg ? JSON.stringify(saveContentConfig) : '',
       friend_request_message: friendReqMsg.trim(),
       campaign_type: type,
       mixed_config: buildMixedConfig(),
