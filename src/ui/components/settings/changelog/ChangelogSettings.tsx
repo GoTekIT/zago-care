@@ -20,6 +20,22 @@ interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.0.8',
+    date: '12/2026',
+    type: 'patch',
+    highlights: [
+      tr('🔑 Bổ sung nút "Get Cookie / Chia sẻ 10 máy" ngay trong menu ⋮ của thẻ tài khoản Zalo trên màn hình Dashboard (ngoài mục Cài đặt → Tài khoản).'),
+    ],
+    changes: [
+      {
+        category: 'improved',
+        items: [
+          tr('Thêm mục "Get Cookie / Chia sẻ 10 máy" trực tiếp vào menu ba chấm (⋮) trên thẻ tài khoản Zalo ở Dashboard để mở nhanh hộp thoại lấy Cookie Đa Máy Realtime.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.0.7',
     date: '12/2026',
     type: 'minor',

@@ -13,7 +13,8 @@ import { extractApiError } from '@/lib/app/apiError';
 import ChannelBadge from '../common/avatars/ChannelBadge';
 import { CHANNEL, isZalo, isFacebook, isTelegram, isTelegramUser, isTelegramBot } from '@/lib/channels/channelHelper';
 import { toLocalMediaUrl } from '@/lib/media/localMedia';
-import { PhoneIcon } from '@/components/common/icons';
+import { KeyIcon, PhoneIcon } from '@/components/common/icons';
+import ZaloCookieShareSection from '../settings/accounts/ZaloCookieShareSection';
 import { Spinner } from '@/components/common/PageLoading';
 import type { Channel } from '@/../configs/channels/channelConfig';
 import { channelSupports, resolveAccountChannel, getChannelLabel } from '@/../configs/channels/channelConfig';
@@ -30,6 +31,7 @@ export default function AccountCard({ account: acc, onReconnect, employeeChatOnl
   const { setActiveAccount, updateAccountStatus, updateListenerActive } = useAccountStore();
   const { setView, showNotification, setAddAccountModalOpen } = useAppStore();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [cookieModalOpen, setCookieModalOpen] = useState(false);
   const [updatingInfo, setUpdatingInfo] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const avatarRetryDone = useRef(false);
@@ -384,6 +386,19 @@ export default function AccountCard({ account: acc, onReconnect, employeeChatOnl
                 {tr('Copy UID')}
               </button>
 
+              {isZaloAcc && !employeeChatOnly && (
+                <button
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setCookieModalOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-primary hover:bg-primary/10 transition-colors font-medium"
+                >
+                  <KeyIcon className="w-3.5 h-3.5" />
+                  {tr('Get Cookie / Chia sẻ 10 máy')}
+                </button>
+              )}
+
               <div className="border-t border-border my-1" />
 
               <button
@@ -473,6 +488,32 @@ export default function AccountCard({ account: acc, onReconnect, employeeChatOnl
         )}
       </div>
     </div>
+
+    {cookieModalOpen && isZaloAcc && (
+      <div className="fixed inset-0 z-[100] bg-black/60 flex items-center justify-center p-4" onClick={() => setCookieModalOpen(false)}>
+        <div className="bg-card border border-border rounded-2xl w-full max-w-lg max-h-[85vh] flex flex-col shadow-2xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
+          <div className="flex items-center justify-between px-5 py-3.5 border-b border-border flex-shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <KeyIcon className="w-4 h-4 text-primary flex-shrink-0" />
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-foreground truncate">
+                  {tr('Get Cookie & Chia sẻ đa máy')} · {acc.full_name || acc.zalo_id}
+                </h3>
+                <p className="text-[11px] text-muted-foreground truncate">UID: {acc.zalo_id}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCookieModalOpen(false)}
+              className="text-muted-foreground hover:text-foreground text-base leading-none px-1"
+            >✕</button>
+          </div>
+          <div className="p-5 overflow-y-auto">
+            <ZaloCookieShareSection accountId={acc.zalo_id} />
+          </div>
+        </div>
+      </div>
+    )}
     </>
   );
 }
