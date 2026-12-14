@@ -1,4 +1,6 @@
 import axios from 'axios';
+import * as crypto from 'crypto';
+import * as os from 'os';
 import { ipcMain, BrowserWindow } from 'electron';
 import LoginService from '../../../src/services/login/LoginService';
 import DatabaseService from '../../../src/services/database/DatabaseService';
@@ -7,6 +9,11 @@ import FacebookConnectionManager from '../../../src/utils/connection/FacebookCon
 import EventBroadcaster from '../../../src/services/event/EventBroadcaster';
 import Logger from '../../../src/utils/Logger';
 import ZaloLoginHelper from '../../../src/utils/zalo/ZaloLoginHelper';
+import EmployeeService, { MAX_SHARED_DEVICES_PER_ACCOUNT } from '../../../src/services/employee/EmployeeService';
+import HttpRelayService from '../../../src/services/http/HttpRelayService';
+import HttpConnectionManager from '../../../src/services/http/HttpConnectionManager';
+import WorkspaceManager from '../../../src/utils/app/WorkspaceManager';
+import { normalizeBossUrl } from '../../../src/shared/employee/employeeConnection';
 import * as TelegramUserListener from '../../../src/services/telegram/TelegramUserListener';
 import * as TelegramBotChannelService from '../../../src/services/telegram/bot/TelegramBotChannelService';
 import { applyZaloBusinessFlag } from '../../../src/utils/zalo/zaloBusinessFlag';
@@ -60,7 +67,10 @@ export function registerLoginIpc(mainWindow: BrowserWindow | null) {
             } catch {
                 return { success: false, error: tr('Auth JSON không hợp lệ') };
             }
-            const { imei, cookies, userAgent } = parsed;
+            const { imei, cookies: rawCookies, userAgent } = parsed;
+            const cookies = typeof rawCookies === 'string'
+                ? rawCookies
+                : (rawCookies && typeof rawCookies === 'object' ? JSON.stringify(rawCookies) : '');
             if (!imei || !cookies || !userAgent) {
                 return { success: false, error: tr('Auth JSON thiếu trường: imei, cookies, hoặc userAgent') };
             }
@@ -150,6 +160,270 @@ export function registerLoginIpc(mainWindow: BrowserWindow | null) {
         } catch (error: any) {
             Logger.error(`[loginIpc] Cookies login error: ${error.message}`);
             return { success: false, error: error.message };
+        }
+    });
+
+    // ─── Export Cookie / Generate Shared Multi-Device Realtime Bundle ─────────
+    ipcMain.handle('login:exportCookie', async (_event, { zaloId, mode = 'shared', enableTunnel = false }: { zaloId: string; mode?: 'shared' | 'raw'; enableTunnel?: boolean }) => {
+        try {
+            if (!zaloId) return { success: false, error: tr('Thiếu mã tài khoản Zalo') };
+            const db = DatabaseService.getInstance();
+            const account = db.getAccounts().find((a: any) => a.zalo_id === zaloId);
+            if (!account) return { success: false, error: tr('Không tìm thấy tài khoản Zalo') };
+            if ((account as any).channel && (account as any).channel !== 'zalo') {
+                return { success: false, error: tr('Tính năng Get Cookie đa máy hiện hỗ trợ tài khoản Zalo') };
+            }
+            if (!account.cookies || !account.imei || !account.user_agent) {
+                return { success: false, error: tr('Tài khoản chưa có đầy đủ cookie/IMEI — hãy đăng nhập lại trước khi lấy cookie') };
+            }
+
+            if (mode === 'raw') {
+                const rawBundle = {
+                    imei: account.imei,
+                    cookies: account.cookies,
+                    userAgent: account.user_agent,
+                };
+                return {
+                    success: true,
+                    mode: 'raw',
+                    json: JSON.stringify(rawBundle, null, 2),
+                };
+            }
+
+            // mode === 'shared': ensure local realtime relay hub is running (LAN + optional Cloudflare Tunnel)
+            const relay = HttpRelayService.getInstance();
+            if (!relay.isRunning()) {
+                const started = await relay.start();
+                if (!started.success) {
+                    return { success: false, error: started.error || tr('Không thể khởi động máy chủ đồng bộ đa máy') };
+                }
+            }
+            if (enableTunnel) {
+                const st = relay.getStatus();
+                if (!st.tunnelUrl) {
+                    await relay.startTunnel();
+                }
+            }
+
+            const status = relay.getStatus();
+            const lanIp = status.localIPs?.[0] || '127.0.0.1';
+            const lanUrl = `http://${lanIp}:${status.port}`;
+            const tunnelUrl = status.tunnelUrl || null;
+            const shareCode = EmployeeService.getInstance().getSharedCookieSecret(zaloId, false);
+            const existingDevices = EmployeeService.getInstance().getSharedDevicesForAccount(zaloId);
+
+            const sharedBundle = {
+                zagoShare: 1,
+                mode: 'shared_realtime',
+                zaloId: account.zalo_id,
+                accountName: account.full_name || account.zalo_id,
+                imei: account.imei,
+                cookies: account.cookies,
+                userAgent: account.user_agent,
+                sync: {
+                    url: tunnelUrl || lanUrl,
+                    lanUrl,
+                    shareCode,
+                    maxDevices: MAX_SHARED_DEVICES_PER_ACCOUNT,
+                },
+            };
+
+            return {
+                success: true,
+                mode: 'shared',
+                lanUrl,
+                tunnelUrl,
+                maxDevices: MAX_SHARED_DEVICES_PER_ACCOUNT,
+                activeDevices: existingDevices.length,
+                json: JSON.stringify(sharedBundle, null, 2),
+            };
+        } catch (error: any) {
+            Logger.error(`[loginIpc] exportCookie error: ${error?.message || error}`);
+            return { success: false, error: error?.message || tr('Không thể xuất cookie') };
+        }
+    });
+
+    // ─── List shared devices connected to this Zalo account ───────────────────
+    ipcMain.handle('login:getSharedDevices', async (_event, { zaloId }: { zaloId: string }) => {
+        try {
+            const relay = HttpRelayService.getInstance();
+            const status = relay.getStatus();
+            const onlineSet = relay.getOnlineEmployeeIds();
+            const rawDevices = EmployeeService.getInstance().getSharedDevicesForAccount(zaloId);
+            const devices = rawDevices.map((d) => ({
+                ...d,
+                online: onlineSet.has(d.employee_id),
+            }));
+            const lanIp = status.localIPs?.[0] || '127.0.0.1';
+            return {
+                success: true,
+                devices,
+                activeCount: devices.length,
+                onlineCount: devices.filter((d) => d.online).length,
+                maxDevices: MAX_SHARED_DEVICES_PER_ACCOUNT,
+                relayRunning: status.running,
+                lanUrl: `http://${lanIp}:${status.port}`,
+                tunnelUrl: status.tunnelUrl || null,
+            };
+        } catch (error: any) {
+            return { success: false, error: error?.message || tr('Lỗi đọc danh sách thiết bị') };
+        }
+    });
+
+    // ─── Revoke all shared devices & rotate cookie share secret ───────────────
+    ipcMain.handle('login:revokeSharedCookie', async (_event, { zaloId }: { zaloId: string }) => {
+        try {
+            const { revokedIds } = EmployeeService.getInstance().revokeAllSharedDevicesForAccount(zaloId);
+            const relay = HttpRelayService.getInstance();
+            for (const empId of revokedIds) {
+                try {
+                    relay.terminateEmployeeSession(empId, tr('Máy chính đã thu hồi mã chia sẻ cookie'));
+                } catch {}
+            }
+            return { success: true, revokedCount: revokedIds.length };
+        } catch (error: any) {
+            return { success: false, error: error?.message || tr('Không thể thu hồi thiết bị') };
+        }
+    });
+
+    // ─── Join an existing Zalo account via Shared Cookie Bundle (up to 10 apps realtime) ──
+    ipcMain.handle('login:loginSharedCookie', async (_event, { bundleJson }: { bundleJson: string }) => {
+        try {
+            let parsed: any;
+            try {
+                parsed = typeof bundleJson === 'string' ? JSON.parse(bundleJson) : bundleJson;
+            } catch {
+                return { success: false, error: tr('Chuỗi Cookie chia sẻ không hợp lệ') };
+            }
+            const zaloId = String(parsed?.zaloId || '').trim();
+            const accountName = String(parsed?.accountName || zaloId).trim();
+            const sync = parsed?.sync || {};
+            const shareCode = String(sync?.shareCode || '').trim();
+            const candidateUrls: string[] = [];
+            if (sync?.lanUrl) candidateUrls.push(normalizeBossUrl(String(sync.lanUrl)));
+            if (sync?.url && !candidateUrls.includes(normalizeBossUrl(String(sync.url)))) {
+                candidateUrls.push(normalizeBossUrl(String(sync.url)));
+            }
+            if (!zaloId || !shareCode || candidateUrls.length === 0) {
+                return { success: false, error: tr('Cookie chia sẻ thiếu thông tin đồng bộ (zaloId, shareCode hoặc địa chỉ máy chính)') };
+            }
+
+            // Build a stable machine-specific deviceId so reconnecting reuses the same slot (1..10)
+            const db = DatabaseService.getInstance();
+            let deviceId = '';
+            try {
+                deviceId = db.getSetting?.('zago_local_device_id') || '';
+                if (!deviceId) {
+                    deviceId = crypto.randomBytes(12).toString('hex');
+                    db.setSetting('zago_local_device_id', deviceId);
+                    db.save();
+                }
+            } catch {
+                deviceId = crypto.createHash('sha256').update(`${os.hostname()}-${os.userInfo().username}`).digest('hex').slice(0, 24);
+            }
+            const deviceName = os.hostname() || 'Zago Care';
+
+            // Try LAN first (fast 3.5s timeout), then public Tunnel URL (12s timeout)
+            let resolvedUrl = '';
+            let authRes: any = null;
+            let lastErr = '';
+
+            for (let i = 0; i < candidateUrls.length; i++) {
+                const baseUrl = candidateUrls[i];
+                if (!baseUrl) continue;
+                const timeoutMs = i === 0 && candidateUrls.length > 1 ? 3500 : 12000;
+                try {
+                    const res = await axios.post(
+                        `${baseUrl}/api/auth/shared-cookie`,
+                        { zaloId, shareCode, deviceId, deviceName },
+                        {
+                            timeout: timeoutMs,
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'bypass-tunnel-reminder': 'true',
+                                'ngrok-skip-browser-warning': 'true',
+                            },
+                            validateStatus: () => true,
+                        },
+                    );
+                    if (res.status === 200 && res.data?.success && res.data?.token) {
+                        resolvedUrl = baseUrl;
+                        authRes = res.data;
+                        break;
+                    }
+                    lastErr = res.data?.error || `HTTP ${res.status}`;
+                    // If server explicitly rejected auth/limit (401/403), stop trying fallback URLs
+                    if (res.status === 401 || res.status === 403) break;
+                } catch (err: any) {
+                    lastErr = err?.message || tr('Không thể kết nối tới máy chính');
+                }
+            }
+
+            if (!resolvedUrl || !authRes) {
+                return {
+                    success: false,
+                    error: lastErr || tr('Không thể kết nối tới máy chính. Hãy đảm bảo máy chính đang mở Zago Care (và bật Tunnel nếu khác mạng LAN).'),
+                };
+            }
+
+            // Create or reuse a dedicated Shared Sync remote workspace for this Zalo account
+            const wm = WorkspaceManager.getInstance();
+            const employeeId = authRes.employee?.employee_id;
+            const existingWs = wm.listWorkspaces().find(
+                (w) => w.type === 'remote' && (w.employeeId === employeeId || w.employeeUsername === authRes.employee?.username),
+            );
+
+            let workspaceId = '';
+            if (existingWs) {
+                wm.updateWorkspace(existingWs.id, {
+                    bossUrl: resolvedUrl,
+                    token: authRes.token,
+                    employeeId,
+                    employeeName: authRes.employee?.display_name || deviceName,
+                    employeeUsername: authRes.employee?.username,
+                    autoConnect: true,
+                });
+                workspaceId = existingWs.id;
+            } else {
+                const baseName = `🔗 ${accountName}`;
+                let finalName = baseName;
+                const usedNames = new Set(wm.listWorkspaces().map((w) => w.name));
+                for (let n = 2; usedNames.has(finalName); n++) {
+                    finalName = `${baseName} (${n})`;
+                }
+                const created = wm.createWorkspace({
+                    name: finalName,
+                    type: 'remote',
+                    icon: 'Link',
+                    bossUrl: resolvedUrl,
+                    token: authRes.token,
+                    employeeId,
+                    employeeName: authRes.employee?.display_name || deviceName,
+                    employeeUsername: authRes.employee?.username,
+                    autoConnect: true,
+                });
+                if (!created.success || !created.workspace) {
+                    return { success: false, error: created.error || tr('Không thể tạo workspace đồng bộ') };
+                }
+                workspaceId = created.workspace.id;
+            }
+
+            const connRes = await HttpConnectionManager.getInstance().connect(workspaceId, resolvedUrl, authRes.token);
+            if (!connRes.success) {
+                return { success: false, error: connRes.error || tr('Kết nối đồng bộ realtime thất bại') };
+            }
+
+            return {
+                success: true,
+                workspaceId,
+                bossUrl: resolvedUrl,
+                accountName,
+                activeDevices: authRes.activeDevices,
+                maxDevices: authRes.maxDevices || MAX_SHARED_DEVICES_PER_ACCOUNT,
+            };
+        } catch (error: any) {
+            Logger.error(`[loginIpc] loginSharedCookie error: ${error?.message || error}`);
+            return { success: false, error: error?.message || tr('Đăng nhập bằng Cookie chia sẻ thất bại') };
         }
     });
 

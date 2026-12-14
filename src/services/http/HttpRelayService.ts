@@ -624,6 +624,9 @@ class HttpRelayService {
         if (req.method === 'POST' && url === '/api/auth/login') {
             return this.handleLogin(req, res);
         }
+        if (req.method === 'POST' && url === '/api/auth/shared-cookie') {
+            return this.handleSharedCookieLogin(req, res);
+        }
         if (req.method === 'POST' && url === '/api/auth/heartbeat') {
             return this.handleHeartbeat(req, res);
         }
@@ -698,6 +701,74 @@ class HttpRelayService {
     }
 
     // ─── Auth handlers ────────────────────────────────────────────────
+
+    public getOnlineEmployeeIds(): Set<string> {
+        const online = new Set<string>();
+        const now = Date.now();
+        for (const [id, emp] of this.employees) {
+            if (SocketIOService.getInstance().isOnline(id) || (now - emp.lastSeen) < 90_000) {
+                online.add(id);
+            }
+        }
+        return online;
+    }
+
+    private handleSharedCookieLogin(req: http.IncomingMessage, res: http.ServerResponse): void {
+        this.readBody(req, async (body) => {
+            try {
+                const { zaloId, shareCode, deviceId, deviceName, callbackUrl } = JSON.parse(body || '{}');
+                const result = await EmployeeService.getInstance().authenticateSharedDevice({
+                    zaloId,
+                    shareCode,
+                    deviceId,
+                    deviceName,
+                });
+                if (!result.success || !result.employee || !result.token) {
+                    return this.json(res, 401, result);
+                }
+
+                const emp = result.employee;
+                const clientIp = req.socket.remoteAddress || '';
+                const registered: RegisteredEmployee = {
+                    employee_id: emp.employee_id,
+                    display_name: emp.display_name,
+                    avatar_url: emp.avatar_url || '',
+                    username: emp.username,
+                    callbackUrl: callbackUrl || '',
+                    token: result.token,
+                    lastSeen: Date.now(),
+                    assigned_accounts: emp.assigned_accounts || [],
+                    ip_address: clientIp,
+                    connected_at: Date.now(),
+                    consecutiveFailures: 0,
+                };
+
+                this.employees.set(emp.employee_id, registered);
+                this.runOnPinnedDb((db) => {
+                    db.endEmployeeSession(emp.employee_id);
+                    db.startEmployeeSession(emp.employee_id, clientIp);
+                });
+
+                Logger.log(`[HttpRelayService] 🔗 Shared Cookie device connected: ${emp.display_name} (zaloId=${zaloId}, ip=${clientIp}, ${result.activeDevices}/${result.maxDevices})`);
+
+                const snapshot = this.buildEmployeeSnapshot(emp.employee_id);
+                this.broadcastEmployeeList();
+
+                const { password_hash: _ph, ...safeEmp } = emp as any;
+                return this.json(res, 200, {
+                    success: true,
+                    token: result.token,
+                    employee: safeEmp,
+                    snapshot,
+                    activeDevices: result.activeDevices,
+                    maxDevices: result.maxDevices,
+                });
+            } catch (err: any) {
+                Logger.error(`[HttpRelayService] handleSharedCookieLogin error: ${err?.message || err}`);
+                return this.json(res, 500, { success: false, error: err?.message || tr('Lỗi xác thực chia sẻ cookie') });
+            }
+        });
+    }
 
     private handleLogin(req: http.IncomingMessage, res: http.ServerResponse): void {
         this.readBody(req, async (body) => {

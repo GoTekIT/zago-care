@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import ipc, { type NativeLoginIpcField, type NativeLoginIpcResult, type NativeLoginIpcStep } from '@/lib/ipc';
 import { useAccountStore } from '@/store/accounts/accountStore';
 import { useAppStore } from '@/store/app/appStore';
+import { useWorkspaceStore } from '@/store/app/workspaceStore';
 import { useEmployeeStore } from '@/store/employee/employeeStore';
 import {ZaloIcon, MessengerLogo, TelegramIcon} from '../../common/avatars/ChannelBadge';
 import { getChannelLabel } from '../../../../configs/channels/channelConfig';
@@ -249,7 +250,7 @@ export default function AddAccountModal({ onClose }: AddAccountModalProps) {
                       : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  {t === 'qr' ? tr('Quét mã QR') : tr('Cookies / IMEI')}
+                  {t === 'qr' ? tr('Quét mã QR') : tr('Cookies / Đa máy')}
                 </button>
               ))}
             </div>
@@ -1414,26 +1415,72 @@ function CookieLoginTab({ onSuccess, proxyId }: { onSuccess: () => void; proxyId
   const { showNotification } = useAppStore();
   const { setAccounts } = useAccountStore();
 
-  // Validate JSON as the user types
-  const jsonError = (() => {
-    if (!authJson.trim()) return '';
+  // Detect whether user pasted a Shared Realtime Cookie bundle (10 parallel apps, zero kick-out) or raw Zalo Cookie JSON
+  const parsedState = (() => {
+    const trimmed = authJson.trim();
+    if (!trimmed) return { kind: 'empty' as const, error: '', accountName: '', maxDevices: 10 };
     try {
-      const p = JSON.parse(authJson);
-      if (!p.imei) return tr('Thiếu trường "imei"');
-      if (!p.cookies) return tr('Thiếu trường "cookies"');
-      if (!p.userAgent) return tr('Thiếu trường "userAgent"');
-      return '';
+      const p = JSON.parse(trimmed);
+      if ((p.zagoShare === 1 || p.mode === 'shared_realtime') && p.sync?.shareCode && (p.sync?.url || p.sync?.lanUrl) && p.zaloId) {
+        return {
+          kind: 'shared' as const,
+          error: '',
+          accountName: String(p.accountName || p.zaloId),
+          maxDevices: Number(p.sync?.maxDevices) || 10,
+        };
+      }
+      if (!p.imei) return { kind: 'invalid' as const, error: tr('Thiếu trường "imei"'), accountName: '', maxDevices: 10 };
+      if (!p.cookies) return { kind: 'invalid' as const, error: tr('Thiếu trường "cookies"'), accountName: '', maxDevices: 10 };
+      if (!p.userAgent) return { kind: 'invalid' as const, error: tr('Thiếu trường "userAgent"'), accountName: '', maxDevices: 10 };
+      return { kind: 'raw' as const, error: '', accountName: '', maxDevices: 10 };
     } catch {
-      return tr('JSON không hợp lệ');
+      return { kind: 'invalid' as const, error: tr('JSON không hợp lệ'), accountName: '', maxDevices: 10 };
     }
   })();
 
+  const jsonError = parsedState.error;
+
+  const handlePasteClipboard = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        setAuthJson(text);
+        setError('');
+      }
+    } catch {
+      setError(tr('Không đọc được bộ nhớ tạm — hãy dán bằng Ctrl+V / Cmd+V'));
+    }
+  };
+
   const handleLogin = async () => {
-    if (!authJson.trim()) { setError(tr('Vui lòng dán thông tin auth')); return; }
+    if (!authJson.trim()) { setError(tr('Vui lòng dán thông tin Cookie')); return; }
     if (jsonError) { setError(jsonError); return; }
     setLoading(true);
     setError('');
     try {
+      if (parsedState.kind === 'shared') {
+        const res = await ipc.login?.loginSharedCookie?.(authJson.trim());
+        if (res?.success && res.workspaceId) {
+          await ipc.workspace?.switch(res.workspaceId);
+          const listRes = await ipc.workspace?.list();
+          if (listRes?.success) {
+            useWorkspaceStore.getState().setWorkspaces(listRes.workspaces);
+          }
+          showNotification(
+            tr('🔗 Đã kết nối dùng chung đa máy realtime "{{v1}}" ({{v2}}/{{v3}} máy) — không đá đăng xuất máy chính!', {
+              v1: res.accountName || parsedState.accountName,
+              v2: res.activeDevices ?? 1,
+              v3: res.maxDevices ?? 10,
+            }),
+            'success',
+          );
+          onSuccess();
+        } else {
+          setError(res?.error || tr('Kết nối Cookie Đa Máy thất bại'));
+        }
+        return;
+      }
+
       const result = await ipc.login?.loginAuth(authJson.trim(), proxyId ?? null);
       if (result?.success) {
         showNotification(tr('Đăng nhập thành công! 🎉 Đang hoàn tất thiết lập tài khoản...'), 'success');
@@ -1456,19 +1503,49 @@ function CookieLoginTab({ onSuccess, proxyId }: { onSuccess: () => void; proxyId
   return (
     <div className="space-y-3">
       <div>
-        <label className="text-xs text-muted-foreground mb-1 block font-medium">
-          {trx('Auth JSON <0>- dán nguyên khối từ tool extract</0>', { 0: <span className="text-muted-foreground font-normal" /> })}
-        </label>
+        <div className="flex items-center justify-between mb-1">
+          <label className="text-xs text-muted-foreground font-medium">
+            {tr('Dán Cookie Đa Máy (từ nút Get Cookie) hoặc Auth JSON')}
+          </label>
+          <button
+            type="button"
+            onClick={() => void handlePasteClipboard()}
+            disabled={loading}
+            className="text-[11px] font-medium text-blue-400 hover:text-blue-300 transition-colors"
+          >
+            {tr('📋 Dán nhanh')}
+          </button>
+        </div>
         <textarea
           value={authJson}
           onChange={(e) => { setAuthJson(e.target.value); setError(''); }}
-          placeholder={'{\n  "imei": "...",\n  "cookies": "...",\n  "userAgent": "..."\n}'}
-          rows={7}
-          className={`input-field text-xs resize-none font-mono leading-relaxed ${jsonError && authJson ? 'border-yellow-600 focus:border-yellow-500' : ''}`}
+          placeholder={'Dán mã từ nút "Get Cookie" trên máy chính (hỗ trợ tối đa 10 máy dùng chung realtime không đá đăng xuất)\nhoặc Auth JSON { "imei", "cookies", "userAgent" }'}
+          rows={6}
+          className={`input-field text-xs resize-none font-mono leading-relaxed ${
+            parsedState.kind === 'shared'
+              ? 'border-green-500/60 focus:border-green-500'
+              : jsonError && authJson
+                ? 'border-yellow-600 focus:border-yellow-500'
+                : ''
+          }`}
           disabled={loading}
           spellCheck={false}
           autoComplete="off"
         />
+        {/* Live detection pill */}
+        {parsedState.kind === 'shared' && (
+          <p className="mt-1.5 rounded-lg border border-green-500/30 bg-green-500/10 px-2.5 py-1.5 text-[11px] text-green-400">
+            {tr('🔗 Đã nhận diện Cookie Đa Máy Realtime ({{v1}}) · tối đa {{v2}} máy chạy song song, đồng bộ tin nhắn & chiến dịch tức thì, không bị đăng xuất!', {
+              v1: parsedState.accountName,
+              v2: parsedState.maxDevices,
+            })}
+          </p>
+        )}
+        {parsedState.kind === 'raw' && (
+          <p className="mt-1.5 rounded-lg border border-blue-500/30 bg-blue-500/10 px-2.5 py-1.5 text-[11px] text-blue-300">
+            {tr('🍪 Đã nhận diện Cookie Zalo thuần (đăng nhập trực tiếp).')}
+          </p>
+        )}
         {/* Inline JSON validation hint */}
         {jsonError && authJson && (
           <p className="text-yellow-400 text-xs mt-1">⚠ {jsonError}</p>
@@ -1488,13 +1565,13 @@ function CookieLoginTab({ onSuccess, proxyId }: { onSuccess: () => void; proxyId
       >
         {loading ? (
           <span className="flex items-center justify-center gap-2">
-            {trx('<0/>Đang đăng nhập...', { 0: <Spinner size={4} /> })}
+            {trx('<0/>Đang kết nối...', { 0: <Spinner size={4} /> })}
           </span>
-        ) : tr('Đăng nhập')}
+        ) : parsedState.kind === 'shared' ? tr('🔗 Kết nối dùng chung đa máy Realtime') : tr('Đăng nhập bằng Cookie')}
       </button>
 
-      <p className="text-muted-foreground text-xs text-center pt-1">
-        {tr('Lấy auth JSON bằng cách chạy tool extract cookies từ trình duyệt')}
+      <p className="text-muted-foreground text-[11px] text-center pt-1 leading-relaxed">
+        {tr('Vào Cài đặt → Tài khoản → bấm "Get Cookie" trên máy chính để sao chép mã cho các máy khác dùng song song.')}
       </p>
       <TosFooter />
     </div>

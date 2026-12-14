@@ -1,4 +1,5 @@
 import * as bcrypt from 'bcryptjs';
+import * as crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import DatabaseService from '../database/DatabaseService';
 import Logger from '../../utils/Logger';
@@ -25,6 +26,9 @@ import { tr } from '../../shared/i18n';
 
 const BCRYPT_ROUNDS = 12;
 const ALL_MODULES = ['chat', 'friends', 'crm', 'workflow', 'integration', 'analytics', 'ai_assistant', 'settings'] as const;
+export const SHARED_DEVICE_USERNAME_PREFIX = 'zago_sync_';
+export const MAX_SHARED_DEVICES_PER_ACCOUNT = 10;
+const SHARED_COOKIE_SECRET_PREFIX = 'zalo_shared_cookie_secret_';
 /** Token check status (exists / enabled / revoke cutoff) cached this long: validateToken runs for EVERY request of an employee. */
 const TOKEN_STATE_TTL_MS = 5_000;
 
@@ -239,10 +243,12 @@ class EmployeeService {
         }
     }
 
-    public getEmployees(): EmployeeWithDetails[] {
+    public getEmployees(includeSharedDevices = false): EmployeeWithDetails[] {
         try {
             return this.runOnDb((db) => {
-                const employees = db.getEmployees();
+                const employees = db.getEmployees().filter((emp: any) =>
+                    includeSharedDevices || !String(emp.username || '').startsWith(SHARED_DEVICE_USERNAME_PREFIX)
+                );
                 return employees.map((emp: any) => {
                     const permissions = db.getEmployeePermissions(emp.employee_id).map(p => ({ module: p.module as EmployeeModule, can_access: !!p.can_access }));
                     const assigned_accounts = db.getEmployeeAccountAccess(emp.employee_id);
@@ -252,6 +258,174 @@ class EmployeeService {
         } catch (err: any) {
             Logger.error(`[EmployeeService] getEmployees error: ${err.message}`);
             return [];
+        }
+    }
+
+    // ─── Shared Cookie Multi-Device Sync (up to 10 parallel apps per Zalo account) ──
+
+    public getSharedCookieSecret(zaloId: string, rotate = false): string {
+        const key = `${SHARED_COOKIE_SECRET_PREFIX}${zaloId}`;
+        return this.runOnDb((db) => {
+            const existing = !rotate ? (db.getSetting?.(key) || '') : '';
+            if (existing && existing.length >= 32) return existing;
+            const nextSecret = crypto.randomBytes(24).toString('hex');
+            db.setSetting(key, nextSecret);
+            db.save();
+            return nextSecret;
+        });
+    }
+
+    public getSharedDevicesForAccount(zaloId: string): Array<{
+        employee_id: string;
+        username: string;
+        display_name: string;
+        last_login: string;
+        is_active: number;
+    }> {
+        return this.runOnDb((db) => {
+            const all = db.getEmployees();
+            const result: Array<{ employee_id: string; username: string; display_name: string; last_login: string; is_active: number }> = [];
+            for (const emp of all) {
+                if (!String(emp.username || '').startsWith(SHARED_DEVICE_USERNAME_PREFIX)) continue;
+                const assigned = db.getEmployeeAccountAccess(emp.employee_id);
+                if (!assigned.includes(zaloId)) continue;
+                result.push({
+                    employee_id: emp.employee_id,
+                    username: emp.username,
+                    display_name: emp.display_name || emp.username,
+                    last_login: (emp as any).last_login || '',
+                    is_active: Number(emp.is_active ?? 1),
+                });
+            }
+            return result;
+        });
+    }
+
+    public revokeAllSharedDevicesForAccount(zaloId: string): { rotatedSecret: string; revokedIds: string[] } {
+        const rotatedSecret = this.getSharedCookieSecret(zaloId, true);
+        const revokedIds: string[] = [];
+        this.runOnDb((db) => {
+            const devices = this.getSharedDevicesForAccount(zaloId);
+            for (const dev of devices) {
+                revokedIds.push(dev.employee_id);
+                this.revokeEmployeeTokens(dev.employee_id);
+                db.deleteEmployee(dev.employee_id);
+            }
+            db.save();
+        });
+        return { rotatedSecret, revokedIds };
+    }
+
+    public async authenticateSharedDevice(params: {
+        zaloId: string;
+        shareCode: string;
+        deviceId: string;
+        deviceName?: string;
+    }): Promise<{
+        success: boolean;
+        token?: string;
+        employee?: EmployeeWithDetails;
+        activeDevices?: number;
+        maxDevices?: number;
+        error?: string;
+    }> {
+        try {
+            const zaloId = String(params.zaloId || '').trim();
+            const shareCode = String(params.shareCode || '').trim();
+            const deviceId = String(params.deviceId || '').trim();
+            const rawName = String(params.deviceName || 'Thiết bị dùng chung').trim().slice(0, 48);
+            const displayName = rawName.startsWith('🔗') ? rawName : `🔗 ${rawName}`;
+
+            if (!zaloId || !shareCode || !deviceId) {
+                return { success: false, error: tr('Thiếu thông tin xác thực chia sẻ đa máy') };
+            }
+
+            if (!this.jwtSecret) this.initJwtSecret();
+
+            const expectedSecret = this.runOnDb((db) => db.getSetting?.(`${SHARED_COOKIE_SECRET_PREFIX}${zaloId}`) || '');
+            if (!expectedSecret) {
+                return { success: false, error: tr('Mã chia sẻ không tồn tại hoặc đã bị thu hồi trên máy chính') };
+            }
+
+            const a = Buffer.from(shareCode);
+            const b = Buffer.from(expectedSecret);
+            if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+                return { success: false, error: tr('Mã chia sẻ cookie không hợp lệ hoặc đã được làm mới') };
+            }
+
+            const digest = crypto.createHash('sha256').update(`${zaloId}:${deviceId}`).digest('hex').slice(0, 14);
+            const username = `${SHARED_DEVICE_USERNAME_PREFIX}${digest}`;
+            const randomHash = await bcrypt.hash(crypto.randomBytes(24).toString('hex'), 6);
+
+            return this.runOnDb((db) => {
+                const accountExists = db.getAccounts().some((acc: any) => acc.zalo_id === zaloId);
+                if (!accountExists) {
+                    return { success: false, error: tr('Tài khoản Zalo này không còn tồn tại trên máy chính') };
+                }
+
+                let emp = db.getEmployeeByUsername(username);
+                const existingDevices = this.getSharedDevicesForAccount(zaloId);
+
+                if (!emp) {
+                    if (existingDevices.length >= MAX_SHARED_DEVICES_PER_ACCOUNT) {
+                        return {
+                            success: false,
+                            error: tr('Tài khoản này đã đạt tối đa {{v1}} thiết bị dùng chung song song. Hãy thu hồi bớt thiết bị cũ trên máy chính.', { v1: MAX_SHARED_DEVICES_PER_ACCOUNT }),
+                        };
+                    }
+                    const employee_id = uuidv4();
+                    db.createEmployee({
+                        employee_id,
+                        username,
+                        password_hash: randomHash,
+                        display_name: displayName,
+                        avatar_url: '',
+                        role: 'employee',
+                    });
+                    emp = db.getEmployeeById(employee_id);
+                } else {
+                    db.updateEmployee(emp.employee_id, { display_name: displayName, is_active: 1 });
+                }
+
+                if (!emp) {
+                    return { success: false, error: tr('Không thể khởi tạo phiên đồng bộ đa máy') };
+                }
+
+                // Grant FULL module access scoped to this shared Zalo account (distinct from restricted employee role)
+                db.setEmployeePermissions(
+                    emp.employee_id,
+                    ALL_MODULES.map((m) => ({ module: m, can_access: 1 })),
+                );
+                db.setEmployeeAccountAccess(emp.employee_id, [zaloId]);
+                db.updateEmployeeLastLogin(emp.employee_id);
+                db.save();
+
+                const issuedAt = tokenIssueTimestamp(parseValidAfter(db.getSetting(tokenValidAfterKey(emp.employee_id))), Date.now());
+                const lastIssuedKey = tokenLastIssuedKey(emp.employee_id);
+                if (issuedAt > parseValidAfter(db.getSetting(lastIssuedKey))) db.setSetting(lastIssuedKey, String(issuedAt));
+                this.tokenStateCache.delete(emp.employee_id);
+
+                const token = signEmployeeToken(
+                    this.jwtSecret,
+                    { employee_id: emp.employee_id, username: emp.username, role: emp.role },
+                    issuedAt,
+                );
+
+                const permissions = db.getEmployeePermissions(emp.employee_id).map(p => ({ module: p.module as EmployeeModule, can_access: !!p.can_access }));
+                const assigned_accounts = db.getEmployeeAccountAccess(emp.employee_id);
+                const activeDevices = this.getSharedDevicesForAccount(zaloId).length;
+
+                return {
+                    success: true,
+                    token,
+                    employee: { ...emp, display_name: displayName, permissions, assigned_accounts },
+                    activeDevices,
+                    maxDevices: MAX_SHARED_DEVICES_PER_ACCOUNT,
+                };
+            });
+        } catch (err: any) {
+            Logger.error(`[EmployeeService] authenticateSharedDevice error: ${err.message}`);
+            return { success: false, error: err.message };
         }
     }
 

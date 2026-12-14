@@ -1423,6 +1423,14 @@ export class DataAccessor {
     return window.electronAPI.crm.getQueueStatus(params);
   }
 
+  static async getRateLimits(params: { zaloId: string; opts?: { limit?: number; activeOnly?: boolean } }) {
+    return window.electronAPI.crm.getRateLimits(params);
+  }
+
+  static async clearRateLimits(params: { zaloId: string }) {
+    return window.electronAPI.crm.clearRateLimits(params);
+  }
+
   static async getCampaignStats(params: { zaloId: string; limit?: number }) {
     if (isEmployee()) {
       const res = await rest().get('/api/query/crm/campaigns/stats', params);

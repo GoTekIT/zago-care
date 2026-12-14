@@ -41,6 +41,7 @@ import { idleWaitReason, lastWakeOrStartAt, onSystemPower, systemIdleInfo } from
 import { createCRMContactFilter, hasCRMContactFilters, type CRMContactFilters } from '../../shared/crm/crmContactFilters';
 import { campaignFlag, normalizeStopAfterFailures } from '../../shared/crm/campaignAutoStop';
 import { normalizeCampaignThreads } from '../../shared/crm/campaignThreads';
+import type { PlatformRateLimitRecord } from '../../shared/crm/platformRateLimit';
 import { campaignInviteGroupIds, recipientForOtherAccount, withoutInviteGroups, type CopiedRecipient } from '../../shared/crm/campaignCopy';
 import { mergeZaloReactionAliases, normalizeZaloReactionEmoji } from '../../shared/zalo/zaloReactions';
 import { zinstantPreviewText } from '../../shared/zalo/zaloZinstant';
@@ -1261,6 +1262,25 @@ class DatabaseService {
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN success_zalo_labels TEXT NOT NULL DEFAULT '[]'`); } catch {}
         // Multi-thread concurrency per campaign (shared/crm/campaignThreads): 1..10 concurrent threads within this campaign
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN max_threads INTEGER NOT NULL DEFAULT 1`); } catch {}
+
+        this.exec(`
+            CREATE TABLE IF NOT EXISTS platform_rate_limits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_zalo_id TEXT NOT NULL,
+                channel TEXT NOT NULL DEFAULT 'zalo',
+                limit_type TEXT NOT NULL,
+                scope TEXT NOT NULL DEFAULT 'account',
+                campaign_id INTEGER,
+                campaign_name TEXT DEFAULT '',
+                error_code TEXT DEFAULT '',
+                message TEXT NOT NULL DEFAULT '',
+                hit_at INTEGER NOT NULL,
+                reset_at INTEGER NOT NULL DEFAULT 0,
+                reset_exact INTEGER NOT NULL DEFAULT 0,
+                resolved INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_platform_rate_limits ON platform_rate_limits(owner_zalo_id, hit_at DESC);
+        `);
 
         this.exec(`
             CREATE TABLE IF NOT EXISTS crm_campaign_contacts (
@@ -8684,6 +8704,85 @@ class DatabaseService {
                 [log.owner_zalo_id, log.channel || 'zalo', log.contact_id, log.display_name || '', this.normalizeVietnamPhone(log.phone || ''), log.contact_type || 'user', log.campaign_id || null, log.message, log.sent_at, log.status, log.error || '', log.data_request || '', log.data_response || '', log.send_type || '']
             );
         } catch (err: any) { Logger.error(`[DB] saveSendLog failed: ${err.message}`); }
+    }
+
+    /**
+     * Record a platform/quota rate limit hit with its reset time.
+     * Deduplicates consecutive hits of the same (owner_zalo_id, limit_type, campaign_id) within 2 minutes
+     * by updating hit_at / reset_at / message on the existing record instead of spamming rows.
+     */
+    public recordPlatformRateLimit(entry: Omit<PlatformRateLimitRecord, 'id'>): PlatformRateLimitRecord | null {
+        if (!this.initialized) return null;
+        try {
+            const dedupCutoff = entry.hit_at - 2 * 60 * 1000;
+            const existing = this.query<PlatformRateLimitRecord>(
+                `SELECT * FROM platform_rate_limits
+                 WHERE owner_zalo_id=? AND limit_type=? AND COALESCE(campaign_id, 0)=COALESCE(?, 0) AND hit_at >= ?
+                 ORDER BY hit_at DESC LIMIT 1`,
+                [entry.owner_zalo_id, entry.limit_type, entry.campaign_id ?? null, dedupCutoff]
+            )[0];
+            if (existing) {
+                this.run(
+                    `UPDATE platform_rate_limits SET hit_at=?, reset_at=?, reset_exact=?, error_code=?, message=?, campaign_name=?, resolved=0 WHERE id=?`,
+                    [entry.hit_at, entry.reset_at || 0, entry.reset_exact ? 1 : 0, entry.error_code || '', entry.message || '', entry.campaign_name || existing.campaign_name || '', existing.id]
+                );
+                return { ...existing, ...entry, id: existing.id };
+            }
+            const id = this.runInsert(
+                `INSERT INTO platform_rate_limits (owner_zalo_id, channel, limit_type, scope, campaign_id, campaign_name, error_code, message, hit_at, reset_at, reset_exact, resolved)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,0)`,
+                [
+                    entry.owner_zalo_id,
+                    entry.channel || 'zalo',
+                    entry.limit_type,
+                    entry.scope || 'account',
+                    entry.campaign_id ?? null,
+                    entry.campaign_name || '',
+                    entry.error_code || '',
+                    entry.message || '',
+                    entry.hit_at,
+                    entry.reset_at || 0,
+                    entry.reset_exact ? 1 : 0,
+                ]
+            );
+            return id ? { ...entry, id } : null;
+        } catch (err: any) {
+            Logger.error(`[DB] recordPlatformRateLimit failed: ${err.message}`);
+            return null;
+        }
+    }
+
+    /** List platform rate limit history for an account (newest first). */
+    public getPlatformRateLimits(ownerZaloId: string, opts?: { limit?: number; activeOnly?: boolean }): PlatformRateLimitRecord[] {
+        if (!this.initialized) return [];
+        try {
+            const limit = Math.min(500, Math.max(1, Number(opts?.limit) || 100));
+            const now = Date.now();
+            if (opts?.activeOnly) {
+                return this.query<PlatformRateLimitRecord>(
+                    `SELECT * FROM platform_rate_limits WHERE owner_zalo_id=? AND reset_at > ? AND resolved=0 ORDER BY hit_at DESC LIMIT ?`,
+                    [ownerZaloId, now, limit]
+                );
+            }
+            return this.query<PlatformRateLimitRecord>(
+                `SELECT * FROM platform_rate_limits WHERE owner_zalo_id=? ORDER BY hit_at DESC LIMIT ?`,
+                [ownerZaloId, limit]
+            );
+        } catch (err: any) {
+            Logger.error(`[DB] getPlatformRateLimits failed: ${err.message}`);
+            return [];
+        }
+    }
+
+    /** Clear rate limit history for an account. */
+    public clearPlatformRateLimits(ownerZaloId: string): void {
+        if (!this.initialized) return;
+        try {
+            this.run(`DELETE FROM platform_rate_limits WHERE owner_zalo_id=?`, [ownerZaloId]);
+            this.save();
+        } catch (err: any) {
+            Logger.error(`[DB] clearPlatformRateLimits failed: ${err.message}`);
+        }
     }
 
     public getSendLog(ownerZaloId: string, opts: { contactId?: string; campaignId?: number; limit?: number } = {}): CRMSendLog[] {

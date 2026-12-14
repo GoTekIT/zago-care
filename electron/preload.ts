@@ -186,6 +186,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     loginCookies: (imei: string, cookies: string, userAgent: string) =>
       ipcRenderer.invoke('login:cookies', { imei, cookies, userAgent }),
     loginAuth: (authJson: string, proxyId?: number | null) => ipcRenderer.invoke('login:auth', { authJson, proxyId }),
+    exportCookie: (params: { zaloId: string; mode?: 'shared' | 'raw'; enableTunnel?: boolean }) =>
+      ipcRenderer.invoke('login:exportCookie', params),
+    getSharedDevices: (zaloId: string) => ipcRenderer.invoke('login:getSharedDevices', { zaloId }),
+    revokeSharedCookie: (zaloId: string) => ipcRenderer.invoke('login:revokeSharedCookie', { zaloId }),
+    loginSharedCookie: (bundleJson: string) => ipcRenderer.invoke('login:loginSharedCookie', { bundleJson }),
     connectAccount: (auth: any) => ipcRenderer.invoke('login:connect', { auth }),
     disconnectAccount: (zaloId: string) => ipcRenderer.invoke('login:disconnect', { zaloId }),
     disconnectAll: () => ipcRenderer.invoke('login:disconnectAll'),
@@ -459,6 +464,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     deleteAllCampaignContacts: (params: any) => ipcRenderer.invoke('crm:deleteAllCampaignContacts', params),
     getSendLog: (params: any) => ipcRenderer.invoke('crm:getSendLog', params),
     getQueueStatus: (params: any) => ipcRenderer.invoke('crm:getQueueStatus', params),
+    getRateLimits: (params: any) => ipcRenderer.invoke('crm:getRateLimits', params),
+    clearRateLimits: (params: any) => ipcRenderer.invoke('crm:clearRateLimits', params),
     getCampaignStats: (params: any) => ipcRenderer.invoke('crm:getCampaignStats', params),
     getActivityStats: (params: any) => ipcRenderer.invoke('crm:getActivityStats', params),
   },
@@ -1193,6 +1200,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       'log:entry',
       'crm:queueUpdate',
       'crm:queueStatus',
+      'crm:rateLimitHit',
       'crm:campaignDone',
       'crm:campaignAutoStopped',
       'workflow:executed',

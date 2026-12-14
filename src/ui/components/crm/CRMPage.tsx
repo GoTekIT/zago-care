@@ -19,6 +19,7 @@ import ZaloLabelSelector from './tags/ZaloLabelSelector';
 import LocalLabelSelector from '@/components/common/inputs/LocalLabelSelector';
 import QueueStatusBar from './queue/QueueStatusBar';
 import SendHistoryLog from './queue/SendHistoryLog';
+import PlatformLimitPanel from './queue/PlatformLimitPanel';
 import GroupMembersTab from './groups/GroupMembersTab';
 import CRMSearchTab from './search/CRMSearchTab';
 import CRMRequestsTab from './search/CRMRequestsTab';
@@ -33,7 +34,7 @@ import ScanStatsTab from './scan/ScanStatsTab';
 import { Spinner } from '@/components/common/PageLoading';
 import { CHANNEL } from '@/lib/channels/channelHelper';
 import {
-  CampaignIcon, ChartIcon, ClipboardListIcon, CloudIcon, HardDriveIcon, PlusIcon, SearchIcon, SendIcon, UserIcon,
+  CampaignIcon, ChartIcon, ClipboardListIcon, CloudIcon, HardDriveIcon, PlusIcon, SearchIcon, SendIcon, ShieldIcon, UserIcon,
   UserPlusIcon, UsersIcon, WifiIcon
 } from '@/components/common/icons';
 import { Button, EmptyState } from '@/components/ui';
@@ -754,11 +755,12 @@ export default function CRMPage() {
       {/* Top bar */}
       <div className="flex items-center gap-3 px-5 py-3 border-b border-border flex-shrink-0 bg-card">
         <div className="flex bg-muted rounded-lg p-0.5">
-          {(['search', 'contacts', 'groups', 'requests', 'campaigns', 'history', 'scan', 'scan_history', 'scan_stats'] as const).filter(t => {
+          {(['search', 'contacts', 'groups', 'requests', 'campaigns', 'history', 'limits', 'scan', 'scan_history', 'scan_stats'] as const).filter(t => {
             if (t === 'search') return channelCap.supportsCRMSearch;
             if (t === 'requests') return channelCap.supportsFriendRequest;
             if (t === 'campaigns') return channelCap.supportsCampaigns;
             if (t === 'history') return channelCap.supportsCRMHistory;
+            if (t === 'limits') return channelCap.supportsCampaigns || channelCap.supportsCRMHistory;
             if (t === 'groups') return channelCap.supportsCRMGroups;
             if (t === 'scan' || t === 'scan_history' || t === 'scan_stats') return channelCap.supportsScanData;
             return true; // contacts always shown
@@ -791,6 +793,7 @@ export default function CRMPage() {
                 )
                 : t === 'campaigns' ? <>{trx('<0/> Chiến dịch{{v1}}', { 0: <CampaignIcon className="w-4 h-4 mr-2" />, v1: store.campaigns.length ? ` (${store.campaigns.length})` : '' })}</>
                 : t === 'history' ? <>{trx('<0/> Lịch sử', { 0: <ClipboardListIcon className="w-4 h-4 mr-2" /> })}</>
+                : t === 'limits' ? <>{trx('<0/> Giới hạn', { 0: <ShieldIcon className="w-4 h-4 mr-2" /> })}</>
                 : t === 'scan' ? <>{trx('<0/> Quét dữ liệu', { 0: <SearchIcon className="w-4 h-4 mr-2" /> })}</>
                 : t === 'scan_history' ? <>{trx('<0/> Lịch sử quét', { 0: <ClipboardListIcon className="w-4 h-4 mr-2" /> })}</>
                 : t === 'scan_stats' ? <>{trx('<0/> Thống kê', { 0: <ChartIcon className="w-4 h-4 mr-2" /> })}</>
@@ -933,6 +936,13 @@ export default function CRMPage() {
           {/* ── Groups tab ── */}
           {store.tab === 'groups' && <GroupMembersTab />}
 
+          {/* ── Platform Rate Limits tab ── */}
+          {store.tab === 'limits' && (
+            <div className="flex-1 flex overflow-hidden">
+              <PlatformLimitPanel />
+            </div>
+          )}
+
           {/* ── Search tab ── */}
           {store.tab === 'search' && (
             <div className="flex-1 overflow-hidden">
@@ -970,7 +980,7 @@ export default function CRMPage() {
 
         </div>
 
-        <QueueStatusBar status={queueStatus} />
+        <QueueStatusBar status={queueStatus} onOpenLimits={() => store.setTab('limits')} />
       </div>
 
       {/* Bulk action bar */}

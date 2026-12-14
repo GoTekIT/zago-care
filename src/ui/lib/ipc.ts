@@ -423,6 +423,37 @@ declare global {
         loginQRAbort: (tempId: string) => Promise<any>;
         loginCookies: (imei: string, cookies: string, userAgent: string) => Promise<any>;
         loginAuth: (authJson: string, proxyId?: number | null) => Promise<any>;
+        exportCookie: (params: { zaloId: string; mode?: 'shared' | 'raw'; enableTunnel?: boolean }) => Promise<{
+          success: boolean;
+          mode?: 'shared' | 'raw';
+          json?: string;
+          lanUrl?: string;
+          tunnelUrl?: string | null;
+          maxDevices?: number;
+          activeDevices?: number;
+          error?: string;
+        }>;
+        getSharedDevices: (zaloId: string) => Promise<{
+          success: boolean;
+          devices?: Array<{ employee_id: string; username: string; display_name: string; last_login: string; is_active: number; online: boolean }>;
+          activeCount?: number;
+          onlineCount?: number;
+          maxDevices?: number;
+          relayRunning?: boolean;
+          lanUrl?: string;
+          tunnelUrl?: string | null;
+          error?: string;
+        }>;
+        revokeSharedCookie: (zaloId: string) => Promise<{ success: boolean; revokedCount?: number; error?: string }>;
+        loginSharedCookie: (bundleJson: string) => Promise<{
+          success: boolean;
+          workspaceId?: string;
+          bossUrl?: string;
+          accountName?: string;
+          activeDevices?: number;
+          maxDevices?: number;
+          error?: string;
+        }>;
         connectAccount: (auth: any) => Promise<any>;
         disconnectAccount: (zaloId: string) => Promise<any>;
         disconnectAll: () => Promise<any>;
@@ -745,6 +776,8 @@ declare global {
         deleteAllCampaignContacts: (params: { campaignId: number }) => Promise<{ success: boolean }>;
         getSendLog: (params: { zaloId: string; opts?: any }) => Promise<{ success: boolean; logs: any[] }>;
         getQueueStatus: (params: { zaloId: string }) => Promise<{ success: boolean; status: any }>;
+        getRateLimits: (params: { zaloId: string; opts?: { limit?: number; activeOnly?: boolean } }) => Promise<{ success: boolean; items: any[]; error?: string }>;
+        clearRateLimits: (params: { zaloId: string }) => Promise<{ success: boolean; error?: string }>;
         getCampaignStats: (params: { zaloId: string; limit?: number }) => Promise<{ success: boolean; stats: any[] }>;
         getActivityStats: (params: { zaloId: string; sinceTs: number; untilTs?: number; }) => Promise<{ success: boolean; conversationCount: number; messageCount: number; sentCount: number; receivedCount: number }>;
       };

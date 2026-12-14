@@ -82,6 +82,7 @@ export const RELAY_CHANNELS: readonly string[] = Object.freeze([
   'crm:campaignAutoStopped', // auto-stopped after consecutive errors → notify (campaign data changes via crm:campaignChanged)
   'crm:queueUpdate',
   'crm:queueStatus',
+  'crm:rateLimitHit',
   // ─── Media library ──────────────────────────────────────────────────────
   'library:itemAdded',
   'library:itemUpdated',

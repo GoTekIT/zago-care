@@ -13,13 +13,14 @@ import { useAppStore } from '@/store/app/appStore';
 import { useEmployeeStore } from '@/store/employee/employeeStore';
 import { showConfirm } from '../../common/ConfirmDialog';
 import { extractApiError } from '@/lib/app/apiError';
-import { EyeOffIcon, FolderIcon, SearchIcon, ShieldIcon, TrashIcon } from '@/components/common/icons';
+import { EyeOffIcon, FolderIcon, KeyIcon, SearchIcon, ShieldIcon, TrashIcon } from '@/components/common/icons';
 import { Button, Input, Switch } from '@/components/ui';
 import { matchAccountSearch } from '@/lib/accounts/accountSearch';
 import { getChannelLabel, resolveAccountChannel } from '../../../../configs/channels/channelConfig';
 import { isZalo } from '@/lib/channels/channelHelper';
 import ZaloPrivacySettings from './ZaloPrivacySettings';
 import ZaloHiddenPinSection from './ZaloHiddenPinSection';
+import ZaloCookieShareSection from './ZaloCookieShareSection';
 import AccountProxyLine, { type ProxyOption } from './AccountProxyLine';
 import { supportsAccountProxy } from '../../../../shared/accounts/accountProxy';
 import { InAppNotifyAccountLine, MiniAccountAvatar } from '../notifications/InAppNotifySettings';
@@ -29,7 +30,7 @@ import { trx } from '@/lib/i18n/trx';
 
 type MediaConfig = { enabled: boolean; days: number };
 type MediaDraft = { enabled: boolean; days: string };
-type SettingId = 'proxy' | 'media' | 'privacy' | 'hidden';
+type SettingId = 'proxy' | 'media' | 'privacy' | 'hidden' | 'cookie';
 
 const DEFAULT_MEDIA: MediaConfig = { enabled: false, days: 30 };
 const toDraft = (config: MediaConfig): MediaDraft => ({ enabled: config.enabled, days: String(config.days) });
@@ -144,6 +145,18 @@ function AccountCard({ acc, proxies, onDelete }: {
           <span className={`h-1.5 w-1.5 rounded-full ${acc.isOnline ? 'bg-success' : 'bg-border-strong'}`} />
           {acc.isOnline ? tr('Online') : tr('Offline')}
         </span>
+        {zalo && (
+          <Button
+            variant="outline"
+            size="sm"
+            leftIcon={<KeyIcon className="h-3.5 w-3.5" />}
+            onClick={() => toggle('cookie')}
+            title={tr('Lấy Cookie để đăng nhập song song tối đa 10 máy không bị đăng xuất')}
+            className="flex-shrink-0"
+          >
+            {tr('Get Cookie')}
+          </Button>
+        )}
         <Button variant="ghost" size="icon" onClick={onDelete} aria-label={tr('Xoá tài khoản')} title={tr('Xoá tài khoản')}
           className="h-8 w-8 flex-shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive">
           <TrashIcon className="h-4 w-4" />
@@ -206,6 +219,10 @@ function AccountCard({ acc, proxies, onDelete }: {
 
         {zalo && (
           <>
+            <SettingLine panelId={`${baseId}-cookie`} icon={<KeyIcon className="h-4 w-4" />} title={tr('Get Cookie & Đồng bộ đa máy (10 app)')}
+              summary={tr('Xuất Cookie đa máy realtime không đá đăng xuất · Cookie thuần JSON')} open={open.has('cookie')} onToggle={() => toggle('cookie')}>
+              <ZaloCookieShareSection accountId={acc.zalo_id} />
+            </SettingLine>
             <SettingLine panelId={`${baseId}-privacy`} icon={<ShieldIcon className="h-4 w-4" />} title={tr('Quyền riêng tư Zalo')}
               summary={tr('Nhắn tin, gọi điện, ngày sinh, trạng thái truy cập…')} open={open.has('privacy')} onToggle={() => toggle('privacy')}>
               <ZaloPrivacySettings accountId={acc.zalo_id} />

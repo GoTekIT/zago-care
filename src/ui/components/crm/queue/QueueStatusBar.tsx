@@ -10,14 +10,16 @@ interface QueueStatus {
   dailyPaused?: boolean;
   activeThreads?: number;
   activeCampaigns?: number;
+  nextTokenResetAt?: number;
 }
 
 interface QueueStatusBarProps {
   status: QueueStatus | undefined;
   maxTokens?: number;
+  onOpenLimits?: () => void;
 }
 
-export default function QueueStatusBar({ status, maxTokens: maxTokensProp = 60 }: QueueStatusBarProps) {
+export default function QueueStatusBar({ status, maxTokens: maxTokensProp = 60, onOpenLimits }: QueueStatusBarProps) {
   const [elapsedSec, setElapsedSec] = useState(0);
 
   // Count up seconds since last send
@@ -91,12 +93,24 @@ export default function QueueStatusBar({ status, maxTokens: maxTokensProp = 60 }
         </span>
       )}
 
-      {/* Last sent timestamp */}
-      {status.lastSentAt > 0 && (
-        <span className="text-muted-foreground ml-auto flex-shrink-0">
-          {new Date(status.lastSentAt).toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-        </span>
-      )}
+      {/* Last sent timestamp + quick link to Platform Limits history */}
+      <div className="ml-auto flex items-center gap-3 flex-shrink-0">
+        {onOpenLimits && (
+          <button
+            type="button"
+            onClick={onOpenLimits}
+            className="rounded-md border border-border bg-muted/60 px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:border-primary/50 transition-colors"
+            title={tr('Xem lịch sử giới hạn nền tảng & thời gian reset')}
+          >
+            {tr('🛡 Lịch sử giới hạn')}
+          </button>
+        )}
+        {status.lastSentAt > 0 && (
+          <span className="text-muted-foreground">
+            {new Date(status.lastSentAt).toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+          </span>
+        )}
+      </div>
     </div>
   );
 }

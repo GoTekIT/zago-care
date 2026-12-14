@@ -261,10 +261,26 @@ export function registerCRMIpc(): void {
         catch (e: any) { return { success: false, error: e.message }; }
     });
 
-    // ─── Queue status ──────────────────────────────────────────────────────────
+    // ─── Queue status & Platform Rate Limits ───────────────────────────────────
     ipcMain.handle('crm:getQueueStatus', async (_e, { zaloId }: { zaloId: string }) => {
         try { return { success: true, status: CRMQueueService.getInstance().getStatus(zaloId) }; }
         catch (e: any) { return { success: false, error: e.message }; }
+    });
+
+    ipcMain.handle('crm:getRateLimits', async (_e, { zaloId, opts }: { zaloId: string; opts?: { limit?: number; activeOnly?: boolean } }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:getRateLimits', { zaloId, opts });
+            const items = DatabaseService.getInstance().getPlatformRateLimits(zaloId, opts);
+            return { success: true, items };
+        } catch (e: any) { return { success: false, error: e.message, items: [] }; }
+    });
+
+    ipcMain.handle('crm:clearRateLimits', async (_e, { zaloId }: { zaloId: string }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:clearRateLimits', { zaloId });
+            DatabaseService.getInstance().clearPlatformRateLimits(zaloId);
+            return { success: true };
+        } catch (e: any) { return { success: false, error: e.message }; }
     });
 
     // ─── Analytics / Reporting ─────────────────────────────────────────────────

@@ -145,9 +145,43 @@ export default function Sidebar({ onAddAccount }: SidebarProps) {
 
   return (
     <div className="flex flex-col w-16 bg-sidebar border-r border-sidebar-foreground/15 h-full">
-      {/* ─── Toggle expand/collapse - only shown on the Chat screen ─── */}
+      {/* ─── Unified Main Navigation (always anchored at top in 1 fixed direction across all views) ─── */}
+      <div className="border-b border-sidebar-foreground/15 py-2 flex flex-col items-center gap-1 flex-shrink-0">
+        {featureVisibility.dashboard && <NavBtn icon="dashboard"  label={tr('Dashboard')}   active={view === 'dashboard'}  onClick={() => setView('dashboard')} />}
+        {featureVisibility.chat && hasPerm('chat') && (
+        <NavBtn icon="chat"       label={tr('Chat')}         active={view === 'chat'}       onClick={() => setView('chat')} />
+        )}
+        {featureVisibility.crm && hasPerm('crm') && (
+        <NavBtn icon="crm"        label="CRM"          active={view === 'crm'}        onClick={() => setView('crm')} dot={hasNewCRMRequests || hasScanNewDot} />
+        )}
+        {featureVisibility.analytics && hasPerm('analytics') && (
+        <NavBtn icon="analytics"  label={tr('Báo cáo')}      active={view === 'analytics'}  onClick={() => setView('analytics')} />
+        )}
+        {/* Tools: Workflow, Integrations, Task management (ERP) and Apps are grouped into one flyout to keep the rail short. */}
+        {(() => {
+          const toolItems: FlyoutItem[] = [
+            ...(featureVisibility.workflow && hasPerm('workflow') ? [{ icon: 'workflow', label: tr('Workflow (n8n)'), active: view === 'workflow', onClick: () => setView('workflow') }] : []),
+            ...(featureVisibility.integration && hasPerm('integration') ? [{ icon: 'integration', label: tr('Tích hợp'), active: view === 'integration', onClick: () => setView('integration') }] : []),
+            ...(featureVisibility.erp && hasPerm('erp') && canErpAccess ? [{ icon: 'erp', label: tr('Quản lý công việc'), active: view === 'erp', onClick: () => setView('erp') }] : []),
+            ...(featureVisibility.plugins && empMode !== 'employee' && ipc.plugins ? [{ icon: 'plugin', label: tr('Ứng dụng, API & Webhook'), active: view === 'plugin', onClick: openPluginHub, dot: !pluginsSeen || !apiSeen || !webhooksSeen }] : []),
+          ];
+          if (toolItems.length === 0) return null;
+          return (
+            <NavFlyout
+              icon="tools"
+              label={tr('Công cụ')}
+              active={toolItems.some((i) => i.active)}
+              items={toolItems}
+              onGuide={() => setShowToolsGuide(true)}
+            />
+          );
+        })()}
+        {featureVisibility.settings && <NavBtn icon="settings"   label={tr('Cài đặt')}      active={view === 'settings'}   onClick={() => setView('settings')} dot={hasNewSettings} />}
+      </div>
+
+      {/* ─── Toggle expand/collapse account panel (Chat screen) ─── */}
       {view === 'chat' && (
-        <div className="pt-2 pb-1 flex justify-center">
+        <div className="pt-2 pb-1 flex justify-center flex-shrink-0">
           <button
             onClick={toggleSidebarExpanded}
             title={showExpanded ? tr('Ẩn danh sách tài khoản đầy đủ') : tr('Hiện danh sách tài khoản đầy đủ')}
@@ -172,10 +206,9 @@ export default function Sidebar({ onAddAccount }: SidebarProps) {
         </div>
       )}
 
-      {/* ─── Account list ─── */}
+      {/* ─── Account list (always below the fixed top navigation) ─── */}
       {showExpanded ? (
-        /* ── Expanded: hide the collapsed avatars, nav moves up ── */
-        <div className="" />
+        <div className="flex-1" />
       ) : mergedInboxMode ? (
         <div className="flex-1 overflow-y-auto py-2 flex flex-col items-center gap-2">
           {/* "Tất cả" (All) - clears the filter, with an exit button at the top right */}
@@ -419,42 +452,6 @@ export default function Sidebar({ onAddAccount }: SidebarProps) {
         </div>
       )}
 
-      {/* Nav bottom */}
-      <div className="border-t border-sidebar-foreground/15 py-2 flex flex-col items-center gap-1">
-        {featureVisibility.dashboard && <NavBtn icon="dashboard"  label={tr('Dashboard')}   active={view === 'dashboard'}  onClick={() => setView('dashboard')} />}
-        {featureVisibility.chat && hasPerm('chat') && (
-        <NavBtn icon="chat"       label={tr('Chat')}         active={view === 'chat'}       onClick={() => setView('chat')} />
-        )}
-        {featureVisibility.crm && hasPerm('crm') && (
-        <NavBtn icon="crm"        label="CRM"          active={view === 'crm'}        onClick={() => setView('crm')} dot={hasNewCRMRequests || hasScanNewDot} />
-        )}
-        {featureVisibility.analytics && hasPerm('analytics') && (
-        <NavBtn icon="analytics"  label={tr('Báo cáo')}      active={view === 'analytics'}  onClick={() => setView('analytics')} />
-        )}
-        {/* Tools: Workflow, Integrations, Task management (ERP) and Apps are grouped into one flyout to keep the rail short.
-            ERP gated by module permission AND ERP RBAC (`erp.access`); fine-grained writes enforced via
-            `useErpPermissions().can(...)` + IPC middleware `withErpAuth`. */}
-        {(() => {
-          const toolItems: FlyoutItem[] = [
-            ...(featureVisibility.workflow && hasPerm('workflow') ? [{ icon: 'workflow', label: tr('Workflow (n8n)'), active: view === 'workflow', onClick: () => setView('workflow') }] : []),
-            ...(featureVisibility.integration && hasPerm('integration') ? [{ icon: 'integration', label: tr('Tích hợp'), active: view === 'integration', onClick: () => setView('integration') }] : []),
-            ...(featureVisibility.erp && hasPerm('erp') && canErpAccess ? [{ icon: 'erp', label: tr('Quản lý công việc'), active: view === 'erp', onClick: () => setView('erp') }] : []),
-            ...(featureVisibility.plugins && empMode !== 'employee' && ipc.plugins ? [{ icon: 'plugin', label: tr('Ứng dụng, API & Webhook'), active: view === 'plugin', onClick: openPluginHub, dot: !pluginsSeen || !apiSeen || !webhooksSeen }] : []),
-          ];
-          if (toolItems.length === 0) return null;
-          return (
-            <NavFlyout
-              icon="tools"
-              label={tr('Công cụ')}
-              active={toolItems.some((i) => i.active)}
-              items={toolItems}
-              onGuide={() => setShowToolsGuide(true)}
-            />
-          );
-        })()}
-        {featureVisibility.settings && <NavBtn icon="settings"   label={tr('Cài đặt')}      active={view === 'settings'}   onClick={() => setView('settings')} dot={hasNewSettings} />}
-      </div>
-
       {/* Tools Guide Modal */}
       {showToolsGuide && <ToolsGuideModal onClose={() => setShowToolsGuide(false)} />}
     </div>
@@ -605,10 +602,10 @@ function NavFlyout({ icon, label, active, items, onGuide }: { icon: string; labe
         {hasDot && <span className={RAIL_DOT_CLASS} />}
       </button>
 
-      {/* Flyout submenu - appears to the right */}
+      {/* Flyout submenu - appears to the right aligned cleanly from top */}
       {open && (
         <div
-          className="absolute left-full -bottom-12 ml-1.5 z-[9999] min-w-[160px] bg-card border border-input rounded-xl shadow-2xl py-1.5 animate-in fade-in slide-in-from-left-2 duration-150"
+          className="absolute left-full top-0 ml-1.5 z-[9999] min-w-[160px] bg-card border border-input rounded-xl shadow-2xl py-1.5 animate-in fade-in slide-in-from-left-2 duration-150"
         >
           {/* Header */}
           <div className="px-3 py-1.5 border-b border-border/60 mb-1">

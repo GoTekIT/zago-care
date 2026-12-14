@@ -1185,6 +1185,14 @@ class ZaloLoginHelper {
             }
 
 
+            // DuplicateConnection (code 3000): another browser/device opened a direct Zalo WebSocket with the same cookie.
+            // Back off cleanly (attempt=3 → 40s) instead of thrashing in a 5s kick loop, and log guidance to use Shared Cookie Multi-Device Sync.
+            if (code === CloseReason.DuplicateConnection) {
+                Logger.warn(`[ZaloLoginHelper] ${zaloId} DuplicateConnection (code 3000) — phiên Zalo đang được mở trực tiếp ở thiết bị khác. Hãy dùng "Get Cookie Đa Máy Realtime" để chạy song song tối đa 10 máy không bị đăng xuất.`);
+                ZaloLoginHelper.scheduleReconnect(zaloId, connection.auth, 3);
+                return;
+            }
+
             ZaloLoginHelper.scheduleReconnect(zaloId, connection.auth, 0);
         };
 

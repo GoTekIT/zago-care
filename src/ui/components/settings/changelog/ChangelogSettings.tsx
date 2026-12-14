@@ -20,6 +20,33 @@ interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.0.7',
+    date: '12/2026',
+    type: 'minor',
+    highlights: [
+      tr('🍪 Get Cookie & Đồng bộ đa máy Realtime (tối đa 10 app dùng chung 1 tài khoản Zalo): đăng nhập song song không đá đăng xuất, đồng bộ tức thì tin nhắn & các chiến dịch đang chạy.'),
+      tr('🛡️ Lịch sử giới hạn nền tảng & đồng hồ đếm ngược Reset: tự động ghi nhận khi Zalo, Facebook, Telegram hoặc chiến dịch chạm giới hạn và hiển thị thời gian reset.'),
+      tr('🧭 Đồng nhất thanh menu chính theo 1 hướng cố định từ trên xuống trên mọi màn hình (không còn nhảy lúc ở trên lúc ở dưới).'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('Nút "Get Cookie" trên từng tài khoản Zalo (Cài đặt → Tài khoản): xuất nhanh Cookie Đa Máy Realtime (tự bật đồng bộ LAN & Cloudflare Tunnel, hỗ trợ tối đa 10 máy song song, tách biệt hoàn toàn với danh sách Nhân viên) hoặc Cookie Zalo thuần JSON.'),
+          tr('Nâng cấp tab Thêm tài khoản → Zalo → Cookies / Đa máy: tự động nhận diện Cookie Đa Máy Realtime (dán là đồng bộ ngay tin nhắn, CRM, chiến dịch đa luồng mà không đăng xuất máy chính) hoặc Auth JSON thuần.'),
+          tr('Tab CRM → Giới hạn (và nút nhanh trên thanh trạng thái Queue): theo dõi toàn bộ lịch sử chạm giới hạn nền tảng (hạn mức 60 lượt/giờ, giới hạn ngày, Zalo chặn người lạ / kết bạn / tìm SĐT / mời nhóm, Telegram Flood Wait, Facebook Rate Limit) kèm đếm ngược thời gian reset theo thời gian thực.'),
+        ],
+      },
+      {
+        category: 'improved',
+        items: [
+          tr('Đồng nhất thanh điều hướng bên trái theo 1 hướng duy nhất (menu chính luôn cố định ở phần trên, danh sách tài khoản ở dưới vạch ngăn) trên mọi màn hình Chat, CRM, Dashboard, Báo cáo và Cài đặt.'),
+          tr('Xử lý dịu hơn khi kết nối Zalo gặp DuplicateConnection (code 3000) để tránh vòng lặp đá kết nối liên tục.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.0.6',
     date: '12/2026',
     type: 'minor',

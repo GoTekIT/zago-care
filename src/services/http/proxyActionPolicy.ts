@@ -32,6 +32,7 @@ export const EMPLOYEE_PROXY_IPC_CHANNELS: ReadonlySet<string> = new Set([
   // CRM (module crm)
   'crm:saveNote', 'crm:deleteNote', 'crm:saveCampaign', 'crm:deleteCampaign', 'crm:cloneCampaign',
   'crm:updateCampaignStatus', 'crm:addCampaignContacts', 'crm:deleteCampaignContacts', 'crm:deleteAllCampaignContacts',
+  'crm:getRateLimits', 'crm:clearRateLimits',
   // Conversation / label / quick message data (written to the Boss DB)
   'db:addFriend', 'db:removeFriend', 'db:saveFriends', 'db:upsertFriendRequest', 'db:removeFriendRequest',
   'db:assignLocalLabelToThread', 'db:bulkAssignLocalLabelToThread', 'db:removeLocalLabelFromThread',

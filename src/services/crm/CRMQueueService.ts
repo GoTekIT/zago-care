@@ -19,6 +19,12 @@ import { CAMPAIGN_MIN_CONTACT_DELAY_SECONDS, effectiveContactDelayRange } from '
 import { summarizeMixedOutcome, type MixedActionOutcome } from '../../shared/crm/campaignOutcome';
 import { campaignAutoResumeAt, campaignAutoStopReason, campaignFlag, shouldAutoStopCampaign } from '../../shared/crm/campaignAutoStop';
 import { ACCOUNT_MAX_CONCURRENT_THREADS, normalizeCampaignThreads } from '../../shared/crm/campaignThreads';
+import {
+  classifyPlatformRateLimit,
+  computeNextDayResetAt,
+  type PlatformRateLimitRecord,
+  type PlatformRateLimitType,
+} from '../../shared/crm/platformRateLimit';
 import type { CRMCampaign, CRMCampaignContact } from '../../models';
 import { automationsPausedAfterRestore } from '../cloudflare/restoreGate';
 import { tr } from '../../shared/i18n';
@@ -134,6 +140,7 @@ class CRMQueueService {
         dailyPaused: boolean;
         activeThreads: number;
         activeCampaigns: number;
+        nextTokenResetAt: number;
     } {
         return {
             running: this.timers.has(zaloId),
@@ -143,6 +150,9 @@ class CRMQueueService {
             dailyPaused: this.dailyPausedByAccount.get(zaloId) ?? false,
             activeThreads: this.inFlightByAccount.get(zaloId) ?? 0,
             activeCampaigns: this.activeCampaignCountByAccount.get(zaloId) ?? 0,
+            nextTokenResetAt: (this.tokens.get(zaloId) ?? this.MAX_TOKENS) <= 0
+                ? (this.lastRefillAt.get(zaloId) || Date.now()) + this.REFILL_INTERVAL_MS
+                : 0,
         };
     }
 
@@ -243,6 +253,47 @@ class CRMQueueService {
         this.dailyPausedCampaigns.delete(campaignId);
     }
 
+    private recordRateLimitHit(params: {
+        zaloId: string;
+        channel: string;
+        limit_type: PlatformRateLimitType;
+        scope: 'account' | 'campaign';
+        campaign_id?: number | null;
+        campaign_name?: string;
+        error_code?: string;
+        message: string;
+        reset_at: number;
+        reset_exact: number;
+    }): PlatformRateLimitRecord | null {
+        try {
+            const db = DatabaseService.getInstance();
+            const record = db.recordPlatformRateLimit({
+                owner_zalo_id: params.zaloId,
+                channel: params.channel || 'zalo',
+                limit_type: params.limit_type,
+                scope: params.scope,
+                campaign_id: params.campaign_id ?? null,
+                campaign_name: params.campaign_name || '',
+                error_code: params.error_code || '',
+                message: params.message,
+                hit_at: Date.now(),
+                reset_at: params.reset_at,
+                reset_exact: params.reset_exact,
+            });
+            if (record) {
+                db.save();
+                EventBroadcaster.emit('crm:rateLimitHit', {
+                    zaloId: params.zaloId,
+                    record,
+                });
+            }
+            return record;
+        } catch (err: any) {
+            Logger.warn(`[CRMQueue] recordRateLimitHit: ${err?.message || err}`);
+            return null;
+        }
+    }
+
     /** Check whether a campaign is currently eligible to launch a contact (daily start time + daily limit). */
     private checkCampaignWindow(campaign: CRMCampaign, db: DatabaseService): 'ok' | 'waiting_for_start_time' | 'daily_limit_reached' {
         const campaignId = campaign.id!;
@@ -264,6 +315,20 @@ class CRMQueueService {
             const dailyCount = db.getDailySentCountForCampaign(campaignId);
             const inFlight = this.inFlightByCampaign.get(campaignId) ?? 0;
             if (dailyCount + inFlight >= campaign.daily_send_limit) {
+                if (!this.dailyPausedCampaigns.get(campaignId)) {
+                    const resetAt = computeNextDayResetAt(Date.now(), campaign.daily_start_time || '00:00');
+                    this.recordRateLimitHit({
+                        zaloId: campaign.owner_zalo_id,
+                        channel: (campaign as any).channel || 'zalo',
+                        limit_type: 'daily_limit',
+                        scope: 'campaign',
+                        campaign_id: campaignId,
+                        campaign_name: campaign.name || '',
+                        message: tr('Đạt giới hạn ngày {{v1}}/{{v2}} liên hệ', { v1: dailyCount, v2: campaign.daily_send_limit }),
+                        reset_at: resetAt,
+                        reset_exact: 1,
+                    });
+                }
                 this.dailyPausedCampaigns.set(campaignId, true);
                 return 'daily_limit_reached';
             }
@@ -298,6 +363,17 @@ class CRMQueueService {
         if (tokensAvailable <= 0) {
             this.dailyPausedByAccount.set(zaloId, false);
             Logger.log(`[CRMQueue] ${zaloId}: No tokens left, waiting for refill`);
+            const nextRefillAt = (this.lastRefillAt.get(zaloId) || Date.now()) + this.REFILL_INTERVAL_MS;
+            const channel = db.getAccountChannel(zaloId) || (activeCampaigns[0] as any)?.channel || 'zalo';
+            this.recordRateLimitHit({
+                zaloId,
+                channel,
+                limit_type: 'hourly_quota',
+                scope: 'account',
+                message: tr('Hết hạn mức {{v1}} lượt/giờ — đang chờ hồi lượt tiếp theo', { v1: this.MAX_TOKENS }),
+                reset_at: nextRefillAt,
+                reset_exact: 1,
+            });
             this.broadcastStatus(zaloId, 'rate_limited');
             return;
         }
@@ -832,6 +908,28 @@ class CRMQueueService {
             this.lastSentAt.set(zaloId, Date.now());
             db.save();
 
+            if (outcomeStatus === 'failed' && outcomeError) {
+                const detected = classifyPlatformRateLimit({
+                    channel,
+                    actionType: campaignType,
+                    message: outcomeError,
+                });
+                if (detected) {
+                    this.recordRateLimitHit({
+                        zaloId,
+                        channel,
+                        limit_type: detected.limit_type,
+                        scope: 'campaign',
+                        campaign_id: campaignId,
+                        campaign_name: campaignData?.name || '',
+                        error_code: detected.error_code,
+                        message: detected.message,
+                        reset_at: detected.reset_at,
+                        reset_exact: detected.reset_exact,
+                    });
+                }
+            }
+
             Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] ${outcomeStatus === 'failed' ? '❌ Failed' : outcomeError ? '⚠️ Partly sent' : '✅ Sent'} to ${effectiveContactId}`);
             this.broadcastProgress(zaloId, campaignId, effectiveContactId, outcomeStatus, outcomeError);
             this.finishContact(zaloId, campaignId, campaignData, outcome(outcomeStatus === 'failed', outcomeError));
@@ -858,6 +956,26 @@ class CRMQueueService {
                 db.save();
             } catch (logErr: any) {
                 Logger.error(`[CRMQueue] ❌ Failed to save error log: ${logErr.message}`);
+            }
+            const detectedLimit = classifyPlatformRateLimit({
+                channel,
+                actionType: campaignType,
+                errorCode: err?.errorCode ?? err?.code ?? err?.error_code ?? undefined,
+                message: errMsg,
+            });
+            if (detectedLimit) {
+                this.recordRateLimitHit({
+                    zaloId,
+                    channel,
+                    limit_type: detectedLimit.limit_type,
+                    scope: 'campaign',
+                    campaign_id: campaignId,
+                    campaign_name: campaignData?.name || '',
+                    error_code: detectedLimit.error_code,
+                    message: detectedLimit.message,
+                    reset_at: detectedLimit.reset_at,
+                    reset_exact: detectedLimit.reset_exact,
+                });
             }
             this.lastSentAt.set(zaloId, Date.now());
             this.broadcastProgress(zaloId, campaignId, effectiveContactId, 'failed', errMsg);
@@ -941,6 +1059,17 @@ class CRMQueueService {
             EventBroadcaster.emit('crm:campaignChanged', { action: 'status', ownerZaloId: zaloId, campaignId, status: 'paused' });
             EventBroadcaster.emit('crm:campaignAutoStopped', {
                 zaloId, campaignId, name: campaign?.name || '', failures, reason, strangersOnly: outcome.strangersOnly, resumeAt,
+            });
+            this.recordRateLimitHit({
+                zaloId,
+                channel: (campaign as any)?.channel || db.getAccountChannel(zaloId) || 'zalo',
+                limit_type: 'auto_stop',
+                scope: 'campaign',
+                campaign_id: campaignId,
+                campaign_name: campaign?.name || '',
+                message: reason,
+                reset_at: resumeAt || 0,
+                reset_exact: resumeAt ? 1 : 0,
             });
             this.checkAndStopIfIdle(zaloId);
             if (resumeAt) this.scheduleAutoResume();
