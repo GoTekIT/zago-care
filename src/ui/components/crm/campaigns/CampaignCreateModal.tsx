@@ -3,13 +3,14 @@ import DataAccessor from '@/lib/data/DataAccessor';
 import ipc from '@/lib/ipc';
 import { toLocalMediaUrl } from '@/lib/media/localMedia';
 import { Spinner } from '@/components/common/PageLoading';
-import { AlertIcon, ChartIcon, ChatIcon, ClipboardListIcon, EditIcon, PauseIcon, RocketIcon, SendIcon, ShuffleIcon, TagIcon, UserCheckIcon, UsersIcon } from '@/components/common/icons';
+import { AlertIcon, ChartIcon, ChatIcon, ClipboardListIcon, EditIcon, LightningIcon, PauseIcon, RocketIcon, SendIcon, ShuffleIcon, TagIcon, UserCheckIcon, UsersIcon } from '@/components/common/icons';
 import { parseMarkup } from '../../../../services/crm/message-markup';
 import { type Channel } from '../../../../configs/channels/channelConfig';
 import { COMBINE_FALLBACK_LABEL, planBlockSend, type CampaignSendOptions } from '../../../../shared/crm/campaignSendPlan';
 import { CAMPAIGN_PREVIEW_VARS, CAMPAIGN_TEMPLATE_VARS, substituteCampaignVars } from '../../../../shared/crm/campaignVars';
 import { CAMPAIGN_MIN_CONTACT_DELAY_SECONDS, effectiveContactDelayRange } from '../../../../shared/crm/campaignDelay';
 import { CAMPAIGN_STOP_AFTER_FAILURES_CHOICES, campaignFlag, normalizeStopAfterFailures } from '../../../../shared/crm/campaignAutoStop';
+import { CAMPAIGN_THREAD_CHOICES, normalizeCampaignThreads } from '../../../../shared/crm/campaignThreads';
 import { CampaignSendOptionsControl } from './CampaignParts';
 import TemplateVarHelp from './TemplateVarHelp';
 import SuccessLabelPicker from './SuccessLabelPicker';
@@ -53,6 +54,8 @@ interface CampaignFormData {
   per_contact_delay_max_seconds?: number;
   daily_send_limit: number;
   daily_start_time: string;
+  /** Concurrent sending threads within this campaign (1..10) */
+  max_threads?: number;
   /** Stops automatically after N contacts fail in a row; 0 = never stop */
   stop_after_failures?: number;
   /** Auto-stop: only counts strangers (Zalo) / send tomorrow: 0 / 1 */
@@ -716,6 +719,10 @@ export default function CampaignCreateModal({
   const [activeBlock,   setActiveBlock]  = useState(0);
   const [dailyLimit,    setDailyLimit]   = useState(initialData?.daily_send_limit ?? 0);
   const [dailyStartTime, setDailyStartTime] = useState(initialData?.daily_start_time ?? '08:00');
+  const [maxThreads,    setMaxThreads]   = useState(() => normalizeCampaignThreads(initialData?.max_threads));
+  const threadChoices = (CAMPAIGN_THREAD_CHOICES as readonly number[]).includes(maxThreads)
+    ? [...CAMPAIGN_THREAD_CHOICES]
+    : [...CAMPAIGN_THREAD_CHOICES, maxThreads].sort((a, b) => a - b);
   // Does not auto-stop by default; values outside these steps (saved via the API) are still shown so they are not lost when saving again
   const [stopAfterFailures, setStopAfterFailures] = useState(() => normalizeStopAfterFailures(initialData?.stop_after_failures));
   const stopChoices = CAMPAIGN_STOP_AFTER_FAILURES_CHOICES.includes(stopAfterFailures)
@@ -868,6 +875,7 @@ export default function CampaignCreateModal({
       per_contact_delay_max_seconds: pcDelayMax,
       daily_send_limit: dailyLimit,
       daily_start_time: dailyStartTime,
+      max_threads: maxThreads,
       stop_after_failures: stopAfterFailures,
       stop_strangers_only: countStrangersOnly ? 1 : 0,
       stop_resume_next_day: stopResumeNextDay ? 1 : 0,
@@ -1112,6 +1120,28 @@ export default function CampaignCreateModal({
                 {dailyLimit > 0
                   ? tr('Gửi tối đa {{dailyLimit}}/ngày từ {{dailyStartTime}}', { dailyLimit, dailyStartTime })
                   : tr('Không giới hạn/ngày · chạy từ {{dailyStartTime}}, hạn mức 60 lượt/giờ mỗi tài khoản', { dailyStartTime })}
+              </p>
+            </div>
+
+            {/* Concurrent sending threads (multi-threading) */}
+            <div>
+              <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider block mb-1.5">{trx('<0/> Số luồng song song (Threads)', { 0: <LightningIcon className="w-4 h-4 inline" /> })}</label>
+              <div className="grid grid-cols-5 gap-1">
+                {threadChoices.map(n => (
+                  <button key={n} type="button" onClick={() => setMaxThreads(n)}
+                    title={tr('Chạy đồng thời {{n}} luồng gửi trong chiến dịch này', { n })}
+                    className={`py-1.5 rounded-lg border text-[11px] font-medium tabular-nums transition-colors ${
+                      maxThreads === n ? 'border-blue-500 bg-blue-500/15 text-blue-300'
+                        : 'border-input text-muted-foreground hover:border-border-strong hover:text-foreground/80'
+                    }`}>
+                    {n}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[10px] text-muted-foreground mt-1">
+                {maxThreads > 1
+                  ? tr('⚡ Chạy song song {{maxThreads}} luồng cùng lúc trong chiến dịch này (và vẫn chạy độc lập song song với các chiến dịch khác)', { maxThreads })
+                  : tr('Chạy 1 luồng trong chiến dịch này · tự động chạy song song với các chiến dịch đang bật khác')}
               </p>
             </div>
 

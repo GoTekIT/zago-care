@@ -353,6 +353,8 @@ export default function CRMPage() {
           maxTokens: res.status.maxTokens ?? 60,
           lastSentAt: res.status.lastSentAt,
           dailyPaused: res.status.dailyPaused,
+          activeThreads: res.status.activeThreads,
+          activeCampaigns: res.status.activeCampaigns,
         });
       }
     });
@@ -375,6 +377,8 @@ export default function CRMPage() {
         maxTokens: data.maxTokens ?? 60,
         lastSentAt: data.lastSentAt,
         dailyPaused: false,
+        activeThreads: data.activeThreads,
+        activeCampaigns: data.activeCampaigns,
       });
       reloadCampaignsSoon();
     });
@@ -387,6 +391,8 @@ export default function CRMPage() {
         maxTokens: data.maxTokens ?? 60,
         lastSentAt: data.lastSentAt,
         dailyPaused: data.dailyPaused,
+        activeThreads: data.activeThreads,
+        activeCampaigns: data.activeCampaigns,
       });
     });
     const unsubDone = ipc.on?.('crm:campaignDone', (data: any) => {
@@ -401,6 +407,8 @@ export default function CRMPage() {
             tokens: res.status.tokens,
             maxTokens: res.status.maxTokens ?? 60,
             lastSentAt: res.status.lastSentAt,
+            activeThreads: res.status.activeThreads,
+            activeCampaigns: res.status.activeCampaigns,
           });
         }
       });

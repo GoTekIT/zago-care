@@ -18,22 +18,34 @@ import { DEFAULT_CAMPAIGN_SEND_OPTIONS, readCampaignSendOptions, type CampaignSe
 import { CAMPAIGN_MIN_CONTACT_DELAY_SECONDS, effectiveContactDelayRange } from '../../shared/crm/campaignDelay';
 import { summarizeMixedOutcome, type MixedActionOutcome } from '../../shared/crm/campaignOutcome';
 import { campaignAutoResumeAt, campaignAutoStopReason, campaignFlag, shouldAutoStopCampaign } from '../../shared/crm/campaignAutoStop';
-import type { CRMCampaign } from '../../models';
+import { ACCOUNT_MAX_CONCURRENT_THREADS, normalizeCampaignThreads } from '../../shared/crm/campaignThreads';
+import type { CRMCampaign, CRMCampaignContact } from '../../models';
 import { automationsPausedAfterRestore } from '../cloudflare/restoreGate';
 import { tr } from '../../shared/i18n';
 
 /**
  * CRMQueueService - runs in the main process
- * Token bucket per account: max 60 messages/hour, refill 1 token every 60s
- * Dispatcher loop: checks every 5s; if the delay has passed → send 1 message, then wait
- * Auto-stops after N contacts fail in a row (set per campaign, default: never stop): trackFailureStreak; "Mai gửi tiếp" (Resume tomorrow):
- * scheduleAutoResume
+ * Multi-campaign & multi-thread concurrent dispatcher:
+ * - Multiple active campaigns on the same account run in parallel (round-robin fair scheduling; one campaign never blocks another).
+ * - Each campaign can also run 1..10 concurrent worker threads (`max_threads`), with atomic DB contact claiming (`pending` → `sending`)
+ *   so two threads can never double-send the same contact.
+ * - Token bucket per account: max 60 messages/hour, refill 1 token every 60s (reserved atomically before spawning each worker).
+ * - Auto-stops after N contacts fail in a row (set per campaign, default: never stop): trackFailureStreak; "Mai gửi tiếp" (Resume tomorrow):
+ *   scheduleAutoResume.
  */
 class CRMQueueService {
     private static instance: CRMQueueService;
     private timers: Map<string, ReturnType<typeof setInterval>> = new Map();
     private lastSentAt: Map<string, number> = new Map();
-    private isProcessing: Map<string, boolean> = new Map();
+    // Concurrent worker tracking per account and per campaign
+    private inFlightByAccount: Map<string, number> = new Map();
+    private inFlightByCampaign: Map<number, number> = new Map();
+    private busySlotsByCampaign: Map<number, Set<number>> = new Map();
+    private campaignSlotReadyAt: Map<number, number[]> = new Map();
+    private activeCampaignCountByAccount: Map<string, number> = new Map();
+    private dailyPausedByAccount: Map<string, boolean> = new Map();
+    // Round-robin offset per account so no single campaign starves others when tokens/slots are tight
+    private roundRobinCursor: Map<string, number> = new Map();
     // Token bucket: max 60/hour - refill 1 token every 60s
     private tokens: Map<string, number> = new Map();
     private lastRefillAt: Map<string, number> = new Map();
@@ -44,7 +56,7 @@ class CRMQueueService {
 
     public readonly MAX_TOKENS = 60;
     private readonly REFILL_INTERVAL_MS = 60 * 1000;  // 1 minute / token → 60/hour
-    private readonly CHECK_INTERVAL_MS = 5000;          // check every 5s
+    private readonly CHECK_INTERVAL_MS = 2000;          // check every 2s for responsive multi-thread dispatch
     private readonly PHONE_RESOLVE_TIMEOUT_MS = 15_000; // timeout for resolving the phone → avoid hanging forever
     private readonly AUTO_RESUME_RECHECK_MS = 60 * 60 * 1000; // machine asleep / clock changed: the wake-up timer re-checks at least once an hour
 
@@ -53,10 +65,21 @@ class CRMQueueService {
         return CRMQueueService.instance;
     }
 
-    /** Start the dispatcher for the account */
+    /** Start (or immediately wake) the dispatcher for the account */
     public startForAccount(zaloId: string): void {
-        if (this.timers.has(zaloId)) return;
-        Logger.log(`[CRMQueue] ▶ Starting queue for ${zaloId}`);
+        if (this.timers.has(zaloId)) {
+            // Queue is already running (e.g., another campaign is active) → immediately dispatch newly activated campaign in parallel
+            void this.dispatch(zaloId);
+            return;
+        }
+        Logger.log(`[CRMQueue] ▶ Starting multi-thread queue for ${zaloId}`);
+        // Recover any contacts left stuck in 'sending' if no workers are currently running for this account
+        if ((this.inFlightByAccount.get(zaloId) ?? 0) === 0) {
+            try {
+                const reset = DatabaseService.getInstance().resetStuckSendingContacts(zaloId);
+                if (reset > 0) Logger.warn(`[CRMQueue] Recovered ${reset} stuck 'sending' contacts for ${zaloId}`);
+            } catch {}
+        }
         if (!this.tokens.has(zaloId)) {
             this.tokens.set(zaloId, this.MAX_TOKENS);
             this.lastRefillAt.set(zaloId, Date.now());
@@ -64,8 +87,10 @@ class CRMQueueService {
             // The queue ran before → refill now based on the time elapsed
             this.refillTokens(zaloId);
         }
-        const timer = setInterval(() => this.process(zaloId), this.CHECK_INTERVAL_MS);
+        const timer = setInterval(() => { void this.dispatch(zaloId); }, this.CHECK_INTERVAL_MS);
         this.timers.set(zaloId, timer);
+        // Kick off immediately instead of waiting for the first interval tick
+        void this.dispatch(zaloId);
     }
 
     /** Stop the dispatcher for the account */
@@ -74,7 +99,10 @@ class CRMQueueService {
         if (timer) { clearInterval(timer); this.timers.delete(zaloId); }
         // Clean up satellite maps to prevent unbounded memory growth
         this.lastSentAt.delete(zaloId);
-        this.isProcessing.delete(zaloId);
+        this.inFlightByAccount.delete(zaloId);
+        this.activeCampaignCountByAccount.delete(zaloId);
+        this.dailyPausedByAccount.delete(zaloId);
+        this.roundRobinCursor.delete(zaloId);
         this.tokens.delete(zaloId);
         this.lastRefillAt.delete(zaloId);
         Logger.log(`[CRMQueue] ⏹ Stopped queue for ${zaloId}`);
@@ -86,23 +114,35 @@ class CRMQueueService {
             tokens: this.tokens.get(zaloId) ?? this.MAX_TOKENS,
             maxTokens: this.MAX_TOKENS,
             lastSentAt: this.lastSentAt.get(zaloId) ?? 0,
+            activeThreads: 0,
+            activeCampaigns: 0,
         });
     }
 
-    /** Stop if no campaign is active any more */
+    /** Stop if no campaign is active any more (and no in-flight threads remain) */
     public checkAndStopIfIdle(zaloId: string): void {
+        if ((this.inFlightByAccount.get(zaloId) ?? 0) > 0) return;
         const hasActive = DatabaseService.getInstance().hasActiveCampaigns(zaloId);
         if (!hasActive) this.stopForAccount(zaloId);
     }
 
-    public getStatus(zaloId: string): { running: boolean; tokens: number; maxTokens: number; lastSentAt: number; dailyPaused: boolean } {
-        const isDailyPaused = Array.from(this.dailyPausedCampaigns.values()).some(v => v);
+    public getStatus(zaloId: string): {
+        running: boolean;
+        tokens: number;
+        maxTokens: number;
+        lastSentAt: number;
+        dailyPaused: boolean;
+        activeThreads: number;
+        activeCampaigns: number;
+    } {
         return {
             running: this.timers.has(zaloId),
             tokens: this.tokens.get(zaloId) ?? this.MAX_TOKENS,
             maxTokens: this.MAX_TOKENS,
             lastSentAt: this.lastSentAt.get(zaloId) ?? 0,
-            dailyPaused: isDailyPaused,
+            dailyPaused: this.dailyPausedByAccount.get(zaloId) ?? false,
+            activeThreads: this.inFlightByAccount.get(zaloId) ?? 0,
+            activeCampaigns: this.activeCampaignCountByAccount.get(zaloId) ?? 0,
         };
     }
 
@@ -114,6 +154,9 @@ class CRMQueueService {
             return;
         }
         try {
+            // Reset any contacts left in 'sending' from a previous crash/restart
+            const recovered = DatabaseService.getInstance().resetStuckSendingContacts();
+            if (recovered > 0) Logger.warn(`[CRMQueue] Recovered ${recovered} stuck 'sending' contacts on startup`);
             // "Mai gửi tiếp" (Resume tomorrow): an auto-stopped campaign whose re-run time passed while the app was off → run now; otherwise schedule a timer
             this.resumeDueCampaigns();
             const owners = DatabaseService.getInstance().getActiveCampaignOwners();
@@ -169,110 +212,241 @@ class CRMQueueService {
         }
     }
 
-    private async process(zaloId: string): Promise<void> {
-        if (this.isProcessing.get(zaloId)) return;
+    private ensureCampaignSlots(campaignId: number, maxThreads: number): number[] {
+        let slots = this.campaignSlotReadyAt.get(campaignId);
+        if (!slots) {
+            slots = new Array<number>(maxThreads).fill(0);
+            this.campaignSlotReadyAt.set(campaignId, slots);
+            return slots;
+        }
+        if (slots.length < maxThreads) {
+            while (slots.length < maxThreads) slots.push(0);
+        } else if (slots.length > maxThreads) {
+            slots.length = maxThreads;
+        }
+        return slots;
+    }
 
+    private getBusySlots(campaignId: number): Set<number> {
+        let set = this.busySlotsByCampaign.get(campaignId);
+        if (!set) {
+            set = new Set<number>();
+            this.busySlotsByCampaign.set(campaignId, set);
+        }
+        return set;
+    }
 
+    private cleanupCampaignState(campaignId: number): void {
+        this.campaignSlotReadyAt.delete(campaignId);
+        this.busySlotsByCampaign.delete(campaignId);
+        this.inFlightByCampaign.delete(campaignId);
+        this.dailyPausedCampaigns.delete(campaignId);
+    }
+
+    /** Check whether a campaign is currently eligible to launch a contact (daily start time + daily limit). */
+    private checkCampaignWindow(campaign: CRMCampaign, db: DatabaseService): 'ok' | 'waiting_for_start_time' | 'daily_limit_reached' {
+        const campaignId = campaign.id!;
+
+        // ── Daily start time (independent per campaign) ──
+        if (campaign.daily_start_time) {
+            const now = new Date();
+            const [hh, mm] = campaign.daily_start_time.split(':').map(Number);
+            if (!isNaN(hh) && !isNaN(mm)) {
+                const todayStartTime = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm, 0);
+                if (now < todayStartTime) {
+                    return 'waiting_for_start_time';
+                }
+            }
+        }
+
+        // ── Daily send limit (count already-sent today + currently in-flight for this campaign) ──
+        if (campaign.daily_send_limit && campaign.daily_send_limit > 0) {
+            const dailyCount = db.getDailySentCountForCampaign(campaignId);
+            const inFlight = this.inFlightByCampaign.get(campaignId) ?? 0;
+            if (dailyCount + inFlight >= campaign.daily_send_limit) {
+                this.dailyPausedCampaigns.set(campaignId, true);
+                return 'daily_limit_reached';
+            }
+            this.dailyPausedCampaigns.delete(campaignId);
+        } else {
+            this.dailyPausedCampaigns.delete(campaignId);
+        }
+
+        return 'ok';
+    }
+
+    /**
+     * Multi-campaign, multi-thread round-robin dispatcher.
+     * Scans all active campaigns for `zaloId` and launches ready thread slots in parallel
+     * up to each campaign's `max_threads` and the account cap (`ACCOUNT_MAX_CONCURRENT_THREADS`).
+     */
+    private async dispatch(zaloId: string): Promise<void> {
         // Refill tokens
         this.refillTokens(zaloId);
 
-        const tokens = this.tokens.get(zaloId) ?? 0;
-        if (tokens <= 0) {
+        const db = DatabaseService.getInstance();
+        const activeCampaigns = db.getActiveCampaignsWithPending(zaloId);
+        this.activeCampaignCountByAccount.set(zaloId, activeCampaigns.length);
+
+        if (activeCampaigns.length === 0) {
+            this.dailyPausedByAccount.set(zaloId, false);
+            this.checkAndStopIfIdle(zaloId);
+            return;
+        }
+
+        const tokensAvailable = this.tokens.get(zaloId) ?? 0;
+        if (tokensAvailable <= 0) {
+            this.dailyPausedByAccount.set(zaloId, false);
             Logger.log(`[CRMQueue] ${zaloId}: No tokens left, waiting for refill`);
             this.broadcastStatus(zaloId, 'rate_limited');
             return;
         }
 
-        const db = DatabaseService.getInstance();
-        const item = db.getNextPendingCampaignContact(zaloId);
-        if (!item) {
-            this.checkAndStopIfIdle(zaloId);
-            return;
-        }
-
-        // ── Daily send limit check ──────────────────────────────────────
-        const campaignData = db.getCRMCampaign(item.campaign_id);
-
-        // ── Daily start time (separate, does not depend on daily_send_limit) ──
-        // If daily_start_time has already passed today → run now
-        // If not yet → wait
-        if (campaignData && campaignData.daily_start_time) {
-            const now = new Date();
-            const [hh, mm] = campaignData.daily_start_time.split(':').map(Number);
-            if (!isNaN(hh) && !isNaN(mm)) {
-                const todayStartTime = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm, 0);
-                if (now < todayStartTime) {
-                    Logger.log(`[CRMQueue] Campaign ${item.campaign_id}: before daily start time ${campaignData.daily_start_time}`);
-                    this.broadcastStatus(zaloId, 'waiting_for_start_time');
-                    return;
-                }
-            }
-        }
-
-        // ── Daily limit (applies only if a limit is set) ───────────────────
-        if (campaignData && campaignData.daily_send_limit && campaignData.daily_send_limit > 0) {
-            const dailyCount = db.getDailySentCountForCampaign(item.campaign_id);
-            if (dailyCount >= campaignData.daily_send_limit) {
-                this.dailyPausedCampaigns.set(item.campaign_id, true);
-                Logger.log(`[CRMQueue] Campaign ${item.campaign_id} daily limit reached: ${dailyCount}/${campaignData.daily_send_limit}`);
-                this.broadcastStatus(zaloId, 'daily_limit_reached');
-                return;
-            }
-            this.dailyPausedCampaigns.delete(item.campaign_id);
-        }
-
-        // Check delay: random between delay_min_seconds and delay_max_seconds (range-based), minimum 30 seconds
-        const itemAny = item as any;
-        const rawMin = itemAny.delay_min_seconds ?? Math.max(CAMPAIGN_MIN_CONTACT_DELAY_SECONDS, (item.delay_seconds || 60) - 10);
-        const rawMax = itemAny.delay_max_seconds ?? Math.max(rawMin, (item.delay_seconds || 60) + 10);
-        const [delayMinSec, delayMaxSec] = effectiveContactDelayRange(rawMin, rawMax);
-        const actualDelayMs = (delayMinSec + Math.random() * (delayMaxSec - delayMinSec)) * 1000;
-        const lastSent = this.lastSentAt.get(zaloId) || 0;
-        if (Date.now() - lastSent < actualDelayMs) return;
-
-        // Get connection
+        // Verify account connection once per tick before claiming contacts
         const conn = ConnectionManager.getConnection(zaloId);
         const account = db.getAccounts().find(a => a.zalo_id === zaloId);
-        // Account is authoritative for legacy campaigns created before the
-        // channel snapshot migration; new campaigns persist the same value.
-        // A Facebook owner is not in `accounts` (it lives in `fb_accounts`) → getAccountChannel covers it.
-        const channel = account?.channel || db.getAccountChannel(zaloId) || (campaignData as any)?.channel || 'zalo';
-        if (channel === 'zalo' && !conn?.api) {
+        const defaultChannel = account?.channel || db.getAccountChannel(zaloId) || (activeCampaigns[0] as any)?.channel || 'zalo';
+        if (defaultChannel === 'zalo' && !conn?.api) {
             Logger.warn(`[CRMQueue] No connection for ${zaloId}, skipping`);
             return;
         }
-        // Facebook: wait for the account to be connected instead of failing the contact (same as Zalo above).
-        // Sends go through FacebookService (E2EE bridge for 1:1, upload + REST for groups).
-        if (channel === 'facebook') {
+        if (defaultChannel === 'facebook') {
             const fb = FacebookConnectionManager.get(zaloId);
             if (!fb?.isConnected?.()) {
                 Logger.warn(`[CRMQueue] Facebook account ${zaloId} is not connected, skipping`);
                 return;
             }
         }
-        // Message campaigns only on Facebook: a legacy / hand-edited record must not reach the Zalo-only branches
-        if (channel === 'facebook' && ((campaignData?.campaign_type || 'message') !== 'message')) {
-            const reason = tr('Facebook chỉ hỗ trợ chiến dịch gửi tin nhắn trong CRM');
-            db.updateCampaignContactStatus(item.id!, 'failed', reason);
-            db.save();
-            this.broadcastProgress(zaloId, item.campaign_id, item.contact_id, 'failed', reason);
-            this.finishContact(zaloId, item.campaign_id, campaignData, {
-                failed: true, error: reason, strangersOnly: false, counted: true,
-            });
+
+        const now = Date.now();
+        let waitingStartCount = 0;
+        let dailyLimitCount = 0;
+        const runnableCampaigns: CRMCampaign[] = [];
+
+        for (const campaign of activeCampaigns) {
+            const state = this.checkCampaignWindow(campaign, db);
+            if (state === 'waiting_for_start_time') {
+                waitingStartCount++;
+            } else if (state === 'daily_limit_reached') {
+                dailyLimitCount++;
+            } else {
+                runnableCampaigns.push(campaign);
+            }
+        }
+
+        if (runnableCampaigns.length === 0) {
+            const inFlight = this.inFlightByAccount.get(zaloId) ?? 0;
+            if (inFlight === 0) {
+                this.dailyPausedByAccount.set(zaloId, true);
+                if (dailyLimitCount > 0) {
+                    this.broadcastStatus(zaloId, 'daily_limit_reached');
+                } else if (waitingStartCount > 0) {
+                    this.broadcastStatus(zaloId, 'waiting_for_start_time');
+                }
+            }
             return;
         }
 
-        // Auto-stop on errors. "Chỉ tính người lạ" (Count strangers only) (Zalo): Zalo blocks spam by message to strangers, but messaging friends / groups is still allowed
-        // → friends and groups do not change the consecutive error streak. Other channels have no friend list → every contact counts.
-        const strangersOnly = channel === 'zalo' && campaignFlag(campaignData?.stop_strangers_only) === 1;
-        let strangerTarget = (item as any).contact_type !== 'group' && Number((item as any).is_friend) !== 1;
-        const outcome = (failed: boolean, error?: string): StreakOutcome => ({
-            failed, error, strangersOnly, counted: !strangersOnly || strangerTarget,
-        });
+        this.dailyPausedByAccount.set(zaloId, false);
 
-        // ── Start processing ──────────────────────────────────────────────
-        // Set isProcessing outside the try, but reset it in finally
-        this.isProcessing.set(zaloId, true);
+        // Round-robin dispatch across all runnable campaigns so every active campaign advances concurrently
+        const startOffset = (this.roundRobinCursor.get(zaloId) ?? 0) % runnableCampaigns.length;
+        const ordered = [
+            ...runnableCampaigns.slice(startOffset),
+            ...runnableCampaigns.slice(0, startOffset),
+        ];
+
+        let launchedThisTick = 0;
+        let madeProgress = true;
+        const exhaustedCampaigns = new Set<number>();
+
+        while (madeProgress) {
+            madeProgress = false;
+            const currentInFlight = this.inFlightByAccount.get(zaloId) ?? 0;
+            const currentTokens = this.tokens.get(zaloId) ?? 0;
+            if (currentInFlight >= ACCOUNT_MAX_CONCURRENT_THREADS || currentTokens <= 0) break;
+
+            for (const campaign of ordered) {
+                const campaignId = campaign.id!;
+                if (exhaustedCampaigns.has(campaignId)) continue;
+
+                const acctInFlight = this.inFlightByAccount.get(zaloId) ?? 0;
+                const availTokens = this.tokens.get(zaloId) ?? 0;
+                if (acctInFlight >= ACCOUNT_MAX_CONCURRENT_THREADS || availTokens <= 0) break;
+
+                // Re-check daily limit as we reserve slots within the same tick
+                if (this.checkCampaignWindow(campaign, db) !== 'ok') {
+                    exhaustedCampaigns.add(campaignId);
+                    continue;
+                }
+
+                const maxThreads = normalizeCampaignThreads(campaign.max_threads);
+                const slots = this.ensureCampaignSlots(campaignId, maxThreads);
+                const busySlots = this.getBusySlots(campaignId);
+
+                // Pick the first free slot whose cooldown has elapsed
+                let freeSlotIdx = -1;
+                for (let s = 0; s < maxThreads; s++) {
+                    if (!busySlots.has(s) && now >= (slots[s] || 0)) {
+                        freeSlotIdx = s;
+                        break;
+                    }
+                }
+                if (freeSlotIdx === -1) {
+                    exhaustedCampaigns.add(campaignId);
+                    continue;
+                }
+
+                // Atomically claim the next pending contact (pending → sending) so no two threads ever double-send
+                const claimed = db.claimNextPendingCampaignContact(campaignId, zaloId);
+                if (!claimed) {
+                    exhaustedCampaigns.add(campaignId);
+                    continue;
+                }
+
+                // Atomically reserve 1 token & slot before spawning the async worker
+                this.tokens.set(zaloId, Math.max(0, availTokens - 1));
+                busySlots.add(freeSlotIdx);
+                this.inFlightByAccount.set(zaloId, acctInFlight + 1);
+                this.inFlightByCampaign.set(campaignId, (this.inFlightByCampaign.get(campaignId) ?? 0) + 1);
+
+                // Slight natural stagger when multiple threads launch in the same tick (avoids exact-millisecond bursts)
+                const staggerMs = launchedThisTick === 0 ? 0 : Math.round(launchedThisTick * (250 + Math.random() * 350));
+                launchedThisTick++;
+                madeProgress = true;
+
+                const channel = account?.channel || db.getAccountChannel(zaloId) || (campaign as any)?.channel || 'zalo';
+                void this.processClaimedItem(zaloId, campaign, claimed, channel, conn, freeSlotIdx, staggerMs);
+            }
+        }
+
+        if (launchedThisTick > 0) {
+            this.roundRobinCursor.set(zaloId, (startOffset + 1) % runnableCampaigns.length);
+            this.broadcastStatus(zaloId, 'running');
+        }
+    }
+
+    private computeContactDelayMs(item: CRMCampaignContact, campaign: CRMCampaign): number {
+        const itemAny = item as any;
+        const rawMin = itemAny.delay_min_seconds ?? campaign.delay_min_seconds ?? Math.max(CAMPAIGN_MIN_CONTACT_DELAY_SECONDS, (item.delay_seconds || campaign.delay_seconds || 60) - 10);
+        const rawMax = itemAny.delay_max_seconds ?? campaign.delay_max_seconds ?? Math.max(rawMin, (item.delay_seconds || campaign.delay_seconds || 60) + 10);
+        const [delayMinSec, delayMaxSec] = effectiveContactDelayRange(rawMin, rawMax);
+        return (delayMinSec + Math.random() * (delayMaxSec - delayMinSec)) * 1000;
+    }
+
+    private async processClaimedItem(
+        zaloId: string,
+        campaignData: CRMCampaign,
+        item: CRMCampaignContact,
+        channel: string,
+        conn: any,
+        slotIdx: number,
+        staggerMs: number,
+    ): Promise<void> {
+        const db = DatabaseService.getInstance();
+        const campaignId = item.campaign_id;
+        let refundToken = false;
+        let skipCooldown = false;
 
         // Declare all vars here so the catch block can access them
         let effectiveContactId = item.contact_id;
@@ -288,70 +462,95 @@ class CRMQueueService {
         let logBase: any = {};
         let describeBlock: (b: any) => string = () => '';
         let substitute: (tpl: string) => string = (t) => t;
-        // Values of the template variables for this recipient ({name}, {userId}, {gender}, {phone}); filled in before the
-        // first substitution so the same closure can be reused for every block / friend request message.
         const templateVars: CampaignVars = { name: effectiveDisplayName || item.contact_id, userId: effectiveContactId, gender: '', phone: '' };
-        // Phone the Zalo profile lookup returned while resolving the name (only used when it happened - never an extra call)
         let profilePhone = '';
         let profileGender = '';
-        // The real state of the contact after the send round: reported to the campaign screen (it used to always report 'sent', even when
-        // the group / message branch had just written 'failed' → the screen shows "Đã gửi" (Sent) until it reloads).
         let outcomeStatus: 'sent' | 'failed' = 'sent';
         let outcomeError: string | undefined;
 
-        try {
-            db.updateCampaignContactStatus(item.id!, 'sending');
+        const strangersOnly = channel === 'zalo' && campaignFlag(campaignData?.stop_strangers_only) === 1;
+        let strangerTarget = (item as any).contact_type !== 'group' && Number((item as any).is_friend) !== 1;
+        const outcome = (failed: boolean, error?: string): StreakOutcome => ({
+            failed, error, strangersOnly, counted: !strangersOnly || strangerTarget,
+        });
 
-            // ── Only Zalo maps the phone number to an account at send time (findUser). Other channels: a recipient "phone:…" (added in an older version, now
-            //    TargetSelector hides "Theo SĐT" (By phone)) cannot be sent → report a clear error at once, without using a send slot
+        try {
+            if (staggerMs > 0) {
+                await new Promise(r => setTimeout(r, staggerMs));
+            }
+
+            // Re-check campaign status after stagger in case user paused/deleted right as it started
+            const latestCampaign = db.getCRMCampaign(campaignId);
+            if (!latestCampaign || latestCampaign.status !== 'active') {
+                db.updateCampaignContactStatus(item.id!, 'pending');
+                db.save();
+                refundToken = true;
+                skipCooldown = true;
+                return;
+            }
+
+            // Message campaigns only on Facebook: a legacy / hand-edited record must not reach the Zalo-only branches
+            if (channel === 'facebook' && ((campaignData?.campaign_type || 'message') !== 'message')) {
+                const reason = tr('Facebook chỉ hỗ trợ chiến dịch gửi tin nhắn trong CRM');
+                db.updateCampaignContactStatus(item.id!, 'failed', reason);
+                db.save();
+                refundToken = true;
+                skipCooldown = true;
+                this.broadcastProgress(zaloId, campaignId, item.contact_id, 'failed', reason);
+                this.finishContact(zaloId, campaignId, campaignData, {
+                    failed: true, error: reason, strangersOnly: false, counted: true,
+                });
+                return;
+            }
+
+            // Only Zalo maps the phone number to an account at send time (findUser).
             if (channel !== 'zalo' && item.contact_id.startsWith('phone:')) {
                 const phoneError = tr('Kênh này không tra được SĐT ra tài khoản — hãy thêm người nhận từ danh bạ');
                 db.updateCampaignContactStatus(item.id!, 'failed', phoneError);
                 db.save();
-                this.broadcastProgress(zaloId, item.campaign_id, item.contact_id, 'failed', phoneError);
-                this.checkCampaignCompletion(item.campaign_id, zaloId);
-                this.isProcessing.set(zaloId, false);
+                refundToken = true;
+                skipCooldown = true;
+                this.broadcastProgress(zaloId, campaignId, item.contact_id, 'failed', phoneError);
+                this.checkCampaignCompletion(campaignId, zaloId);
                 return;
             }
 
             // ── Phone resolution at send time ──────────────────────────────
             if (channel === 'zalo' && item.contact_id.startsWith('phone:')) {
                 const phone = item.contact_id.slice(6);
-                Logger.log(`[CRMQueue] Resolving phone ${phone} at send time...`);
+                Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Resolving phone ${phone} at send time...`);
                 const resolved = await this.resolvePhoneContact(phone, conn.api);
                 if (!resolved) {
-                    Logger.warn(`[CRMQueue] Phone ${phone} not found on Zalo, marking failed`);
+                    Logger.warn(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Phone ${phone} not found on Zalo, marking failed`);
                     db.updateCampaignContactStatus(item.id!, 'failed', tr('Không tìm thấy SĐT trên Zalo'));
                     db.save();
-                    this.broadcastProgress(zaloId, item.campaign_id, item.contact_id, 'failed', tr('Không tìm thấy SĐT trên Zalo'));
-                    // An account that is limited on phone lookups also returns "không tìm thấy" (not found) → counts toward the consecutive error streak (an unknown phone = a stranger)
-                    this.finishContact(zaloId, item.campaign_id, campaignData, outcome(true, tr('Không tìm thấy SĐT trên Zalo')));
-                    this.isProcessing.set(zaloId, false);
+                    this.lastSentAt.set(zaloId, Date.now());
+                    this.broadcastProgress(zaloId, campaignId, item.contact_id, 'failed', tr('Không tìm thấy SĐT trên Zalo'));
+                    this.finishContact(zaloId, campaignId, campaignData, outcome(true, tr('Không tìm thấy SĐT trên Zalo')));
                     return;
                 }
                 effectiveContactId = resolved.uid;
                 effectiveDisplayName = resolved.name;
                 try { strangerTarget = !db.checkIsFriend(zaloId, resolved.uid); } catch { /* keep: an unknown phone = a stranger */ }
                 try { db.updateCampaignContactId(item.id!, resolved.uid, resolved.name); } catch { /* non-critical */ }
-                Logger.log(`[CRMQueue] Phone ${phone} → UID ${resolved.uid} (${resolved.name})`);
+                Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Phone ${phone} → UID ${resolved.uid} (${resolved.name})`);
             }
 
             // ── UID resolution at send time ────────────────────────────────
             if (channel === 'zalo' && !effectiveDisplayName && /^\d{5,}$/.test(effectiveContactId)) {
-                Logger.log(`[CRMQueue] Resolving UID ${effectiveContactId} via getUserInfo...`);
+                Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Resolving UID ${effectiveContactId} via getUserInfo...`);
                 try {
                     const infoRes = await (conn.api as any).getUserInfo(effectiveContactId);
                     const profile = infoRes?.response?.changed_profiles?.[effectiveContactId]
                         ?? infoRes?.changed_profiles?.[effectiveContactId];
                     if (profile) effectiveDisplayName = profile.displayName || profile.zaloName || profile.name || '';
-                    // A profile that had to be loaded anyway may carry a phone / gender: reuse it, never call the API for it
                     if (profile) {
                         profilePhone = String(profile.phoneNumber ?? profile.phone ?? '').trim();
                         profileGender = genderTextFromProfile(profile.gender);
                     }
                     if (effectiveDisplayName) {
                         try { db.updateCampaignContactId(item.id!, effectiveContactId, effectiveDisplayName); } catch { /* */ }
-                        Logger.log(`[CRMQueue] UID ${effectiveContactId} → "${effectiveDisplayName}"`);
+                        Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] UID ${effectiveContactId} → "${effectiveDisplayName}"`);
                     } else Logger.warn(`[CRMQueue] UID ${effectiveContactId}: getUserInfo returned no name`);
                 } catch (uidErr: any) {
                     Logger.warn(`[CRMQueue] UID ${effectiveContactId} getUserInfo failed: ${uidErr.message}`);
@@ -359,8 +558,6 @@ class CRMQueueService {
             }
 
             // ── Template preparation ───────────────────────────────────────
-            // {phone}: the number that came with the recipient list (file / "Theo SĐT"), then the CRM contact record,
-            // then the profile this send already loaded. {gender}: the CRM record, then the same profile.
             let crmContact: { phone?: string | null; gender?: number | null } | undefined;
             try { crmContact = db.getContactById(zaloId, effectiveContactId) as any; } catch { /* CRM row is optional */ }
             templateVars.name = effectiveDisplayName || item.contact_id;
@@ -390,7 +587,6 @@ class CRMQueueService {
                 try {
                     const p = JSON.parse(raw);
                     if (p && Array.isArray(p.blocks)) {
-                        // Older templates have no videos/files: normalize so the sender always sees arrays
                         const blocks = (p.blocks as any[]).map((block) => ({
                             ...block,
                             images: stringList(block?.images),
@@ -413,7 +609,6 @@ class CRMQueueService {
                 blocksToSend = allBlocks;
             }
 
-            // Helper: send one block (text + images): order / "gộp ảnh + chữ" (merge images + text) from the template options
             const sendBlock = (block: ContentBlock, threadId: string, threadType: number): Promise<any[]> =>
                 sendCampaignBlock(block, substitute(block.text || ''), {
                     channel,
@@ -424,7 +619,6 @@ class CRMQueueService {
                     options: sendOptions,
                 });
 
-            // Legacy single-message string for log display
             const firstBlock = blocksToSend[0];
             const displayText = (raw: string) => {
                 const substituted = substitute(raw);
@@ -444,12 +638,11 @@ class CRMQueueService {
             const firstBlockText = firstBlock ? displayText(firstBlock.text || '') : '';
             const firstBlockAttachments = attachmentSummary(firstBlock);
             message = firstBlockText.trim()
-              ? firstBlockText + (firstBlockAttachments ? ` + ${firstBlockAttachments}` : '')
-              : firstBlockAttachments
-                ? `[${firstBlockAttachments}]`
-                : tr('(trống)');
+                ? firstBlockText + (firstBlockAttachments ? ` + ${firstBlockAttachments}` : '')
+                : firstBlockAttachments
+                    ? `[${firstBlockAttachments}]`
+                    : tr('(trống)');
 
-            // Helper: describe the block content for the log (used in catch)
             describeBlock = (block: ContentBlock): string => {
                 const txt = displayText(block.text || '').trim();
                 const attachments = attachmentSummary(block);
@@ -459,7 +652,6 @@ class CRMQueueService {
                 return tr('(trống)');
             };
 
-            // Common log base fields
             logBase = {
                 owner_zalo_id: zaloId,
                 channel,
@@ -467,13 +659,11 @@ class CRMQueueService {
                 display_name: effectiveDisplayName || '',
                 phone: (item as any).phone || templateVars.phone,
                 contact_type: isGroup ? 'group' : 'user',
-                campaign_id: item.campaign_id,
+                campaign_id: campaignId,
                 sent_at: Date.now(),
             };
 
-            // Helper: send multiple blocks with per-block error catching
             const sendBlocks = async (blocks: ContentBlock[], threadId: string, threadType: number): Promise<{ sent: number; errors: string[]; responses: any[] }> => {
-                // Per-contact delay between blocks: use campaign config or fallback 1s
                 let perContactDelayMs = 1000;
                 if (campaignData) {
                     const pcMin = campaignData.per_contact_delay_min_seconds || 0;
@@ -504,7 +694,6 @@ class CRMQueueService {
 
             // ── Actual send logic ──────────────────────────────────────────
             if (isGroup) {
-                // ── Send to a group ─────────────────────────────────────────────────
                 const threadType = 1;
                 const result = await sendBlocks(blocksToSend, effectiveContactId, threadType);
                 const logMsg = sendMode === 'all'
@@ -519,7 +708,6 @@ class CRMQueueService {
                     data_response: result.responses.length > 0 ? JSON.stringify(result.responses.length === 1 ? result.responses[0] : result.responses) : '' });
 
             } else if (campaignType === 'mixed' && mixedActions.length > 0) {
-                // ── Mixed (new) ────────────────────────────────────────────────
                 const outcomes: MixedActionOutcome[] = [];
                 for (const action of mixedActions) {
                     try {
@@ -534,7 +722,7 @@ class CRMQueueService {
                                 data_request: JSON.stringify({ type: 'sendMessage', threadId: effectiveContactId, threadType, blocks: blocksToSend.length, sent: result.sent }),
                                 data_response: result.responses.length > 0 ? JSON.stringify(result.responses.length === 1 ? result.responses[0] : result.responses) : '' });
                             outcomes.push({ action, ok: result.errors.length === 0, error: result.errors.join('; ') || undefined });
-                            Logger.log(`[CRMQueue] Mixed/message ${result.errors.length > 0 ? '❌' : '✅'} → ${effectiveContactId} (${result.sent}/${blocksToSend.length} blocks)`);
+                            Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Mixed/message ${result.errors.length > 0 ? '❌' : '✅'} → ${effectiveContactId} (${result.sent}/${blocksToSend.length} blocks)`);
 
                         } else if (action === 'friend_request') {
                             const req = { type: 'sendFriendRequest', msg: friendMsg, userId: effectiveContactId };
@@ -542,7 +730,7 @@ class CRMQueueService {
                             db.saveSendLog({ ...logBase, message: tr('[Hỗn hợp/Kết bạn] {{friendMsg}}', { friendMsg }), status: 'sent', send_type: 'friend_request',
                                 data_request: JSON.stringify(req), data_response: JSON.stringify(resp) });
                             outcomes.push({ action, ok: true });
-                            Logger.log(`[CRMQueue] Mixed/friend_request ✅ → ${effectiveContactId}`);
+                            Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Mixed/friend_request ✅ → ${effectiveContactId}`);
 
                         } else if (action === 'invite_to_groups' && mixedGroupIds.length > 0) {
                             const req = { type: 'inviteUserToGroups', userId: effectiveContactId, groupIds: mixedGroupIds };
@@ -552,7 +740,7 @@ class CRMQueueService {
                                 status: 'sent', send_type: 'invite_to_group',
                                 data_request: JSON.stringify(req), data_response: JSON.stringify(resp) });
                             outcomes.push({ action, ok: true });
-                            Logger.log(`[CRMQueue] Mixed/invite_to_groups ✅ → ${effectiveContactId} into ${mixedGroupIds.length} groups`);
+                            Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Mixed/invite_to_groups ✅ → ${effectiveContactId} into ${mixedGroupIds.length} groups`);
                         }
                     } catch (actionErr: any) {
                         const errCode = Number(actionErr?.errorCode ?? actionErr?.code ?? actionErr?.error_code ?? -1);
@@ -566,25 +754,23 @@ class CRMQueueService {
                             message: tr('[Hỗn hợp/{{action}}] Lỗi: {{message}}', { action, message: actionErr.message }),
                             status: 'failed', error: actionErr.message,
                             data_request: JSON.stringify(req), data_response: JSON.stringify(errResponse) });
-                        Logger.warn(`[CRMQueue] Mixed/${action} ❌ → ${effectiveContactId}: ${actionErr.message}`);
+                        Logger.warn(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Mixed/${action} ❌ → ${effectiveContactId}: ${actionErr.message}`);
                         outcomes.push({ action, ok: false, error: actionErr.message });
                     }
                 }
-                // All action errors → "Lỗi" (Error); partly → "Đã gửi" (Sent) with the errors of the failed actions (shared/crm/campaignOutcome)
                 const summary = summarizeMixedOutcome(outcomes);
                 outcomeStatus = summary.status;
                 outcomeError = summary.error;
                 db.updateCampaignContactStatus(item.id!, outcomeStatus, outcomeError);
 
             } else if (campaignType === 'mixed') {
-                // ── Mixed (old / fallback) ──────────────────────────────────────
                 let actionLabel = 'message';
                 let mixedResp: any[] = [];
                 try {
                     mixedResp = await sendBlock(blocksToSend[0] ?? { id: '', text: '', images: [], videos: [], files: [] }, effectiveContactId, 0);
                 } catch (msgErr: any) {
                     if (isMixedFallbackError(msgErr)) {
-                        Logger.log(`[CRMQueue] Mixed fallback → sendFriendRequest for ${effectiveContactId}`);
+                        Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Mixed fallback → sendFriendRequest for ${effectiveContactId}`);
                         const friendResp = await (conn.api as any).sendFriendRequest(friendMsg, effectiveContactId);
                         mixedResp = [friendResp];
                         actionLabel = 'friend_request_fallback';
@@ -599,7 +785,6 @@ class CRMQueueService {
                     data_response: mixedResp.length > 0 ? JSON.stringify(mixedResp.length === 1 ? mixedResp[0] : mixedResp) : '' });
 
             } else if (campaignType === 'friend_request') {
-                // ── Friend request only ─────────────────────────────────────────────────
                 const req = { type: 'sendFriendRequest', msg: friendMsg, userId: effectiveContactId };
                 const resp = await (conn.api as any).sendFriendRequest(friendMsg, effectiveContactId);
                 db.updateCampaignContactStatus(item.id!, 'sent');
@@ -607,7 +792,6 @@ class CRMQueueService {
                     data_request: JSON.stringify(req), data_response: JSON.stringify(resp) });
 
             } else if (campaignType === 'invite_to_group') {
-                // ── Invite to group (standalone) ─────────────────────────────────────
                 const groupIds = mixedGroupIds;
                 if (groupIds.length === 0) throw new Error(tr('Không có nhóm nào được chỉ định trong chiến dịch'));
                 const req = { type: 'inviteUserToGroups', userId: effectiveContactId, groupIds };
@@ -617,10 +801,9 @@ class CRMQueueService {
                     message: tr('[Mời nhóm] Mời vào {{count}} nhóm: {{v1}}', { count: groupIds.length, v1: groupIds.join(', ') }),
                     status: 'sent', send_type: 'invite_to_group',
                     data_request: JSON.stringify(req), data_response: JSON.stringify(resp) });
-                Logger.log(`[CRMQueue] Invite ✅ → ${effectiveContactId} into ${groupIds.length} groups`);
+                Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Invite ✅ → ${effectiveContactId} into ${groupIds.length} groups`);
 
             } else {
-                // ── Message only (default) ───────────────────────────────────────
                 const threadType = 0;
                 const result = await sendBlocks(blocksToSend, effectiveContactId, threadType);
                 const logMsg = sendMode === 'all'
@@ -635,8 +818,6 @@ class CRMQueueService {
                     data_response: result.responses.length > 0 ? JSON.stringify(result.responses.length === 1 ? result.responses[0] : result.responses) : '' });
             }
 
-            // "Gắn nhãn khi gửi thành công": only after a round that really sent (mixed with one failed action still counts
-            // as sent). Never throws - a label problem must not turn a delivered message into a failed contact.
             if (outcomeStatus === 'sent') {
                 await applyCampaignSuccessLabels({
                     zaloId,
@@ -648,26 +829,21 @@ class CRMQueueService {
                 });
             }
 
-            // Consume 1 token
-            this.tokens.set(zaloId, Math.max(0, (this.tokens.get(zaloId) ?? 1) - 1));
             this.lastSentAt.set(zaloId, Date.now());
             db.save();
 
-            Logger.log(`[CRMQueue] ${outcomeStatus === 'failed' ? '❌ Failed' : outcomeError ? '⚠️ Partly sent' : '✅ Sent'} to ${effectiveContactId} (campaign ${item.campaign_id})`);
-            this.broadcastProgress(zaloId, item.campaign_id, effectiveContactId, outcomeStatus, outcomeError);
-            // A partial error (mixed: one action succeeded) = the account can still send → does not count toward the consecutive errors
-            this.finishContact(zaloId, item.campaign_id, campaignData, outcome(outcomeStatus === 'failed', outcomeError));
+            Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] ${outcomeStatus === 'failed' ? '❌ Failed' : outcomeError ? '⚠️ Partly sent' : '✅ Sent'} to ${effectiveContactId}`);
+            this.broadcastProgress(zaloId, campaignId, effectiveContactId, outcomeStatus, outcomeError);
+            this.finishContact(zaloId, campaignId, campaignData, outcome(outcomeStatus === 'failed', outcomeError));
 
         } catch (err: any) {
             const errMsg = err?.message || String(err);
-            Logger.error(`[CRMQueue] ❌ Failed to send to ${effectiveContactId}: ${errMsg}`);
-            // Always save log on failure - use describeBlock for human-readable message
+            Logger.error(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] ❌ Failed to send to ${effectiveContactId}: ${errMsg}`);
             const fallbackLogMsg = blocksToSend.length > 0
                 ? blocksToSend.map(describeBlock).join(' | ')
                 : (item.template_message || '(unknown)');
             try {
                 db.updateCampaignContactStatus(item.id!, 'failed', errMsg);
-                // Capture error response details if available
                 const errResponse: any = {
                     error: true,
                     message: errMsg,
@@ -683,14 +859,36 @@ class CRMQueueService {
             } catch (logErr: any) {
                 Logger.error(`[CRMQueue] ❌ Failed to save error log: ${logErr.message}`);
             }
-            // An error round (friend request / group invite refused…) still counts the spacing + the 60/hour quota, like a sent message: before this
-            // next contact ran 5 seconds later → a throttled account got a burst of API calls until the end of the list
-            this.tokens.set(zaloId, Math.max(0, (this.tokens.get(zaloId) ?? 1) - 1));
             this.lastSentAt.set(zaloId, Date.now());
-            this.broadcastProgress(zaloId, item.campaign_id, effectiveContactId, 'failed', errMsg);
-            this.finishContact(zaloId, item.campaign_id, campaignData, outcome(true, errMsg));
+            this.broadcastProgress(zaloId, campaignId, effectiveContactId, 'failed', errMsg);
+            this.finishContact(zaloId, campaignId, campaignData, outcome(true, errMsg));
         } finally {
-            this.isProcessing.set(zaloId, false);
+            if (refundToken) {
+                const cur = this.tokens.get(zaloId) ?? 0;
+                this.tokens.set(zaloId, Math.min(this.MAX_TOKENS, cur + 1));
+            }
+
+            // Release slot & schedule this thread slot's next eligible send time
+            const busySlots = this.busySlotsByCampaign.get(campaignId);
+            busySlots?.delete(slotIdx);
+
+            const slots = this.campaignSlotReadyAt.get(campaignId);
+            if (slots && slotIdx < slots.length) {
+                slots[slotIdx] = skipCooldown ? 0 : Date.now() + this.computeContactDelayMs(item, campaignData);
+            }
+
+            const nextCampInFlight = Math.max(0, (this.inFlightByCampaign.get(campaignId) ?? 1) - 1);
+            if (nextCampInFlight === 0) this.inFlightByCampaign.delete(campaignId);
+            else this.inFlightByCampaign.set(campaignId, nextCampInFlight);
+
+            const nextAcctInFlight = Math.max(0, (this.inFlightByAccount.get(zaloId) ?? 1) - 1);
+            this.inFlightByAccount.set(zaloId, nextAcctInFlight);
+
+            // Check completion and stop the account dispatcher if no active campaigns / in-flight threads remain
+            this.checkCampaignCompletion(campaignId, zaloId);
+            if (nextAcctInFlight === 0) {
+                this.checkAndStopIfIdle(zaloId);
+            }
         }
     }
 
@@ -698,11 +896,14 @@ class CRMQueueService {
     private checkCampaignCompletion(campaignId: number, zaloId: string): boolean {
         try {
             const db = DatabaseService.getInstance();
+            const campaign = db.getCRMCampaign(campaignId);
+            if (!campaign || campaign.status !== 'active') return false;
             const contacts = db.getCampaignContacts(campaignId);
             const hasPending = contacts.some(c => c.status === 'pending' || c.status === 'sending');
             if (!hasPending) {
                 db.updateCRMCampaignStatus(campaignId, 'done');
                 db.save();
+                this.cleanupCampaignState(campaignId);
                 Logger.log(`[CRMQueue] Campaign ${campaignId} completed`);
                 EventBroadcaster.emit('crm:campaignDone', { zaloId, campaignId });
                 this.checkAndStopIfIdle(zaloId);
@@ -724,20 +925,16 @@ class CRMQueueService {
     }
 
     /**
-     * Consecutive send-error streak of contacts (shared/crm/campaignAutoStop): error +1, a successful send resets it to 0. Reaching the threshold set on the campaign
-     * (account blocked / limited / session lost → every contact fails) → Pause the campaign, record the reason + the last error,
-     * notify every screen (crm:campaignAutoStopped). A daily limit is not an error: the campaign waits until the next day as before.
-     * "Mai gửi tiếp" (Resume tomorrow) → schedule a re-run at the Daily start time the next day (scheduleAutoResume).
+     * Consecutive send-error streak of contacts (shared/crm/campaignAutoStop): error +1, a successful send resets it to 0.
      */
     private trackFailureStreak(zaloId: string, campaignId: number, campaign: CRMCampaign | null, outcome: StreakOutcome): void {
-        if (!outcome.counted) return; // "Chỉ tính người lạ" (Count strangers only): friends / groups do not change the streak
+        if (!outcome.counted) return;
         try {
             const db = DatabaseService.getInstance();
             const failures = db.recordCampaignOutcome(campaignId, outcome.failed);
             if (!outcome.failed || !shouldAutoStopCampaign(failures, campaign?.stop_after_failures)) return;
             const reason = campaignAutoStopReason(failures, outcome.error, { strangersOnly: outcome.strangersOnly });
             const resumeAt = campaignFlag(campaign?.stop_resume_next_day) ? campaignAutoResumeAt(Date.now(), campaign?.daily_start_time) : 0;
-            // Only stop a campaign that is still running (paused by hand / deleted while sending → leave it as is)
             if (!db.autoStopCRMCampaign(campaignId, reason, resumeAt)) return;
             db.save();
             Logger.warn(`[CRMQueue] ⏸ Campaign ${campaignId} auto-stopped: ${reason}${resumeAt ? ` (resumes ${new Date(resumeAt).toISOString()})` : ''}`);
@@ -761,6 +958,8 @@ class CRMQueueService {
             maxTokens: this.MAX_TOKENS,
             lastSentAt: this.lastSentAt.get(zaloId) ?? 0,
             dailySentCount: dailyCount,
+            activeThreads: this.inFlightByAccount.get(zaloId) ?? 0,
+            activeCampaigns: this.activeCampaignCountByAccount.get(zaloId) ?? 0,
         });
     }
 
@@ -772,17 +971,15 @@ class CRMQueueService {
             maxTokens: this.MAX_TOKENS,
             lastSentAt: this.lastSentAt.get(zaloId) ?? 0,
             dailyPaused: isDailyPaused,
+            activeThreads: this.inFlightByAccount.get(zaloId) ?? 0,
+            activeCampaigns: this.activeCampaignCountByAccount.get(zaloId) ?? 0,
         });
     }
 
     /**
      * Resolve a phone number to Zalo UID via API.
-     * Called at send time to avoid rate limiting when importing phones.
-     * Returns { uid, name } or null if not found.
      */
     private async resolvePhoneContact(phone: string, api: any): Promise<{ uid: string; name: string } | null> {
-        // Timeout to avoid an API hanging forever → the queue would freeze
-        /** Helper that creates a promise with a timeout */
         const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
             Promise.race([
                 promise,
@@ -807,7 +1004,7 @@ class CRMQueueService {
     }
 }
 
-/** Result of one contact for the consecutive error streak. `counted` = false: the streak is not changed ("Chỉ tính người lạ" (Count strangers only), and this is a friend / group). */
+/** Result of one contact for the consecutive error streak. */
 type StreakOutcome = { failed: boolean; error?: string; counted: boolean; strangersOnly: boolean };
 
 export default CRMQueueService;
@@ -818,7 +1015,6 @@ export default CRMQueueService;
  */
 function isMixedFallbackError(err: any): boolean {
     const code = Number(err?.errorCode ?? err?.code ?? err?.error_code ?? -1);
-    // Zalo error codes for "can only receive from friends" or "blocked"
     if ([4, 9, 214, 216, 576, 579].includes(code)) return true;
     const msg = String(err?.message || '').toLowerCase();
     return (

@@ -9,9 +9,10 @@ import { cn } from '@/lib/cn';
 import { showConfirm } from '@/components/common/ConfirmDialog';
 import { Badge, Button, EmptyState, Input, Tooltip } from '@/components/ui';
 import {
-  AlertIcon, CalendarIcon, ChartIcon, ClockIcon, DownloadIcon, EditIcon, PauseIcon, PlayIcon, PlusIcon,
+  AlertIcon, CalendarIcon, ChartIcon, ClockIcon, DownloadIcon, EditIcon, LightningIcon, PauseIcon, PlayIcon, PlusIcon,
   RefreshIcon, SearchIcon, TrashIcon, UsersIcon,
 } from '@/components/common/icons';
+import { normalizeCampaignThreads } from '../../../../shared/crm/campaignThreads';
 import {
   CAMPAIGN_TYPE_LABEL,
   CONTACT_PARTIAL_META,
@@ -95,6 +96,7 @@ export interface CampaignUpdateData {
   per_contact_delay_max_seconds?: number;
   daily_send_limit?: number;
   daily_start_time?: string;
+  max_threads?: number;
   stop_after_failures?: number;
   stop_strangers_only?: number;
   stop_resume_next_day?: number;
@@ -452,6 +454,7 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
         per_contact_delay_max_seconds: campaign.per_contact_delay_max_seconds,
         daily_send_limit: campaign.daily_send_limit,
         daily_start_time: campaign.daily_start_time,
+        max_threads: campaign.max_threads,
         stop_after_failures: campaign.stop_after_failures,
         stop_strangers_only: campaign.stop_strangers_only,
         stop_resume_next_day: campaign.stop_resume_next_day,
@@ -539,6 +542,9 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
               <MetaItem icon={<CalendarIcon className="h-3.5 w-3.5" />}>{trx('Chạy từ {{startTime}} mỗi ngày', { startTime })}</MetaItem>
               <MetaItem icon={<ChartIcon className="h-3.5 w-3.5" />}>
                 {dailyLimit > 0 ? tr('Tối đa {{v1}} liên hệ/ngày', { v1: dailyLimit.toLocaleString(appLocale()) }) : tr('Không giới hạn/ngày')}
+              </MetaItem>
+              <MetaItem icon={<LightningIcon className="h-3.5 w-3.5" />} title={tr('Số luồng gửi song song trong chiến dịch này (các chiến dịch khác vẫn chạy đồng thời)')}>
+                {trx('{{v1}} luồng', { v1: normalizeCampaignThreads(campaign.max_threads) })}
               </MetaItem>
               <MetaItem icon={<PauseIcon className="h-3.5 w-3.5" />} title={tr('Tạm dừng chiến dịch khi nhiều liên hệ lỗi liên tiếp (tài khoản bị chặn, giới hạn…)')}>
                 {stopAfterFailuresLabel(campaign.stop_after_failures, {
@@ -779,6 +785,7 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
             per_contact_delay_max_seconds: campaign.per_contact_delay_max_seconds,
             daily_send_limit: campaign.daily_send_limit,
             daily_start_time: campaign.daily_start_time,
+            max_threads: campaign.max_threads,
             stop_after_failures: campaign.stop_after_failures,
             stop_strangers_only: campaign.stop_strangers_only,
             stop_resume_next_day: campaign.stop_resume_next_day,

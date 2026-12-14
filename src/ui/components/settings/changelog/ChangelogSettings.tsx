@@ -20,6 +20,32 @@ interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.0.6',
+    date: '12/2026',
+    type: 'minor',
+    highlights: [
+      tr('⚡ Chạy chiến dịch đa luồng thực sự (Multi-Threading): nhiều chiến dịch chạy song song cùng lúc mà không phải chờ chiến dịch trước hoàn thành.'),
+      tr('🧵 Tuỳ chỉnh số luồng gửi đồng thời (1 / 2 / 3 / 5 / 10 luồng) ngay trong từng chiến dịch và theo dõi số chiến dịch / số luồng đang chạy theo thời gian thực.'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('Cơ chế điều phối đa chiến dịch Round-Robin trong CRMQueueService: bật nhiều chiến dịch cùng lúc trên cùng một tài khoản sẽ chạy song song độc lập (giờ bắt đầu, giới hạn ngày và giãn cách của chiến dịch này không còn chặn chiến dịch khác).'),
+          tr('Thêm tuỳ chọn "Số luồng song song (Threads)" (1, 2, 3, 5, 10 luồng) khi tạo/sửa chiến dịch để gửi đồng thời nhiều liên hệ trong cùng một chiến dịch.'),
+          tr('Thanh trạng thái Queue hiển thị trực tiếp số chiến dịch và số luồng đang chạy song song; thẻ danh sách và chi tiết chiến dịch hiển thị số luồng cấu hình.'),
+        ],
+      },
+      {
+        category: 'improved',
+        items: [
+          tr('Khóa nhận liên hệ nguyên tử (atomic pending → sending) trong SQLite đảm bảo các luồng song song không bao giờ gửi trùng một liên hệ.'),
+          tr('Tự động khôi phục các liên hệ đang ở trạng thái sending nếu ứng dụng tắt đột ngột và phản hồi tức thì khi bấm Bắt đầu chiến dịch mới.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.0.5',
     date: '12/2026',
     type: 'minor',

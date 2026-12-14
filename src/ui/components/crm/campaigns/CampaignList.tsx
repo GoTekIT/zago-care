@@ -186,6 +186,12 @@ export default function CampaignList({ campaigns, loading, activeId, onSelect, o
                   <span className="truncate">{CAMPAIGN_TYPE_LABEL[type]}</span>
                   <span aria-hidden="true">·</span>
                   <span className="shrink-0 tabular-nums">{trx('{{total_contacts}} liên hệ', { total_contacts: c.total_contacts })}</span>
+                  {(c.max_threads ?? 1) > 1 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="shrink-0 tabular-nums text-blue-400 font-medium">{trx('⚡{{v1}} luồng', { v1: c.max_threads })}</span>
+                    </>
+                  )}
                 </p>
                 {c.total_contacts > 0 && (
                   <div className="mt-2 flex items-center gap-2">

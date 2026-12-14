@@ -8,6 +8,8 @@ interface QueueStatus {
   maxTokens?: number;
   lastSentAt: number;
   dailyPaused?: boolean;
+  activeThreads?: number;
+  activeCampaigns?: number;
 }
 
 interface QueueStatusBarProps {
@@ -57,6 +59,16 @@ export default function QueueStatusBar({ status, maxTokens: maxTokensProp = 60 }
         <span className="flex items-center gap-1.5 text-green-400 flex-shrink-0">
           <span className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
           {tr('Queue đang chạy')}
+          {(status.activeCampaigns ?? 0) > 1 && (
+            <span className="rounded-full bg-green-500/15 px-1.5 py-0.5 text-[10px] font-medium text-green-400 tabular-nums">
+              {trx('{{v1}} chiến dịch', { v1: status.activeCampaigns })}
+            </span>
+          )}
+          {(status.activeThreads ?? 0) > 0 && (
+            <span className="rounded-full bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-400 tabular-nums">
+              {trx('⚡ {{v1}} luồng', { v1: status.activeThreads })}
+            </span>
+          )}
         </span>
       )}
 

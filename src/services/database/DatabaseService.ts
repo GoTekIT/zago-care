@@ -40,6 +40,7 @@ import { whenStartupSettled } from '../../utils/startup/startupSettle';
 import { idleWaitReason, lastWakeOrStartAt, onSystemPower, systemIdleInfo } from '../../utils/startup/systemIdle';
 import { createCRMContactFilter, hasCRMContactFilters, type CRMContactFilters } from '../../shared/crm/crmContactFilters';
 import { campaignFlag, normalizeStopAfterFailures } from '../../shared/crm/campaignAutoStop';
+import { normalizeCampaignThreads } from '../../shared/crm/campaignThreads';
 import { campaignInviteGroupIds, recipientForOtherAccount, withoutInviteGroups, type CopiedRecipient } from '../../shared/crm/campaignCopy';
 import { mergeZaloReactionAliases, normalizeZaloReactionEmoji } from '../../shared/zalo/zaloReactions';
 import { zinstantPreviewText } from '../../shared/zalo/zaloZinstant';
@@ -1258,6 +1259,8 @@ class DatabaseService {
         // (services/crm/campaignLabels). Stored per campaign so every screen and a clone keep them.
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN success_local_labels TEXT NOT NULL DEFAULT '[]'`); } catch {}
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN success_zalo_labels TEXT NOT NULL DEFAULT '[]'`); } catch {}
+        // Multi-thread concurrency per campaign (shared/crm/campaignThreads): 1..10 concurrent threads within this campaign
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN max_threads INTEGER NOT NULL DEFAULT 1`); } catch {}
 
         this.exec(`
             CREATE TABLE IF NOT EXISTS crm_campaign_contacts (
@@ -8300,16 +8303,17 @@ class DatabaseService {
             // Success labels: undefined = keep the stored value (a screen / API client that does not know the field)
             const successLocal = campaign.success_local_labels == null ? null : (campaign.success_local_labels || '[]');
             const successZalo = campaign.success_zalo_labels == null ? null : (campaign.success_zalo_labels || '[]');
+            const maxThreads = campaign.max_threads == null ? null : normalizeCampaignThreads(campaign.max_threads);
             if (campaign.id) {
                 this.run(
-                    `UPDATE crm_campaigns SET channel=?, name=?, template_message=?, friend_request_message=?, campaign_type=?, mixed_config=?, status=?, delay_seconds=?, delay_min_seconds=?, delay_max_seconds=?, per_contact_delay_min_seconds=?, per_contact_delay_max_seconds=?, daily_send_limit=?, daily_start_time=?, stop_after_failures=COALESCE(?, stop_after_failures), stop_strangers_only=COALESCE(?, stop_strangers_only), stop_resume_next_day=COALESCE(?, stop_resume_next_day), success_local_labels=COALESCE(?, success_local_labels), success_zalo_labels=COALESCE(?, success_zalo_labels), updated_at=? WHERE id=? AND owner_zalo_id=?`,
-                    [channel, campaign.name, campaign.template_message || '', frMsg, type, mixedCfg, status, compatDelaySeconds, delayMin, delayMax, perContactMin, perContactMax, dailyLimit, dailyStartTime, stopAfterFailures, strangersOnly, resumeNextDay, successLocal, successZalo, now, campaign.id, campaign.owner_zalo_id]
+                    `UPDATE crm_campaigns SET channel=?, name=?, template_message=?, friend_request_message=?, campaign_type=?, mixed_config=?, status=?, delay_seconds=?, delay_min_seconds=?, delay_max_seconds=?, per_contact_delay_min_seconds=?, per_contact_delay_max_seconds=?, daily_send_limit=?, daily_start_time=?, max_threads=COALESCE(?, max_threads), stop_after_failures=COALESCE(?, stop_after_failures), stop_strangers_only=COALESCE(?, stop_strangers_only), stop_resume_next_day=COALESCE(?, stop_resume_next_day), success_local_labels=COALESCE(?, success_local_labels), success_zalo_labels=COALESCE(?, success_zalo_labels), updated_at=? WHERE id=? AND owner_zalo_id=?`,
+                    [channel, campaign.name, campaign.template_message || '', frMsg, type, mixedCfg, status, compatDelaySeconds, delayMin, delayMax, perContactMin, perContactMax, dailyLimit, dailyStartTime, maxThreads, stopAfterFailures, strangersOnly, resumeNextDay, successLocal, successZalo, now, campaign.id, campaign.owner_zalo_id]
                 );
                 return campaign.id;
             } else {
                 return this.runInsert(
-                    `INSERT INTO crm_campaigns (owner_zalo_id, channel, name, template_message, friend_request_message, campaign_type, mixed_config, status, delay_seconds, delay_min_seconds, delay_max_seconds, per_contact_delay_min_seconds, per_contact_delay_max_seconds, daily_send_limit, daily_start_time, stop_after_failures, stop_strangers_only, stop_resume_next_day, success_local_labels, success_zalo_labels, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-                    [campaign.owner_zalo_id, channel, campaign.name, campaign.template_message, frMsg, type, mixedCfg, campaign.status || 'draft', compatDelaySeconds, delayMin, delayMax, perContactMin, perContactMax, dailyLimit, dailyStartTime, stopAfterFailures ?? 0, strangersOnly ?? 0, resumeNextDay ?? 0, successLocal ?? '[]', successZalo ?? '[]', now, now]
+                    `INSERT INTO crm_campaigns (owner_zalo_id, channel, name, template_message, friend_request_message, campaign_type, mixed_config, status, delay_seconds, delay_min_seconds, delay_max_seconds, per_contact_delay_min_seconds, per_contact_delay_max_seconds, daily_send_limit, daily_start_time, max_threads, stop_after_failures, stop_strangers_only, stop_resume_next_day, success_local_labels, success_zalo_labels, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                    [campaign.owner_zalo_id, channel, campaign.name, campaign.template_message, frMsg, type, mixedCfg, campaign.status || 'draft', compatDelaySeconds, delayMin, delayMax, perContactMin, perContactMax, dailyLimit, dailyStartTime, maxThreads ?? 1, stopAfterFailures ?? 0, strangersOnly ?? 0, resumeNextDay ?? 0, successLocal ?? '[]', successZalo ?? '[]', now, now]
                 );
             }
         } catch (err: any) { Logger.error(`[DB] saveCRMCampaign: ${err.message}`); return 0; }
@@ -8541,7 +8545,7 @@ class DatabaseService {
         } catch (err: any) { Logger.error(`[DB] updateCampaignContactId: ${err.message}`); }
     }
 
-    /** Get the next item to send for this account */
+    /** Get the next item to send for this account (legacy single-item helper) */
     public getNextPendingCampaignContact(ownerZaloId: string): CRMCampaignContact | null {
         if (!this.initialized) return null;
         try {
@@ -8564,14 +8568,82 @@ class DatabaseService {
         } catch (err: any) { Logger.error(`[DB] getNextPendingCampaignContact: ${err.message}`); return null; }
     }
 
-    /** Check whether any campaign is active */
+    /** Return all active campaigns for this account that still have pending contacts eligible to send. */
+    public getActiveCampaignsWithPending(ownerZaloId: string): CRMCampaign[] {
+        if (!this.initialized) return [];
+        try {
+            return this.query<CRMCampaign>(
+                `SELECT c.*
+                 FROM crm_campaigns c
+                 WHERE c.owner_zalo_id=? AND c.status='active'
+                   AND EXISTS (
+                     SELECT 1 FROM crm_campaign_contacts cc
+                     WHERE cc.campaign_id=c.id AND cc.owner_zalo_id=c.owner_zalo_id
+                       AND cc.status='pending' AND cc.retry_count < 3
+                   )
+                 ORDER BY c.id ASC`,
+                [ownerZaloId]
+            );
+        } catch (err: any) { Logger.error(`[DB] getActiveCampaignsWithPending: ${err.message}`); return []; }
+    }
+
+    /**
+     * Atomically claim the next pending contact for a specific campaign by flipping status 'pending' → 'sending'
+     * inside a synchronous SQLite transaction so concurrent threads can never double-send the same contact.
+     */
+    public claimNextPendingCampaignContact(campaignId: number, ownerZaloId: string): CRMCampaignContact | null {
+        if (!this.initialized) return null;
+        try {
+            return this.transaction(() => {
+                const rows = this.query<any>(
+                    `SELECT cc.*, c.template_message, c.delay_seconds, c.delay_min_seconds, c.delay_max_seconds,
+                        c.per_contact_delay_min_seconds, c.per_contact_delay_max_seconds,
+                        c.campaign_type, c.friend_request_message, c.mixed_config,
+                        COALESCE(cont.phone, fr.phone, '') as phone,
+                        COALESCE(cont.contact_type, 'user') as contact_type,
+                        CASE WHEN fr.user_id IS NOT NULL OR COALESCE(cont.is_friend, 0) = 1 THEN 1 ELSE 0 END as is_friend
+                     FROM crm_campaign_contacts cc
+                     JOIN crm_campaigns c ON c.id=cc.campaign_id
+                     LEFT JOIN contacts cont ON cont.owner_zalo_id=cc.owner_zalo_id AND cont.contact_id=cc.contact_id
+                     LEFT JOIN friends fr ON fr.owner_zalo_id=cc.owner_zalo_id AND fr.user_id=cc.contact_id
+                     WHERE cc.campaign_id=? AND cc.owner_zalo_id=? AND cc.status='pending' AND c.status='active' AND cc.retry_count < 3
+                     ORDER BY cc.id ASC LIMIT 1`,
+                    [campaignId, ownerZaloId]
+                );
+                const row = rows[0];
+                if (!row || !row.id) return null;
+                const changed = this.runChanges(
+                    `UPDATE crm_campaign_contacts SET status='sending' WHERE id=? AND status='pending'`,
+                    [row.id]
+                );
+                if (changed !== 1) return null;
+                return { ...row, status: 'sending' };
+            });
+        } catch (err: any) { Logger.error(`[DB] claimNextPendingCampaignContact: ${err.message}`); return null; }
+    }
+
+    /** Reset contacts left in 'sending' state after an abrupt crash/restart so they can resume cleanly. */
+    public resetStuckSendingContacts(ownerZaloId?: string): number {
+        if (!this.initialized) return 0;
+        try {
+            if (ownerZaloId) {
+                return this.runChanges(
+                    `UPDATE crm_campaign_contacts SET status='pending' WHERE owner_zalo_id=? AND status='sending'`,
+                    [ownerZaloId]
+                );
+            }
+            return this.runChanges(`UPDATE crm_campaign_contacts SET status='pending' WHERE status='sending'`, []);
+        } catch (err: any) { Logger.error(`[DB] resetStuckSendingContacts: ${err.message}`); return 0; }
+    }
+
+    /** Check whether any campaign is active (including contacts currently in-flight as 'sending') */
     public hasActiveCampaigns(ownerZaloId: string): boolean {
         if (!this.initialized) return false;
         try {
             const rows = this.query<any>(
                 `SELECT 1 FROM crm_campaigns c
                  WHERE c.owner_zalo_id=? AND c.status='active'
-                 AND EXISTS (SELECT 1 FROM crm_campaign_contacts cc WHERE cc.campaign_id=c.id AND cc.status='pending')
+                 AND EXISTS (SELECT 1 FROM crm_campaign_contacts cc WHERE cc.campaign_id=c.id AND cc.status IN ('pending', 'sending'))
                  LIMIT 1`,
                 [ownerZaloId]
             );

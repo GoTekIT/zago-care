@@ -37,6 +37,8 @@ export interface CRMCampaign {
     per_contact_delay_max_seconds?: number;
     daily_send_limit?: number;
     daily_start_time?: string;
+    /** Concurrent sending threads within this campaign (1..10, default 1). Multiple campaigns also run in parallel. */
+    max_threads?: number;
     /** Stop automatically after N contacts fail in a row; 0 = never stop (shared/crm/campaignAutoStop) */
     stop_after_failures?: number;
     /** Current number of contacts that failed in a row (send queue; back to 0 when a send succeeds / status changes) */

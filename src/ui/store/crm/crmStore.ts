@@ -35,6 +35,8 @@ export interface CRMCampaign {
   per_contact_delay_max_seconds: number;
   daily_send_limit: number;    // 0 = no limit
   daily_start_time: string;    // "HH:MM" format
+  /** Concurrent sending threads within this campaign (1..10, default 1) */
+  max_threads?: number;
   /** Auto-stop after N failed contacts in a row; 0 / missing (old owner's machine version) = never stop */
   stop_after_failures?: number;
   consecutive_failures?: number;
@@ -108,7 +110,7 @@ interface CRMStore {
   contactsLoading: boolean;
   campaignsLoading: boolean;
   // Queue status per account
-  queueStatus: Record<string, { running: boolean; tokens: number; maxTokens: number; lastSentAt: number; dailyPaused?: boolean }>;
+  queueStatus: Record<string, { running: boolean; tokens: number; maxTokens: number; lastSentAt: number; dailyPaused?: boolean; activeThreads?: number; activeCampaigns?: number }>;
   groupCount: number;
   requestCount: number;
 
