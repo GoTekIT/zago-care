@@ -2114,6 +2114,16 @@ export function useZaloEvents() {
         );
         return;
       }
+      if (data?.reason === 'duplicate_connection') {
+        updateListenerActive(data.zaloId, false);
+        const dupAcc = useAccountStore.getState().accounts.find(a => a.zalo_id === data.zaloId);
+        const label = dupAcc?.full_name || data.zaloId;
+        showNotification(
+          tr('⚠️ Tài khoản Zalo "{{v1}}" bị ngắt kết nối (mã 3000) vì đang đăng nhập trực tiếp ở máy/trình duyệt khác. Hãy chỉ đăng nhập trực tiếp ở 1 máy chính và dùng "Get Cookie / Chia sẻ 10 máy" cho các máy còn lại.', { v1: label }),
+          'warning',
+        );
+        return;
+      }
       // Zalo reconnects by itself within a few seconds like Zalo Web (Zalo PC logs in / out): only the status changes, no notice. If it
       // cannot reconnect, main reports again (closed / timed out), and only then is the notice shown
       if (String(data?.reason || '').startsWith('reconnecting')) return;

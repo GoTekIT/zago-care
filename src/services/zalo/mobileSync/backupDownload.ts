@@ -20,7 +20,8 @@ import { tr } from '../../../shared/i18n';
 export const ZALO_HOST_RE = /(^|\.)(zalo\.me|zaloapp\.com|zdn\.vn|zadn\.vn)$/i;
 
 const MAX_REDIRECTS = 5;
-const IDLE_TIMEOUT_MS = 60 * 1000;
+const IDLE_TIMEOUT_MS = 120 * 1000;
+const MAX_DOWNLOAD_RETRIES = 4;
 
 export class DownloadAbortedError extends Error {
     constructor() {
@@ -141,36 +142,105 @@ export async function downloadBackupFile(opts: BackupDownloadOptions): Promise<{
     let lastDetail = '';
     for (const cookie of cookies) {
         if (opts.shouldAbort?.()) throw new DownloadAbortedError();
-        const res = await get(url, zaloDownloadHeaders(opts.userAgent, cookie), opts.agent, MAX_REDIRECTS);
-        const status = res.statusCode || 0;
-        if (status >= 200 && status < 300) return saveResponse(res, opts);
+        let attemptErr: any = null;
+        for (let attempt = 0; attempt < MAX_DOWNLOAD_RETRIES; attempt++) {
+            if (opts.shouldAbort?.()) throw new DownloadAbortedError();
+            let existingBytes = 0;
+            try {
+                if (attempt > 0 && fs.existsSync(opts.destPath)) {
+                    existingBytes = fs.statSync(opts.destPath).size;
+                }
+            } catch { existingBytes = 0; }
 
-        lastStatus = status;
-        lastDetail = await readSnippet(res);
-        opts.log?.(`tải ${where} (${cookie ? 'cookie phiên' : 'không cookie'}) → HTTP ${status} `
-            + `${res.headers['content-type'] || ''} ${lastDetail.slice(0, 300)}`);
-        // Only try another way for 4xx errors (cookie/session); for 5xx/others, stop right away.
-        if (status < 400 || status >= 500) break;
+            const headers = zaloDownloadHeaders(opts.userAgent, cookie);
+            if (existingBytes > 0) {
+                // Request uncompressed byte range resume on retry so large downloads continue where they dropped
+                headers['Accept-Encoding'] = 'identity';
+                headers.Range = `bytes=${existingBytes}-`;
+            }
+
+            let res: http.IncomingMessage;
+            try {
+                res = await get(url, headers, opts.agent, MAX_REDIRECTS);
+            } catch (netErr: any) {
+                attemptErr = netErr;
+                opts.log?.(`tải ${where} lỗi mạng (lần ${attempt + 1}/${MAX_DOWNLOAD_RETRIES}): ${netErr?.message || netErr}`);
+                if (attempt < MAX_DOWNLOAD_RETRIES - 1) {
+                    await new Promise(r => setTimeout(r, 2000 * Math.pow(2, attempt)));
+                    continue;
+                }
+                throw netErr;
+            }
+
+            const status = res.statusCode || 0;
+            if (status >= 200 && status < 300) {
+                const isPartial = status === 206 && existingBytes > 0;
+                try {
+                    return await saveResponse(res, opts, isPartial ? existingBytes : 0);
+                } catch (streamErr: any) {
+                    if (streamErr instanceof DownloadAbortedError || opts.shouldAbort?.()) throw streamErr;
+                    attemptErr = streamErr;
+                    opts.log?.(`gián đoạn khi ghi file sao lưu (lần ${attempt + 1}/${MAX_DOWNLOAD_RETRIES}): ${streamErr?.message || streamErr}`);
+                    if (attempt < MAX_DOWNLOAD_RETRIES - 1) {
+                        await new Promise(r => setTimeout(r, 2000 * Math.pow(2, attempt)));
+                        continue;
+                    }
+                    throw streamErr;
+                }
+            }
+
+            lastStatus = status;
+            lastDetail = await readSnippet(res);
+            opts.log?.(`tải ${where} (${cookie ? 'cookie phiên' : 'không cookie'}) → HTTP ${status} `
+                + `${res.headers['content-type'] || ''} ${lastDetail.slice(0, 300)}`);
+
+            // Retry 5xx / 429 / 416 (reset partial file on 416)
+            if ((status >= 500 || status === 429 || status === 416) && attempt < MAX_DOWNLOAD_RETRIES - 1) {
+                if (status === 416) {
+                    try { fs.unlinkSync(opts.destPath); } catch {}
+                }
+                await new Promise(r => setTimeout(r, 2000 * Math.pow(2, attempt)));
+                continue;
+            }
+            // For 4xx errors (cookie/session), break retry loop and try next cookie variant
+            if (status >= 400 && status < 500) break;
+            throw new Error(tr('Tải bản sao lưu thất bại (HTTP {{lastStatus}}{{v1}})', { lastStatus, v1: serverMessage(lastDetail) }));
+        }
+        if (attemptErr && lastStatus === 0) throw attemptErr;
     }
     throw new Error(tr('Tải bản sao lưu thất bại (HTTP {{lastStatus}}{{v1}})', { lastStatus, v1: serverMessage(lastDetail) }));
 }
 
-async function saveResponse(res: http.IncomingMessage, opts: BackupDownloadOptions): Promise<{ bytes: number }> {
-    const decoder = decoderFor(res);
+async function saveResponse(res: http.IncomingMessage, opts: BackupDownloadOptions, startOffset = 0): Promise<{ bytes: number }> {
+    const decoder = startOffset > 0 ? null : decoderFor(res);
     const expected = Number(opts.expectedSize) || 0;
-    const total = expected || (decoder ? 0 : Number(res.headers['content-length']) || 0);
-    let received = 0;
+    const contentLen = decoder ? 0 : Number(res.headers['content-length']) || 0;
+    const total = expected || (contentLen ? startOffset + contentLen : 0);
+    let received = startOffset;
+    let idleTimer: NodeJS.Timeout | null = null;
+    const resetIdle = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+            res.destroy(new Error(tr('Máy chủ Zalo ngừng gửi dữ liệu quá lâu')));
+        }, IDLE_TIMEOUT_MS);
+    };
+    resetIdle();
     const meter = new Transform({
         transform: (chunk: Buffer, _enc, cb) => {
             if (opts.shouldAbort?.()) return cb(new DownloadAbortedError());
+            resetIdle();
             received += chunk.length;
             if (total) opts.onProgress?.((received / total) * 100);
             cb(null, chunk);
         },
     });
-    const out = fs.createWriteStream(opts.destPath);
-    if (decoder) await pipeline(res, decoder, meter, out);
-    else await pipeline(res, meter, out);
+    const out = fs.createWriteStream(opts.destPath, { flags: startOffset > 0 ? 'a' : 'w' });
+    try {
+        if (decoder) await pipeline(res, decoder, meter, out);
+        else await pipeline(res, meter, out);
+    } finally {
+        if (idleTimer) clearTimeout(idleTimer);
+    }
     if (expected && received !== expected) {
         opts.log?.(`kích thước tải về ${received} khác file_size ${expected}`);
     }

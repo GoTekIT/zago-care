@@ -7000,6 +7000,7 @@ async function fetchMissedMessages(accountId: string, client: TelegramClient): P
       ? focusFirst(allDialogs, (dialog: any) => getCanonicalChatId(dialog.id) === focusedChat)
       : allDialogs;
 
+    let failedDialogs = 0;
     for (const dialog of orderedDialogs) {
       // A reconnect retired this client: its requests can no longer be sent,
       // and the replacement client runs its own pass.
@@ -7015,40 +7016,67 @@ async function fetchMissedMessages(accountId: string, client: TelegramClient): P
       // synchronized with Telegram.
       persistTelegramDialogState(accountId, chatId, dialog, dialog.entity);
 
-      // Fetch the latest message from each conversation
-      // The first sync is deliberately bounded. On reconnect, load every
-      // message after the newest durable ID for this dialog instead of an
-      // arbitrary recent window. Telegram IDs are monotonic per peer,
-      // including all topics below the same forum parent.
-      let messages: any[];
-      if (isFirstSync) {
-        messages = await client.getMessages(dialog.id, { limit: INITIAL_MESSAGES_PER_DIALOG });
-      } else {
+      // Isolate per-dialog fetch/persist errors with FLOOD_WAIT / transient retry so one
+      // problematic or rate-limited chat never aborts syncing hundreds of other dialogs.
+      const loadDialogMessages = async (): Promise<any[]> => {
+        if (isFirstSync) {
+          return await client.getMessages(dialog.id, { limit: INITIAL_MESSAGES_PER_DIALOG });
+        }
         const minId = getTelegramHistoryCheckpoint(db, accountId, chatId);
         if (!minId) {
-          // A newly discovered dialog has no local checkpoint yet. Treat it
-          // as a bounded first-load rather than unexpectedly downloading its
-          // whole history during an unrelated reconnect.
-          messages = await client.getMessages(dialog.id, { limit: INITIAL_MESSAGES_PER_DIALOG });
-        } else {
-          messages = [];
-          for await (const message of client.iterMessages(dialog.id, {
-            minId,
-            limit: RECOVERY_MESSAGES_PER_DIALOG,
-            // Oldest first means a bounded follow-up can safely advance the
-            // durable max ID without skipping a gap in the middle.
-            reverse: true,
-          })) {
-            messages.push(message);
+          return await client.getMessages(dialog.id, { limit: INITIAL_MESSAGES_PER_DIALOG });
+        }
+        const collected: any[] = [];
+        for await (const message of client.iterMessages(dialog.id, {
+          minId,
+          limit: RECOVERY_MESSAGES_PER_DIALOG,
+          reverse: true,
+        })) {
+          collected.push(message);
+        }
+        if (collected.length === RECOVERY_MESSAGES_PER_DIALOG) {
+          needsFollowUpSync = true;
+          Logger.warn(`[TelegramUserListener] Recovery cap reached for ${accountId}/${chatId}; another sync pass is required`);
+        }
+        return collected;
+      };
+
+      let messages: any[] | null = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          messages = await loadDialogMessages();
+          break;
+        } catch (dialogErr: any) {
+          const msg = String(dialogErr?.errorMessage || dialogErr?.message || dialogErr || '');
+          const floodSec = Number(dialogErr?.seconds || 0) || Number(/FLOOD_WAIT_(\d+)/i.exec(msg)?.[1] || 0);
+          if (attempt === 0 && floodSec > 0 && floodSec <= 30 && !retiredClients.has(client)) {
+            Logger.warn(`[TelegramUserListener] FLOOD_WAIT ${floodSec}s on ${accountId}/${chatId} — waiting before retry`);
+            await new Promise((r) => setTimeout(r, (floodSec + 1) * 1000));
+            continue;
           }
-          if (messages.length === RECOVERY_MESSAGES_PER_DIALOG) {
-            needsFollowUpSync = true;
-            Logger.warn(`[TelegramUserListener] Recovery cap reached for ${accountId}/${chatId}; another sync pass is required`);
+          if (attempt === 0 && /TIMEOUT|ETIMEDOUT|ECONNRESET|NETWORK/i.test(msg) && !retiredClients.has(client)) {
+            Logger.warn(`[TelegramUserListener] Transient timeout on ${accountId}/${chatId} — retrying once`);
+            await new Promise((r) => setTimeout(r, 2000));
+            continue;
           }
+          failedDialogs += 1;
+          needsFollowUpSync = true;
+          Logger.warn(`[TelegramUserListener] Skipping failed dialog ${accountId}/${chatId}: ${msg}`);
+          break;
         }
       }
 
-      totalSynced += await persistTelegramHistoryMessages(accountId, client, chatId, dialog, messages);
+      if (messages && messages.length > 0) {
+        try {
+          totalSynced += await persistTelegramHistoryMessages(accountId, client, chatId, dialog, messages);
+        } catch (persistErr: any) {
+          failedDialogs += 1;
+          Logger.warn(`[TelegramUserListener] Persist failed for ${accountId}/${chatId}: ${persistErr?.message || persistErr}`);
+        }
+      }
+    }
+    if (failedDialogs > 0) {
+      Logger.warn(`[TelegramUserListener] Completed sync for ${accountId} with ${failedDialogs} skipped dialog(s)`);
     }
 
     if (totalSynced > 0) {

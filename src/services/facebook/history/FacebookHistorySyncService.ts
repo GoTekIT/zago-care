@@ -435,6 +435,18 @@ export default class FacebookHistorySyncService {
       if (result.code === 'BRIDGE_DOWN' && await this.waitForLightSpeed(job, service)) {
         status.message = tr('Đang tải tin nhắn {{v1}} hội thoại…', { v1: status.threadsTotal.toLocaleString(appLocale()) });
         result = await syncThread();
+      } else if (
+        result.error
+        && !job.cancelled
+        && result.code !== 'E2EE'
+        && (!result.code || !STOP_CODES.has(result.code))
+        && !isFacebookRiskError(result.error)
+      ) {
+        // Transient network/timeout hiccup on a single thread during large sync → retry once after a short pause
+        Logger.warn(`[FBHistorySync:${status.accountId}] thread ${thread.id} transient error (${result.error}), retrying once...`);
+        if (await sleepUnlessStopped(3000, () => job.cancelled)) {
+          result = await syncThread();
+        }
       }
       this.resume(job);
       Logger.log(`[FBHistorySync:${status.accountId}] thread ${thread.id}: pages=${result.pages} received=${result.received} saved=${result.saved}${result.code ? ` code=${result.code}` : ''}`);
@@ -511,26 +523,45 @@ export default class FacebookHistorySyncService {
         if (!(await sleepUnlessStopped(wait.ms, () => job.cancelled))) break;
         this.resume(job);
       }
-      let result: Awaited<ReturnType<FacebookService['getThreadListPage']>>;
-      pacer.recordRequest(false);
-      const startedAt = Date.now();
-      try {
-        result = await service.getThreadListPage(before);
-      } catch (err: any) {
-        if (pacer.recordResult(false, Date.now() - startedAt, err?.message) === 'risk') job.riskError = err?.message;
-        job.listFailed = true;
-        Logger.warn(`[FBHistorySync:${status.accountId}] thread list page ${page}: ${err.message}`);
-        break;
-      }
-      if (result.error) {
-        if (pacer.recordResult(false, Date.now() - startedAt, result.error) === 'risk' || isFacebookRiskError(result.error)) {
-          job.riskError = result.error;
+      let result: Awaited<ReturnType<FacebookService['getThreadListPage']>> | null = null;
+      let listErrMsg = '';
+      for (let attempt = 0; attempt < 3 && !job.cancelled; attempt += 1) {
+        if (attempt > 0) {
+          const backoffMs = 3000 * attempt;
+          Logger.warn(`[FBHistorySync:${status.accountId}] thread list page ${page} retry ${attempt}/2 after ${backoffMs}ms`);
+          if (!(await sleepUnlessStopped(backoffMs, () => job.cancelled))) break;
         }
-        job.listFailed = true;
-        Logger.warn(`[FBHistorySync:${status.accountId}] thread list page ${page}: ${result.error}`);
+        pacer.recordRequest(false);
+        const startedAt = Date.now();
+        try {
+          const res = await service.getThreadListPage(before);
+          if (res.error) {
+            if (pacer.recordResult(false, Date.now() - startedAt, res.error) === 'risk' || isFacebookRiskError(res.error)) {
+              job.riskError = res.error;
+              listErrMsg = res.error;
+              break;
+            }
+            listErrMsg = res.error;
+            continue;
+          }
+          pacer.recordResult(true, Date.now() - startedAt);
+          result = res;
+          break;
+        } catch (err: any) {
+          listErrMsg = err?.message || String(err);
+          if (pacer.recordResult(false, Date.now() - startedAt, listErrMsg) === 'risk' || isFacebookRiskError(listErrMsg)) {
+            job.riskError = listErrMsg;
+            break;
+          }
+        }
+      }
+      if (!result) {
+        if (!job.cancelled) {
+          job.listFailed = true;
+          Logger.warn(`[FBHistorySync:${status.accountId}] thread list page ${page}: ${listErrMsg}`);
+        }
         break;
       }
-      pacer.recordResult(true, Date.now() - startedAt);
       if (result.threads.length) {
         try {
           db.saveFBThreads(service.getAccountId(), result.threads.map(({ lastActivityMs: _ms, unread_known: _known, ...thread }) => thread), { preserveUnread: true });

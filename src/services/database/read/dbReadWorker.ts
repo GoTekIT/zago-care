@@ -14,7 +14,7 @@ if (port) {
     const open = (dbPath: string): ReadConn => {
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         const Database = require('better-sqlite3');
-        const options: Record<string, unknown> = { readonly: true, fileMustExist: true, timeout: 5000 };
+        const options: Record<string, unknown> = { readonly: true, fileMustExist: true, timeout: 15000 };
         if (nativeBinding) options.nativeBinding = nativeBinding;
         const db = new Database(dbPath, options);
         // Accent-insensitive search (conversation names): the same SQL function as the main connection

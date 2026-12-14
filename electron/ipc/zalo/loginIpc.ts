@@ -78,11 +78,15 @@ export function registerLoginIpc(mainWindow: BrowserWindow | null) {
             Logger.log(`[loginIpc] Starting auth JSON login...`);
             const accountInfo = await loginService.loginCookies(imei, cookies, userAgent, proxyId ?? null);
 
-            // Find the zaloId from ConnectionManager
+            // Find the zaloId from ConnectionManager (with accountInfo fallback)
             let zaloId = '';
-            const cookiesB64 = Buffer.from(cookies).toString('base64');
+            const cookieStr = typeof cookies === 'string' ? cookies : JSON.stringify(cookies ?? '');
+            const cookiesB64 = Buffer.from(cookieStr).toString('base64');
             for (const [id, conn] of ConnectionManager.getAllConnections()) {
                 if (conn.authKey === cookiesB64) { zaloId = id; break; }
+            }
+            if (!zaloId) {
+                zaloId = String(accountInfo?.uid || accountInfo?.zalo_id || accountInfo?.profile?.userId || '');
             }
 
             if (zaloId) {
@@ -128,12 +132,16 @@ export function registerLoginIpc(mainWindow: BrowserWindow | null) {
 
             const connection = ConnectionManager.getAllConnections();
             let zaloId = '';
+            const cookieStr2 = typeof cookies === 'string' ? cookies : JSON.stringify(cookies ?? '');
+            const authKey2 = Buffer.from(cookieStr2).toString('base64');
             for (const [id, conn] of connection) {
-                const authKey = Buffer.from(cookies).toString('base64');
-                if (conn.authKey === authKey) {
+                if (conn.authKey === authKey2) {
                     zaloId = id;
                     break;
                 }
+            }
+            if (!zaloId) {
+                zaloId = String(accountInfo?.uid || accountInfo?.zalo_id || accountInfo?.profile?.userId || '');
             }
 
             if (zaloId) {
@@ -190,14 +198,20 @@ export function registerLoginIpc(mainWindow: BrowserWindow | null) {
                 };
             }
 
-            // mode === 'shared': ensure local realtime relay hub is running (LAN + optional Cloudflare Tunnel)
+            // mode === 'shared': ensure local realtime relay hub is running on ALL LAN interfaces (not localhost-only)
             const relay = HttpRelayService.getInstance();
-            if (!relay.isRunning()) {
-                const started = await relay.start();
-                if (!started.success) {
-                    return { success: false, error: started.error || tr('Không thể khởi động máy chủ đồng bộ đa máy') };
-                }
+            const started = await relay.start(undefined, { allowLan: true });
+            if (!started.success) {
+                return { success: false, error: started.error || tr('Không thể khởi động máy chủ đồng bộ đa máy') };
             }
+            // Persist relayAutoStart on the active local workspace so shared devices automatically reconnect after host restarts
+            try {
+                const wm = WorkspaceManager.getInstance();
+                const runtimeWs = wm.getRuntimeWorkspace();
+                if (runtimeWs && !runtimeWs.relayAutoStart) {
+                    wm.updateWorkspace(runtimeWs.id, { relayAutoStart: true, relayPort: started.port || relay.getStatus().port });
+                }
+            } catch {}
             if (enableTunnel) {
                 const st = relay.getStatus();
                 if (!st.tunnelUrl) {
@@ -206,8 +220,13 @@ export function registerLoginIpc(mainWindow: BrowserWindow | null) {
             }
 
             const status = relay.getStatus();
-            const lanIp = status.localIPs?.[0] || '127.0.0.1';
+            const allLanIps = (status.localIPs || []).filter((ip) => !!ip);
+            const lanIp = allLanIps[0] || '127.0.0.1';
             const lanUrl = `http://${lanIp}:${status.port}`;
+            const lanUrls = Array.from(new Set([
+                ...allLanIps.map((ip) => `http://${ip}:${status.port}`),
+                `http://127.0.0.1:${status.port}`,
+            ]));
             const tunnelUrl = status.tunnelUrl || null;
             const shareCode = EmployeeService.getInstance().getSharedCookieSecret(zaloId, false);
             const existingDevices = EmployeeService.getInstance().getSharedDevicesForAccount(zaloId);
@@ -223,6 +242,7 @@ export function registerLoginIpc(mainWindow: BrowserWindow | null) {
                 sync: {
                     url: tunnelUrl || lanUrl,
                     lanUrl,
+                    lanUrls,
                     shareCode,
                     maxDevices: MAX_SHARED_DEVICES_PER_ACCOUNT,
                 },
@@ -300,10 +320,15 @@ export function registerLoginIpc(mainWindow: BrowserWindow | null) {
             const sync = parsed?.sync || {};
             const shareCode = String(sync?.shareCode || '').trim();
             const candidateUrls: string[] = [];
-            if (sync?.lanUrl) candidateUrls.push(normalizeBossUrl(String(sync.lanUrl)));
-            if (sync?.url && !candidateUrls.includes(normalizeBossUrl(String(sync.url)))) {
-                candidateUrls.push(normalizeBossUrl(String(sync.url)));
+            const pushCandidate = (raw: unknown) => {
+                const norm = raw ? normalizeBossUrl(String(raw)) : '';
+                if (norm && !candidateUrls.includes(norm)) candidateUrls.push(norm);
+            };
+            if (Array.isArray(sync?.lanUrls)) {
+                for (const u of sync.lanUrls) pushCandidate(u);
             }
+            pushCandidate(sync?.lanUrl);
+            pushCandidate(sync?.url);
             if (!zaloId || !shareCode || candidateUrls.length === 0) {
                 return { success: false, error: tr('Cookie chia sẻ thiếu thông tin đồng bộ (zaloId, shareCode hoặc địa chỉ máy chính)') };
             }
@@ -323,15 +348,17 @@ export function registerLoginIpc(mainWindow: BrowserWindow | null) {
             }
             const deviceName = os.hostname() || 'Zago Care';
 
-            // Try LAN first (fast 3.5s timeout), then public Tunnel URL (12s timeout)
+            // Try LAN URLs first (fast 2.5s timeout each), then public Tunnel URL (12s timeout)
             let resolvedUrl = '';
             let authRes: any = null;
             let lastErr = '';
+            const hasPublicTunnel = candidateUrls.some((u) => /^https:\/\//i.test(u));
 
             for (let i = 0; i < candidateUrls.length; i++) {
                 const baseUrl = candidateUrls[i];
                 if (!baseUrl) continue;
-                const timeoutMs = i === 0 && candidateUrls.length > 1 ? 3500 : 12000;
+                const isTunnel = /^https:\/\//i.test(baseUrl);
+                const timeoutMs = isTunnel ? 12000 : (candidateUrls.length > 1 ? 2500 : 5000);
                 try {
                     const res = await axios.post(
                         `${baseUrl}/api/auth/shared-cookie`,
@@ -360,10 +387,27 @@ export function registerLoginIpc(mainWindow: BrowserWindow | null) {
             }
 
             if (!resolvedUrl || !authRes) {
+                const firewallHint = !hasPublicTunnel
+                    ? tr(' (Nếu 2 máy chung Wi-Fi/LAN nhưng tường lửa chặn cổng 9900, hãy bật tuỳ chọn "Bật Tunnel" trên máy chính rồi copy lại Cookie).')
+                    : '';
                 return {
                     success: false,
-                    error: lastErr || tr('Không thể kết nối tới máy chính. Hãy đảm bảo máy chính đang mở Zago Care (và bật Tunnel nếu khác mạng LAN).'),
+                    error: `${lastErr || tr('Không thể kết nối tới máy chính. Hãy đảm bảo máy chính đang mở Zago Care.')}${firewallHint}`,
                 };
+            }
+
+            // CRITICAL: Prevent DuplicateConnection (code 3000) kick loop!
+            // If this machine previously logged into the SAME Zalo account directly in its local workspace,
+            // disconnect and deactivate that local direct WebSocket so it does NOT fight the primary machine in the background.
+            try {
+                const localAcc = db.getAccounts().find((a: any) => a.zalo_id === zaloId && (!a.channel || a.channel === 'zalo'));
+                if (localAcc) {
+                    Logger.log(`[loginIpc] Disconnecting local competing Zalo session ${zaloId} before switching to Shared Cookie realtime mode`);
+                    try { loginService.disconnectUser(zaloId); } catch {}
+                    try { db.run('UPDATE accounts SET is_active = 0, listener_active = 0 WHERE zalo_id = ?', [zaloId]); } catch {}
+                }
+            } catch (cleanupErr: any) {
+                Logger.warn(`[loginIpc] Cleanup local competing Zalo ${zaloId} skipped: ${cleanupErr?.message || cleanupErr}`);
             }
 
             // Create or reuse a dedicated Shared Sync remote workspace for this Zalo account

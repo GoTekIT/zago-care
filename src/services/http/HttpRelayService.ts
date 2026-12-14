@@ -124,6 +124,7 @@ class HttpRelayService {
     private static instance: HttpRelayService;
     private httpServer: http.Server | null = null;
     private running = false;
+    private boundLocalOnly = false;
     private port = 9900;
     private employees = new Map<string, RegisteredEmployee>(); // employeeId → employee
     private pinnedDbPath: string | null = null;
@@ -365,9 +366,15 @@ class HttpRelayService {
 
     // ─── Lifecycle ────────────────────────────────────────────────────
 
-    public async start(port?: number): Promise<{ success: boolean; port?: number; error?: string }> {
+    public async start(port?: number, options?: { allowLan?: boolean }): Promise<{ success: boolean; port?: number; error?: string }> {
         if (this.running) {
-            return { success: true, port: this.port };
+            // If relay is currently bound to localhost only but a LAN/Shared-Cookie feature requires LAN access, restart bound to 0.0.0.0
+            if (options?.allowLan && this.boundLocalOnly) {
+                Logger.log('[HttpRelayService] Restarting relay to bind all LAN interfaces (was localhost-only)');
+                this.stop();
+            } else {
+                return { success: true, port: this.port };
+            }
         }
 
         this.port = port || this.port;
@@ -394,7 +401,8 @@ class HttpRelayService {
 
             // Option under Tools → Application, API & Webhook → API: listen on 127.0.0.1 only (a machine with no LAN employees).
             let bindLocalOnly = false;
-            try { bindLocalOnly = getApiSettingBool('api_bind_localhost_only'); } catch { bindLocalOnly = false; }
+            try { bindLocalOnly = !options?.allowLan && getApiSettingBool('api_bind_localhost_only'); } catch { bindLocalOnly = false; }
+            this.boundLocalOnly = bindLocalOnly;
 
             return new Promise((resolve) => {
                 const onListening = () => {
@@ -3645,15 +3653,28 @@ class HttpRelayService {
 
     private getLocalIPs(): string[] {
         const nets = os.networkInterfaces();
-        const ips: string[] = [];
+        const scored: Array<{ ip: string; score: number }> = [];
+        const VIRTUAL_IFACE_RE = /^(docker|br-|veth|vmnet|vbox|vethernet|utun|tun|tap|tailscale|wg|bridge|awdl|llw|lo|anpi|ap\d)/i;
         for (const name of Object.keys(nets)) {
             for (const net of nets[name] || []) {
-                if (net.family === 'IPv4' && !net.internal) {
-                    ips.push(net.address);
+                if (net.family !== 'IPv4' || net.internal) continue;
+                const ip = net.address;
+                // Skip link-local 169.254.x.x (APIPA, unreachable across LAN)
+                if (ip.startsWith('169.254.')) continue;
+                const isVirtual = VIRTUAL_IFACE_RE.test(name) || ip.startsWith('198.18.') || ip.startsWith('100.64.') || ip.startsWith('172.17.');
+                let score = isVirtual ? 10 : 100;
+                if (!isVirtual) {
+                    // Prefer standard Wi-Fi / Ethernet LAN subnets
+                    if (ip.startsWith('192.168.')) score += 50;
+                    else if (ip.startsWith('10.')) score += 40;
+                    else if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) score += 30;
+                    if (/^(en0|en1|eth0|wlan0|wi-?fi|ethernet)/i.test(name)) score += 20;
                 }
+                scored.push({ ip, score });
             }
         }
-        return ips;
+        scored.sort((a, b) => b.score - a.score);
+        return Array.from(new Set(scored.map(s => s.ip)));
     }
 
     /** Update assigned accounts when boss changes assignments */

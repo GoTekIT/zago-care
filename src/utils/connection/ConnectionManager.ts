@@ -25,6 +25,11 @@ class ConnectionManager {
      * @param api Optional existing API instance (from loginQR/loginCookies)
      * @param isReconnection
      */
+    private static normalizeCookieKey(cookies: any): string {
+        const str = typeof cookies === 'string' ? cookies : JSON.stringify(cookies ?? '');
+        return Buffer.from(str).toString('base64');
+    }
+
     public static async getOrCreateConnection(
         auth: any,
         startListener: boolean = false,
@@ -32,7 +37,7 @@ class ConnectionManager {
         isReconnection: boolean = false
     ): Promise<Connection> {
         const parsedAuth = typeof auth === 'string' ? JSON.parse(auth) : auth;
-        const authKey = Buffer.from(parsedAuth.cookies).toString('base64');
+        const authKey = this.normalizeCookieKey(parsedAuth?.cookies);
 
         if (isReconnection) {
             for (const [existingZaloId, connection] of this.connections.entries()) {
@@ -92,6 +97,25 @@ class ConnectionManager {
         }
 
         const zaloId = apiInstance.getOwnId();
+        // CRITICAL: If an old connection/listener exists for this zaloId (e.g. fresh QR/cookie re-login
+        // with new cookies/authKey), ALWAYS stop its listener BEFORE replacing it so the old WebSocket
+        // does not stay alive in the background and self-kick the new session with code 3000.
+        const previous = this.connections.get(zaloId);
+        if (previous && previous.api !== apiInstance) {
+            try {
+                if (previous.listener && previous.listener !== apiInstance.listener) {
+                    previous.listener.stop();
+                    Logger.log(`[ConnectionManager] 🛑 Stopped previous listener for ${zaloId} before replacing connection`);
+                }
+            } catch (stopErr: any) {
+                Logger.warn(`[ConnectionManager] Stop previous listener warning for ${zaloId}: ${stopErr?.message || stopErr}`);
+            }
+            try {
+                const ZaloService = require('../../services/zalo/ZaloService').default;
+                ZaloService.removeInstanceByZaloId(zaloId);
+            } catch {}
+        }
+
         // Conversation with auto-delete on → every message sent through this api carries the conversation's ttl (SRS ZL-05, FR-ZL05.7)
         installZaloSendTtl(apiInstance, zaloTtlLookupFor(zaloId));
         Logger.log(`[ConnectionManager] ✅ Connection ready for ${zaloId}`);
@@ -115,7 +139,8 @@ class ConnectionManager {
         if (!connection) return;
 
         try {
-            if (connection.listenerStarted && connection.listener && connection.connected) {
+            // ALWAYS stop listener regardless of connection.connected (may be CONNECTING/RECONNECTING)
+            if (connection.listener) {
                 connection.listener.stop();
             }
         } catch (error: any) {

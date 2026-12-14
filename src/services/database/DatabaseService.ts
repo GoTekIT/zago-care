@@ -139,17 +139,33 @@ const GROUP_MEMBER_UPSERT_SQL = `
         username = CASE WHEN excluded.username <> '' THEN excluded.username ELSE page_group_member.username END,
         updated_at = excluded.updated_at`;
 
+let dbClosing = false;
+let dbSwitching = false;
+const SQLITE_BUSY_TIMEOUT_MS = 15_000;
+
+function isSqliteBusyError(err: any): boolean {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || '');
+    return code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED' || /SQLITE_BUSY|SQLITE_LOCKED|database is locked|database is busy/i.test(msg);
+}
+
 function getCachedSecondaryDb(targetDbPath: string): BetterSqlite3.Database {
-    if (_cachedSecondaryPath === targetDbPath && _cachedSecondaryDb) {
+    if (_cachedSecondaryPath === targetDbPath && _cachedSecondaryDb && _cachedSecondaryDb.open) {
         // Reset idle timer
         if (_cachedSecondaryTimer) clearTimeout(_cachedSecondaryTimer);
         _cachedSecondaryTimer = setTimeout(closeCachedSecondaryDb, SECONDARY_DB_TTL_MS);
         return _cachedSecondaryDb;
     }
-    // Close previous if different path
+    // Close previous if different path or closed handle
     closeCachedSecondaryDb();
-    _cachedSecondaryDb = new BetterSqlite3(targetDbPath);
+    const dir = path.dirname(targetDbPath);
+    if (dir && !fs.existsSync(dir)) {
+        try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+    }
+    _cachedSecondaryDb = new BetterSqlite3(targetDbPath, { timeout: SQLITE_BUSY_TIMEOUT_MS });
     _cachedSecondaryDb.pragma('journal_mode = WAL');
+    _cachedSecondaryDb.pragma('synchronous = NORMAL');
+    _cachedSecondaryDb.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
     _cachedSecondaryPath = targetDbPath;
     _cachedSecondaryTimer = setTimeout(closeCachedSecondaryDb, SECONDARY_DB_TTL_MS);
     return _cachedSecondaryDb;
@@ -164,21 +180,47 @@ function samePath(a: string, b: string): boolean {
     return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
 }
 
+/** Auto-reopen main DB if it was unexpectedly closed/nulled while the app is still running. */
+function ensureMainDbOpen(): BetterSqlite3.Database | null {
+    if (db && db.open) return db;
+    if (dbClosing || dbSwitching || !mainDbPath) return null;
+    try {
+        const dir = path.dirname(mainDbPath);
+        if (!dir || !fs.existsSync(dir)) return null;
+        const svc = DatabaseService.getInstance();
+        const reopened = (svc as any).openDb(mainDbPath) as BetterSqlite3.Database;
+        db = reopened;
+        (svc as any).initialized = true;
+        Logger.warn(`[DatabaseService] Auto-recovered main DB connection at ${mainDbPath}`);
+        return db;
+    } catch (err: any) {
+        Logger.error(`[DatabaseService] Auto-recover main DB failed: ${err?.message || err}`);
+        return null;
+    }
+}
+
 /**
  * DB connection for the running code (dbScope.ts): no scope → the main DB (the running local workspace); scope
  * 'ui' (command from the UI of a remote workspace) → the cache DB of that workspace; scope 'path' (withDbPath) → that DB.
  */
 function currentDb(): BetterSqlite3.Database | null {
     const scope = currentDbScope();
-    if (!scope) return db;
-    if (scope.kind === 'ui') return uiDb && getUiRemoteWorkspace() ? uiDb : db;
-    if (samePath(scope.dbPath, mainDbPath)) return db;
-    if (uiDb && samePath(scope.dbPath, uiDbPath)) return uiDb;
+    if (!scope) return ensureMainDbOpen();
+    if (scope.kind === 'ui') {
+        if (uiDb && uiDb.open && getUiRemoteWorkspace()) return uiDb;
+        return ensureMainDbOpen();
+    }
+    if (samePath(scope.dbPath, mainDbPath)) return ensureMainDbOpen();
+    if (uiDb && uiDb.open && samePath(scope.dbPath, uiDbPath)) return uiDb;
     return getCachedSecondaryDb(scope.dbPath);
 }
 
 function conn(): BetterSqlite3.Database {
-    return currentDb()!;
+    const c = currentDb();
+    if (!c || !c.open) {
+        throw new Error(dbClosing ? 'Database is closed' : 'Database is not initialized');
+    }
+    return c;
 }
 
 function closeCachedSecondaryDb(): void {
@@ -237,9 +279,10 @@ class DatabaseService {
 
     /** Open a better-sqlite3 database at the given path with WAL mode */
     private openDb(dbPath: string): BetterSqlite3.Database {
-        const newDb = new BetterSqlite3(dbPath);
+        const newDb = new BetterSqlite3(dbPath, { timeout: SQLITE_BUSY_TIMEOUT_MS });
         newDb.pragma('journal_mode = WAL');
         newDb.pragma('synchronous = NORMAL');
+        newDb.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
         // 32 MB page cache instead of SQLite's 2 MB: the index pages every message write and conversation read touches stay in memory
         // instead of being read again from a disk that may be busy
         newDb.pragma('cache_size = -32768');
@@ -256,6 +299,7 @@ class DatabaseService {
     }
 
     public async initialize(): Promise<void> {
+        dbClosing = false;
         try {
             const userDataPath = app.getPath('userData');
             Logger.log(`[DatabaseService] userData path: ${userDataPath}`);
@@ -501,6 +545,7 @@ class DatabaseService {
      * before the NSIS installer runs (prevents DB corruption during updates).
      */
     public close(): void {
+        dbClosing = true;
         this.closeUiWorkspaceDb();
         // The read worker releases the file first (Windows does not allow replacing / deleting an open file, e.g. restoring right after close())
         dbReads.closeAllSync();
@@ -525,15 +570,28 @@ class DatabaseService {
      */
     public async reinitialize(): Promise<void> {
         Logger.log('[DatabaseService] Reinitializing from new config...');
-        this.closeUiWorkspaceDb();
-        dbReads.closeAllSync();
-        walCheckpoints.detachSync(this.dbPath);
-        try { db?.close(); } catch {}
-        db = null;
-        this.initialized = false;
-        this.dbPath = '';
-        await this.initialize();
-        Logger.log(`[DatabaseService] Reinitialized at ${this.dbPath}`);
+        const prevDbPath = this.dbPath;
+        dbClosing = false;
+        dbSwitching = true;
+        try {
+            this.closeUiWorkspaceDb();
+            dbReads.closeAllSync();
+            walCheckpoints.detachSync(this.dbPath);
+            try { db?.close(); } catch {}
+            db = null;
+            this.initialized = false;
+            this.dbPath = '';
+            await this.initialize();
+            if ((!db || !db.open) && prevDbPath && fs.existsSync(prevDbPath)) {
+                Logger.warn(`[DatabaseService] Reinitialize left DB closed — restoring ${prevDbPath}`);
+                this.dbPath = prevDbPath;
+                db = this.openDb(prevDbPath);
+                this.initialized = true;
+            }
+            Logger.log(`[DatabaseService] Reinitialized at ${this.dbPath}`);
+        } finally {
+            dbSwitching = false;
+        }
     }
 
     /**
@@ -555,7 +613,9 @@ class DatabaseService {
             return;
         }
 
-        // Set switching lock - queues any concurrent run()/query() calls
+        // Set switching lock - prevents auto-recover during swap
+        dbClosing = false;
+        dbSwitching = true;
         this.switching = true;
 
         const prevDbPath = this.dbPath;
@@ -575,6 +635,7 @@ class DatabaseService {
             walCheckpoints.detachSync(prevDbPath);
 
             // Close old DB
+            this.initialized = false;
             try {
                 prevDb?.close();
             } catch (closeErr: any) {
@@ -635,6 +696,7 @@ class DatabaseService {
             }
             throw new Error(`switchToWorkspaceDb failed: ${errMsg}`);
         } finally {
+            dbSwitching = false;
             this.switching = false;
             const queued = this.switchQueue.splice(0);
             for (const item of queued) {
@@ -668,8 +730,9 @@ class DatabaseService {
         if (!fs.existsSync(resolvedPath)) {
             throw new Error(`DB file not found: ${resolvedPath}`);
         }
-        const otherDb = new BetterSqlite3(resolvedPath, { readonly: false });
+        const otherDb = new BetterSqlite3(resolvedPath, { readonly: false, timeout: SQLITE_BUSY_TIMEOUT_MS });
         otherDb.pragma('journal_mode = WAL');
+        otherDb.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
         try {
             return fn(otherDb);
         } finally {
@@ -753,7 +816,12 @@ class DatabaseService {
 
     public query<T>(sql: string, params: any[] = []): T[] {
         try {
-            return conn().prepare(sql).all(...params) as T[];
+            const c = currentDb();
+            if (!c || !c.open) {
+                if (!dbClosing) Logger.warn(`[DatabaseService] Query skipped (DB not ready) | SQL: ${sql.slice(0, 120)}`);
+                return [];
+            }
+            return c.prepare(sql).all(...params) as T[];
         } catch (err: any) {
             Logger.error(`[DatabaseService] Query error: ${err.message} | SQL: ${sql}`);
             return [];
@@ -819,7 +887,12 @@ class DatabaseService {
 
     queryOne<T>(sql: string, params: any[] = []): T | undefined {
         try {
-            return conn().prepare(sql).get(...params) as T | undefined;
+            const c = currentDb();
+            if (!c || !c.open) {
+                if (!dbClosing) Logger.warn(`[DatabaseService] QueryOne skipped (DB not ready) | SQL: ${sql.slice(0, 120)}`);
+                return undefined;
+            }
+            return c.prepare(sql).get(...params) as T | undefined;
         } catch (err: any) {
             Logger.error(`[DatabaseService] QueryOne error: ${err.message} | SQL: ${sql}`);
             return undefined;
@@ -4464,13 +4537,15 @@ class DatabaseService {
         // Called for every incoming Zalo message → statement prepared once per DB connection (db changes when viewing the Boss DB / a workspace).
         // Filter only by (owner, cli_msg_id) so SQLite always uses idx_messages_cli (a few rows); adding thread_id to the WHERE sometimes makes
         // it pick idx_messages_thread_cursor and scan the whole conversation history (measured on the real DB: tens of seconds per query)
-        let stmt = zaloCliLookupStatements.get(conn());
+        const c = currentDb();
+        if (!c || !c.open) return undefined;
+        let stmt = zaloCliLookupStatements.get(c);
         if (!stmt) {
-            stmt = conn().prepare(
+            stmt = c.prepare(
                 `SELECT id, msg_id, thread_id, sender_id, content, COALESCE(channel, 'zalo') AS channel FROM messages
                   WHERE owner_zalo_id = ? AND cli_msg_id = ?`
             );
-            zaloCliLookupStatements.set(conn(), stmt);
+            zaloCliLookupStatements.set(c, stmt);
         }
         const rows = stmt.all(ownerZaloId, cli) as Array<{ id: number; msg_id: string; thread_id: string; sender_id: string; content: string; channel: string }>;
         const hit = rows.find(r => r.thread_id === threadId && String(r.sender_id) === senderId && r.channel === 'zalo');
@@ -4506,8 +4581,10 @@ class DatabaseService {
         if (!msgId || DatabaseService.isSyntheticZaloMsgId(msgId)) return false;
         const existing = this.findZaloRowByCli(ownerZaloId, row.threadId, String(row.params[5] || ''), row.params[1]);
         if (!existing || existing.msg_id === msgId || !DatabaseService.isSyntheticZaloMsgId(existing.msg_id)) return false;
+        const c = currentDb();
+        if (!c || !c.open) return false;
         try {
-            conn().prepare('UPDATE messages SET msg_id = ?, timestamp = ? WHERE id = ?').run(msgId, row.timestamp, existing.id);
+            c.prepare('UPDATE messages SET msg_id = ?, timestamp = ? WHERE id = ?').run(msgId, row.timestamp, existing.id);
         } catch (err: any) {
             // The row with the real id already exists (UNIQUE) → INSERT OR IGNORE skips it as before
             Logger.warn(`[DatabaseService] Đổi id tạm ${existing.msg_id} → ${msgId} lỗi: ${err?.message}`);
@@ -4524,62 +4601,80 @@ class DatabaseService {
      */
     public saveHistoryMessagesBulk(ownerZaloId: string, messages: any[]): { inserted: number; ignored: number; threads: string[] } {
         if (!this.initialized || messages.length === 0) return { inserted: 0, ignored: 0, threads: [] };
-        const insert = conn().prepare(
+        const c = currentDb();
+        if (!c || !c.open) {
+            Logger.warn('[DatabaseService] saveHistoryMessagesBulk skipped: DB not open');
+            return { inserted: 0, ignored: 0, threads: [] };
+        }
+        const insert = c.prepare(
             `INSERT OR IGNORE INTO messages
              (msg_id, cli_msg_id, owner_zalo_id, thread_id, thread_type, sender_id, content, msg_type, timestamp, is_sent, attachments, local_paths, status, quote_data, is_recalled)
              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
         );
-        let inserted = 0;
-        let ignored = 0;
-        const touched = new Set<string>();
-        const latest = new Map<string, NonNullable<ReturnType<DatabaseService['buildZaloMessageRow']>>>();
+        const executeBatch = (): { inserted: number; ignored: number; threads: string[] } => {
+            let inserted = 0;
+            let ignored = 0;
+            const touched = new Set<string>();
+            const latest = new Map<string, NonNullable<ReturnType<DatabaseService['buildZaloMessageRow']>>>();
 
-        conn().transaction(() => {
-            for (const message of messages) {
-                let row: ReturnType<DatabaseService['buildZaloMessageRow']> = null;
-                try {
-                    row = this.buildZaloMessageRow(ownerZaloId, message);
-                } catch (err: any) {
-                    Logger.warn(`[DatabaseService] saveHistoryMessagesBulk: bỏ 1 tin lỗi (${err?.message})`);
+            c.transaction(() => {
+                for (const message of messages) {
+                    let row: ReturnType<DatabaseService['buildZaloMessageRow']> = null;
+                    try {
+                        row = this.buildZaloMessageRow(ownerZaloId, message);
+                    } catch (err: any) {
+                        Logger.warn(`[DatabaseService] saveHistoryMessagesBulk: bỏ 1 tin lỗi (${err?.message})`);
+                    }
+                    if (!row) {
+                        ignored++;
+                        continue;
+                    }
+                    // This message already exists (same sender + cliMsgId) under another id, usually a message I sent: the phone only has the temporary id
+                    // mb_… while the DB has the real id from when it was sent → keep the existing row (no duplicate); an old row with a temporary id that now has a real id → upgrade it
+                    const sameMessage = this.findZaloRowByCli(ownerZaloId, row.threadId, String(row.params[5] || ''), row.params[1]);
+                    if (sameMessage && sameMessage.msg_id !== String(row.params[0])) {
+                        this.upgradeSyntheticZaloRow(ownerZaloId, row);
+                        ignored++;
+                        continue;
+                    }
+                    const isRecalled = message.isRecalled === true;
+                    if (insert.run(...row.params, isRecalled ? 1 : 0).changes === 0) {
+                        ignored++;
+                        continue;
+                    }
+                    inserted++;
+                    touched.add(row.threadId);
+                    const ttl = Number(message?.data?.ttl) || 0;
+                    if (ttl > 0) this.setMessageTtl(ownerZaloId, String(row.params[0]), ttl);
+                    const prev = latest.get(row.threadId);
+                    if (!isRecalled && (!prev || row.timestamp >= prev.timestamp)) latest.set(row.threadId, row);
                 }
-                if (!row) {
-                    ignored++;
-                    continue;
+                for (const row of latest.values()) {
+                    this.updateContactLastMessage(
+                        ownerZaloId, row.threadId, row.isGroup ? 1 : 0,
+                        row.content, row.msgType, row.timestamp, false,
+                    );
                 }
-                // This message already exists (same sender + cliMsgId) under another id, usually a message I sent: the phone only has the temporary id
-                // mb_… while the DB has the real id from when it was sent → keep the existing row (no duplicate); an old row with a temporary id that now has a real id → upgrade it
-                const sameMessage = this.findZaloRowByCli(ownerZaloId, row.threadId, String(row.params[5] || ''), row.params[1]);
-                if (sameMessage && sameMessage.msg_id !== String(row.params[0])) {
-                    this.upgradeSyntheticZaloRow(ownerZaloId, row);
-                    ignored++;
-                    continue;
-                }
-                const isRecalled = message.isRecalled === true;
-                if (insert.run(...row.params, isRecalled ? 1 : 0).changes === 0) {
-                    ignored++;
-                    continue;
-                }
-                inserted++;
-                touched.add(row.threadId);
-                const ttl = Number(message?.data?.ttl) || 0;
-                if (ttl > 0) this.setMessageTtl(ownerZaloId, String(row.params[0]), ttl);
-                const prev = latest.get(row.threadId);
-                if (!isRecalled && (!prev || row.timestamp >= prev.timestamp)) latest.set(row.threadId, row);
+            })();
+            return { inserted, ignored, threads: Array.from(touched) };
+        };
+
+        // Retry briefly if SQLite is temporarily locked by concurrent WAL checkpoint / realtime traffic
+        for (let attempt = 0; attempt < 4; attempt++) {
+            try {
+                return executeBatch();
+            } catch (err: any) {
+                if (!isSqliteBusyError(err) || attempt === 3) throw err;
+                Logger.warn(`[DatabaseService] saveHistoryMessagesBulk SQLITE_BUSY (thử lại ${attempt + 1}/3)`);
             }
-            for (const row of latest.values()) {
-                this.updateContactLastMessage(
-                    ownerZaloId, row.threadId, row.isGroup ? 1 : 0,
-                    row.content, row.msgType, row.timestamp, false,
-                );
-            }
-        })();
-        return { inserted, ignored, threads: Array.from(touched) };
+        }
+        return { inserted: 0, ignored: 0, threads: [] };
     }
 
     // ─── Mobile ID (plain) ↔ web ID (noise) mapping: used for sync from phone ──
 
     public getPlainIdMappings(ownerZaloId: string, kind: 'user' | 'group'): Map<string, string> {
-        if (!this.initialized) return new Map();
+        if (!this.initialized || !currentDb()?.open) return new Map();
         this.ensurePlainIdMapTable();
         const rows = this.query<{ plain_id: string; noise_id: string }>(
             `SELECT plain_id, noise_id FROM zalo_plain_id_map WHERE owner_zalo_id = ? AND kind = ?`,
@@ -4589,17 +4684,26 @@ class DatabaseService {
     }
 
     public savePlainIdMappings(ownerZaloId: string, kind: 'user' | 'group', pairs: Array<[string, string]>): void {
-        if (!this.initialized || pairs.length === 0) return;
+        const c = currentDb();
+        if (!this.initialized || !c || !c.open || pairs.length === 0) return;
         this.ensurePlainIdMapTable();
-        const stmt = conn().prepare(
+        const stmt = c.prepare(
             `INSERT INTO zalo_plain_id_map (owner_zalo_id, kind, plain_id, noise_id, updated_at)
              VALUES (?,?,?,?,?)
              ON CONFLICT(owner_zalo_id, kind, plain_id) DO UPDATE SET noise_id = excluded.noise_id, updated_at = excluded.updated_at`
         );
         const now = Date.now();
-        conn().transaction(() => {
-            for (const [plainId, noiseId] of pairs) stmt.run(ownerZaloId, kind, plainId, noiseId, now);
-        })();
+        for (let attempt = 0; attempt < 4; attempt++) {
+            try {
+                c.transaction(() => {
+                    for (const [plainId, noiseId] of pairs) stmt.run(ownerZaloId, kind, plainId, noiseId, now);
+                })();
+                return;
+            } catch (err: any) {
+                if (!isSqliteBusyError(err) || attempt === 3) throw err;
+                Logger.warn(`[DatabaseService] savePlainIdMappings SQLITE_BUSY (thử lại ${attempt + 1}/3)`);
+            }
+        }
     }
 
     /** Filters the contact_ids that have no real name yet (empty display_name or still the ID itself). */
@@ -12081,7 +12185,9 @@ class DatabaseService {
      */
     public migrateFTS5(): void {
         try {
-            const result = ensureMessageSearchIndex(conn());
+            const c = currentDb();
+            if (!c || !c.open) return;
+            const result = ensureMessageSearchIndex(c);
             if (result === 'created') {
                 Logger.log('[DatabaseService] Search index v2 created (accent-insensitive, captions, file names): messages are indexed in the background');
             } else if (result === 'triggers') {

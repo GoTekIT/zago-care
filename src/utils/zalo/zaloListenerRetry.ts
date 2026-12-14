@@ -29,6 +29,10 @@ export function installZaloListenerRetryGuard(listener: any, options: {
   if (typeof originalCanRetry === 'function') {
     listener.canRetry = function guardedCanRetry(this: any, code: number) {
       if (!options.allowRetry()) return false;
+      // Never let zca-js auto-retry DuplicateConnection (3000) immediately — that causes
+      // an infinite disconnect/reconnect kick loop when another app/browser holds the same Zalo session.
+      // Let 'closed' fire cleanly so ZaloLoginHelper applies controlled backoff / anti-loop protection.
+      if (Number(code) === 3000) return false;
       return originalCanRetry.call(this, code);
     };
   }

@@ -29,7 +29,8 @@ async function getService(auth: any, isReconnection = false): Promise<ZaloServic
 function resolveZaloId(auth: any, allowSingleConnectionFallback = true): string {
     try {
         const authObj = typeof auth === 'string' ? JSON.parse(auth) : auth;
-        const cookies = authObj?.cookies || '';
+        const rawCookies = authObj?.cookies;
+        const cookies = typeof rawCookies === 'string' ? rawCookies : (rawCookies ? JSON.stringify(rawCookies) : '');
 
         if (cookies) {
             const cookiesB64 = Buffer.from(cookies).toString('base64');

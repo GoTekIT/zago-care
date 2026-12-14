@@ -591,11 +591,14 @@ class CRMQueueService {
                 return;
             }
 
+            // Always read the freshest live Zalo API (in case account reconnected during staggerMs)
+            const liveZaloApi = () => (channel === 'zalo' ? (ConnectionManager.getConnection(zaloId)?.api || conn?.api) : conn?.api);
+
             // ── Phone resolution at send time ──────────────────────────────
             if (channel === 'zalo' && item.contact_id.startsWith('phone:')) {
                 const phone = item.contact_id.slice(6);
                 Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Resolving phone ${phone} at send time...`);
-                const resolved = await this.resolvePhoneContact(phone, conn.api);
+                const resolved = await this.resolvePhoneContact(phone, liveZaloApi());
                 if (!resolved) {
                     Logger.warn(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Phone ${phone} not found on Zalo, marking failed`);
                     db.updateCampaignContactStatus(item.id!, 'failed', tr('Không tìm thấy SĐT trên Zalo'));
@@ -616,7 +619,7 @@ class CRMQueueService {
             if (channel === 'zalo' && !effectiveDisplayName && /^\d{5,}$/.test(effectiveContactId)) {
                 Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Resolving UID ${effectiveContactId} via getUserInfo...`);
                 try {
-                    const infoRes = await (conn.api as any).getUserInfo(effectiveContactId);
+                    const infoRes = await (liveZaloApi() as any).getUserInfo(effectiveContactId);
                     const profile = infoRes?.response?.changed_profiles?.[effectiveContactId]
                         ?? infoRes?.changed_profiles?.[effectiveContactId];
                     if (profile) effectiveDisplayName = profile.displayName || profile.zaloName || profile.name || '';
@@ -691,7 +694,7 @@ class CRMQueueService {
                     accountId: zaloId,
                     threadId,
                     threadType,
-                    zaloApi: conn?.api,
+                    zaloApi: liveZaloApi(),
                     options: sendOptions,
                 });
 
@@ -763,6 +766,26 @@ class CRMQueueService {
                         const errMsg = blockErr?.message || String(blockErr);
                         errors.push(errMsg);
                         Logger.error(`[CRMQueue] Block ${bi + 1}/${blocks.length} failed for ${threadId}: ${errMsg}`);
+                        const blockLimit = classifyPlatformRateLimit({
+                            channel,
+                            actionType: campaignType,
+                            errorCode: blockErr?.errorCode ?? blockErr?.code ?? blockErr?.error_code ?? undefined,
+                            message: errMsg,
+                        });
+                        if (blockLimit) {
+                            this.recordRateLimitHit({
+                                zaloId,
+                                channel,
+                                limit_type: blockLimit.limit_type,
+                                scope: 'campaign',
+                                campaign_id: campaignId,
+                                campaign_name: campaignData?.name || '',
+                                error_code: blockLimit.error_code,
+                                message: blockLimit.message,
+                                reset_at: blockLimit.reset_at,
+                                reset_exact: blockLimit.reset_exact,
+                            });
+                        }
                     }
                 }
                 return { sent, errors, responses };
@@ -802,7 +825,7 @@ class CRMQueueService {
 
                         } else if (action === 'friend_request') {
                             const req = { type: 'sendFriendRequest', msg: friendMsg, userId: effectiveContactId };
-                            const resp = await (conn.api as any).sendFriendRequest(friendMsg, effectiveContactId);
+                            const resp = await (liveZaloApi() as any).sendFriendRequest(friendMsg, effectiveContactId);
                             db.saveSendLog({ ...logBase, message: tr('[Hỗn hợp/Kết bạn] {{friendMsg}}', { friendMsg }), status: 'sent', send_type: 'friend_request',
                                 data_request: JSON.stringify(req), data_response: JSON.stringify(resp) });
                             outcomes.push({ action, ok: true });
@@ -810,7 +833,7 @@ class CRMQueueService {
 
                         } else if (action === 'invite_to_groups' && mixedGroupIds.length > 0) {
                             const req = { type: 'inviteUserToGroups', userId: effectiveContactId, groupIds: mixedGroupIds };
-                            const resp = await (conn.api as any).inviteUserToGroups(effectiveContactId, mixedGroupIds);
+                            const resp = await (liveZaloApi() as any).inviteUserToGroups(effectiveContactId, mixedGroupIds);
                             db.saveSendLog({ ...logBase,
                                 message: tr('[Hỗn hợp/Mời nhóm] Mời vào {{count}} nhóm: {{v1}}', { count: mixedGroupIds.length, v1: mixedGroupIds.join(', ') }),
                                 status: 'sent', send_type: 'invite_to_group',
@@ -830,6 +853,26 @@ class CRMQueueService {
                             message: tr('[Hỗn hợp/{{action}}] Lỗi: {{message}}', { action, message: actionErr.message }),
                             status: 'failed', error: actionErr.message,
                             data_request: JSON.stringify(req), data_response: JSON.stringify(errResponse) });
+                        const actionLimit = classifyPlatformRateLimit({
+                            channel,
+                            actionType: action,
+                            errorCode: errCode !== -1 ? errCode : undefined,
+                            message: actionErr?.message || String(actionErr),
+                        });
+                        if (actionLimit) {
+                            this.recordRateLimitHit({
+                                zaloId,
+                                channel,
+                                limit_type: actionLimit.limit_type,
+                                scope: 'campaign',
+                                campaign_id: campaignId,
+                                campaign_name: campaignData?.name || '',
+                                error_code: actionLimit.error_code,
+                                message: actionLimit.message,
+                                reset_at: actionLimit.reset_at,
+                                reset_exact: actionLimit.reset_exact,
+                            });
+                        }
                         Logger.warn(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Mixed/${action} ❌ → ${effectiveContactId}: ${actionErr.message}`);
                         outcomes.push({ action, ok: false, error: actionErr.message });
                     }
@@ -847,7 +890,7 @@ class CRMQueueService {
                 } catch (msgErr: any) {
                     if (isMixedFallbackError(msgErr)) {
                         Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Mixed fallback → sendFriendRequest for ${effectiveContactId}`);
-                        const friendResp = await (conn.api as any).sendFriendRequest(friendMsg, effectiveContactId);
+                        const friendResp = await (liveZaloApi() as any).sendFriendRequest(friendMsg, effectiveContactId);
                         mixedResp = [friendResp];
                         actionLabel = 'friend_request_fallback';
                     } else { throw msgErr; }
@@ -862,7 +905,7 @@ class CRMQueueService {
 
             } else if (campaignType === 'friend_request') {
                 const req = { type: 'sendFriendRequest', msg: friendMsg, userId: effectiveContactId };
-                const resp = await (conn.api as any).sendFriendRequest(friendMsg, effectiveContactId);
+                const resp = await (liveZaloApi() as any).sendFriendRequest(friendMsg, effectiveContactId);
                 db.updateCampaignContactStatus(item.id!, 'sent');
                 db.saveSendLog({ ...logBase, message: tr('[Kết bạn] {{friendMsg}}', { friendMsg }), status: 'sent',
                     data_request: JSON.stringify(req), data_response: JSON.stringify(resp) });

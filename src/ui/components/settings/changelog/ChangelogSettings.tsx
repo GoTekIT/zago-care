@@ -20,6 +20,31 @@ interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.0.9',
+    date: '12/2026',
+    type: 'patch',
+    highlights: [
+      tr('🛡️ Sửa dứt điểm lỗi "Cannot read properties of null (reading \'prepare\')" khi chuyển workspace, khởi tạo lại DB hoặc có nhiều luồng đọc/ghi SQLite cùng lúc.'),
+      tr('⚡ Nâng cấp cơ chế đồng bộ tin nhắn số lượng lớn (Zalo, Facebook, Telegram): đồng bộ streaming lưu từng lô vào DB theo thời gian thực, tự chia nhỏ lô khi điện thoại quá tải, tự thử lại & nối tiếp tải file backup khi rớt mạng — không mất dữ liệu đã tải giữa chừng.'),
+      tr('🔗 Sửa dứt điểm lỗi Zalo cứ ngắt kết nối rồi tự kết nối lặp lại (mã 3000) & tối ưu chia sẻ 2+ máy cùng IP/mạng LAN qua Cookie Đa Máy (tự ngắt phiên Zalo nội bộ trùng trên máy phụ, ưu tiên IP LAN thật thay vì card mạng ảo/VPN, thử toàn bộ IP LAN & tự bật Relay khi khởi động lại).'),
+    ],
+    changes: [
+      {
+        category: 'fixed',
+        items: [
+          tr('Sửa triệt để lỗi "Cannot read properties of null (reading \'prepare\')" trong DatabaseService: kiểm tra trạng thái mở của kết nối, tự động khôi phục kết nối DB chính khi bị đóng bất ngờ, bổ sung PRAGMA busy_timeout 15 giây cho toàn bộ kết nối SQLite và cơ chế tự thử lại khi SQLITE_BUSY.'),
+          tr('Sửa lỗi đồng bộ tin nhắn Zalo số lượng lớn dễ thất bại giữa chừng: chuyển Sync v2 sang chế độ streaming lưu ngay từng lô 12 hội thoại vào SQLite (thay vì giữ toàn bộ trong RAM), tự động thử lại và tách nhỏ lô (12 → 6 → 3 → 1) khi gặp hội thoại nặng, tăng batchTimeout lên 3 phút và cache + retry giải mã ID.'),
+          tr('Sửa lỗi đồng bộ Zalo cách cũ (backup) khi file lớn bị rớt mạng: tăng timeout chờ lên 2 phút, tự thử lại tối đa 4 lần có hỗ trợ HTTP Range resume tiếp tục tải phần còn lại, và cô lập lỗi znoise từng nhóm thay vì huỷ toàn bộ.'),
+          tr('Tăng ổn định đồng bộ lịch sử số lượng lớn cho Facebook (tự thử lại khi lỗi mạng tạm thời theo trang/hội thoại) và Telegram (cô lập lỗi từng hội thoại & tự chờ FLOOD_WAIT thay vì dừng cả phiên đồng bộ).'),
+          tr('Chặn vòng lặp ngắt kết nối ↔ tự kết nối Zalo (CloseReason 3000 / DuplicateConnection): chặn zca-js tự retry tức thì mã 3000, dừng tự nối lại nếu lặp ≥ 2 lần/3 phút kèm thông báo hướng dẫn rõ ràng.'),
+          tr('Sửa rò rỉ WebSocket Zalo cũ tự đá phiên mới: ConnectionManager & ZaloLoginHelper luôn gọi listener.stop() khi thay phiên hoặc ngắt kết nối (kể cả lúc đang CONNECTING/RECONNECTING); ZaloService & CRMQueueService luôn lấy API Zalo mới nhất sau khi tự nối lại.'),
+          tr('Sửa lỗi gửi tệp đính kèm Zalo ghi nhầm vào thư mục chỉ đọc app.asar trong bản cài đặt (chuyển sang os.tmpdir()), bảo toàn mã lỗi Zalo khi gửi thất bại để ghi nhận đầy đủ lịch sử giới hạn nền tảng (kể cả trong block tin nhắn & chiến dịch hỗn hợp), và xử lý an toàn cookie dạng mảng/object.'),
+          tr('Khắc phục lỗi 2 app Zago Care cùng IP/LAN không dùng chung được Zalo: khi máy phụ dán Cookie Đa Máy, tự động ngắt và tắt phiên Zalo nội bộ trùng trên máy phụ (tránh chạy ngầm đá máy chính); ưu tiên IP Wi-Fi/Ethernet thật thay vì VPN/Docker/card ảo, xuất toàn bộ danh sách lanUrls, tự bỏ giới hạn localhost-only và bật relayAutoStart trên máy chính.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.0.8',
     date: '12/2026',
     type: 'patch',

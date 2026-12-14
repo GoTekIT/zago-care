@@ -70,6 +70,7 @@ import {
     UserMessage
 } from "zca-js";
 import axios from "axios";
+import os from "os";
 import path from "path";
 import * as fs from "node:fs";
 import {SendMessageResult} from "zca-js/dist/apis/sendMessage";
@@ -128,9 +129,9 @@ export default class ZaloService {
      */
     public static async getInstance(auth: any, isReconnection: boolean = false): Promise<ZaloService> {
         const parsedAuth = typeof auth === 'string' ? JSON.parse(auth) : auth;
-        const key = Buffer.from(parsedAuth.cookies).toString('base64');
+        const cookieStr = typeof parsedAuth?.cookies === 'string' ? parsedAuth.cookies : JSON.stringify(parsedAuth?.cookies ?? '');
+        const key = Buffer.from(cookieStr).toString('base64');
 
-        // If reconnection, remove existing instance to force recreation
         // If reconnection, delete the existing instance to force a new one
         if (isReconnection && this.instances.has(key)) {
             Logger.log(`[${new Date().toISOString()}] [ZaloService] 🔄 Reconnection: Removing existing ZaloService instance`);
@@ -141,8 +142,42 @@ export default class ZaloService {
             const instance = new ZaloService(parsedAuth);
             await instance.initialize(isReconnection);
             this.instances.set(key, instance);
+        } else {
+            // Keep cached ZaloService synced with the latest live ConnectionManager API after any auto-reconnect
+            const cached = this.instances.get(key)!;
+            if (cached.zaloId) {
+                const liveApi = ConnectionManager.getConnection(cached.zaloId)?.api;
+                if (liveApi && cached.api !== liveApi) {
+                    cached.api = liveApi;
+                }
+            }
         }
         return this.instances.get(key)!;
+    }
+
+    /** Always return the freshest active API from ConnectionManager (prevents stale API after auto-reconnect). */
+    private getActiveApi(): API {
+        if (this.zaloId) {
+            const liveApi = ConnectionManager.getConnection(this.zaloId)?.api;
+            if (liveApi) {
+                this.api = liveApi;
+                return liveApi;
+            }
+        }
+        if (!this.api) {
+            throw new Error("API not initialized. Please ensure you've called initialize() first.");
+        }
+        return this.api;
+    }
+
+    /** Re-throw wrapped error while preserving numeric Zalo error codes for rate-limit detection. */
+    private wrapError(prefix: string, error: any): Error {
+        const msg = error?.message || String(error || 'Unknown error');
+        const wrapped: any = new Error(`${prefix}${msg}`);
+        if (error?.code !== undefined) wrapped.code = error.code;
+        if (error?.errorCode !== undefined) wrapped.errorCode = error.errorCode;
+        if (error?.error_code !== undefined) wrapped.error_code = error.error_code;
+        return wrapped;
     }
 
     /**
@@ -279,6 +314,7 @@ export default class ZaloService {
                                 }
                             } catch (err) {
                                 console.warn(`⚠️ Không đọc được kích thước ảnh: ${filePath}`, err);
+                                attachment = filePath;
                             }
                         } else {
                             attachment = filePath
@@ -350,7 +386,7 @@ export default class ZaloService {
 
             return await apiSending.sendMessage(messageContent, threadId, type);
         } catch (error: any) {
-            throw new Error("Error sending message: " + error.message || error);
+            throw this.wrapError("Error sending message: ", error);
         } finally {
             // Delete the temporary files after sending
             if (filesPath.length > 0) {
@@ -424,7 +460,8 @@ export default class ZaloService {
      */
     private async handleDownloadAttachments(attachments: string[]): Promise<string[]> {
         const downloadedFiles: string[] = [];
-        const imageDir = path.join(__dirname, '..', '..', 'data', 'image_message');
+        // Use OS temp directory (never __dirname inside read-only app.asar in packaged builds)
+        const imageDir = path.join(os.tmpdir(), 'zago-care-attachments');
 
         // Make sure the folder exists
         if (!fs.existsSync(imageDir)) {
@@ -1529,7 +1566,7 @@ export default class ZaloService {
             const content: MessageContent = { msg: caption || '', attachments: [attachment] };
             return await this.sendMessage(content as any, normalizedThreadId, threadType, null, quote);
         } catch (error: any) {
-            throw new Error('sendImage error: ' + error.message);
+            throw this.wrapError('sendImage error: ', error);
         }
     }
 
@@ -1538,15 +1575,15 @@ export default class ZaloService {
      * Returns the URL to use in sendVideo.thumbnailUrl
      */
     public async uploadVideoThumb(thumbPath: string, threadId: string, type?: ThreadType): Promise<any> {
-        if (!this.api) throw new Error("API not initialized");
+        const api = this.getActiveApi();
         try {
             const threadType = convertThreadType(type);
-            const result = await this.api.uploadAttachment([thumbPath], threadId, threadType);
+            const result = await api.uploadAttachment([thumbPath], threadId, threadType);
             const resp = Array.isArray(result) ? result[0] : result;
             Logger.info(`[ZaloService] uploadVideoThumb raw result: ${JSON.stringify(resp)}`);
             return resp;
         } catch (error: any) {
-            throw new Error('uploadVideoThumb error: ' + error.message);
+            throw this.wrapError('uploadVideoThumb error: ', error);
         }
     }
 
@@ -1555,15 +1592,15 @@ export default class ZaloService {
      * Returns the fileUrl to use in sendVideo.videoUrl
      */
     public async uploadVideoFile(videoPath: string, threadId: string, type?: ThreadType): Promise<any> {
-        if (!this.api) throw new Error("API not initialized");
+        const api = this.getActiveApi();
         try {
             const threadType = convertThreadType(type);
-            const result = await this.api.uploadAttachment([videoPath], threadId, threadType);
+            const result = await api.uploadAttachment([videoPath], threadId, threadType);
             const resp = Array.isArray(result) ? result[0] : result;
             Logger.info(`[ZaloService] uploadVideoFile raw result: ${JSON.stringify(resp)}`);
             return resp;
         } catch (error: any) {
-            throw new Error('uploadVideoFile error: ' + error.message);
+            throw this.wrapError('uploadVideoFile error: ', error);
         }
     }
 
@@ -1603,7 +1640,7 @@ export default class ZaloService {
             const content: MessageContent = { msg: '', attachments };
             return await this.sendMessage(content as any, normalizedThreadId, threadType, null, quote);
         } catch (error: any) {
-            throw new Error('sendImages error: ' + error.message);
+            throw this.wrapError('sendImages error: ', error);
         }
     }
 
@@ -1616,7 +1653,7 @@ export default class ZaloService {
             const content: MessageContent = { msg: '', attachments: [filePath] };
             return await this.sendMessage(content as any, threadId, type, null, quote);
         } catch (error: any) {
-            throw new Error('sendFile error: ' + error.message);
+            throw this.wrapError('sendFile error: ', error);
         }
     }
 

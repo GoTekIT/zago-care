@@ -262,6 +262,8 @@ class ZaloLoginHelper {
     private static reconnectAttempts: Map<string, number> = new Map();
     // Timer handles so they can be cancelled
     private static reconnectTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
+    // Track recent DuplicateConnection (code 3000) hits per account (3-minute window) to stop ping-pong loops
+    private static duplicateDisconnectHistory: Map<string, number[]> = new Map();
     // Set of accounts that were deleted on purpose - do NOT reconnect
     private static removedAccounts: Set<string> = new Set();
     /** Callback called when the QR login succeeds */
@@ -643,10 +645,10 @@ class ZaloLoginHelper {
 
         if (connection.listener) {
             try {
-                if (ConnectionManager.isConnected(zaloId)) {
-                    connection.listener.stop();
-                    Logger.log(`[ZaloLoginHelper] ${zaloId} listener stopped`);
-                }
+                // ALWAYS stop listener regardless of isConnected (socket may be CONNECTING/RECONNECTING)
+                // so no zombie WebSocket remains alive to self-kick future sessions with code 3000.
+                connection.listener.stop();
+                Logger.log(`[ZaloLoginHelper] ${zaloId} listener stopped`);
             } catch (error: any) {
                 Logger.warn(`[ZaloLoginHelper] Stop listener warning: ${error.message}`);
             }
@@ -1119,9 +1121,14 @@ class ZaloLoginHelper {
             onBlocked: () => Logger.log(`[ZaloLoginHelper] ${zaloId} listener cũ - bỏ lượt tự nối lại`),
         });
         let retryWatchdog: ReturnType<typeof setTimeout> | null = null;
+        let stableDupResetTimer: ReturnType<typeof setTimeout> | null = null;
         const clearRetryWatchdog = () => {
             if (retryWatchdog) clearTimeout(retryWatchdog);
             retryWatchdog = null;
+        };
+        const clearStableDupReset = () => {
+            if (stableDupResetTimer) clearTimeout(stableDupResetTimer);
+            stableDupResetTimer = null;
         };
 
         listener.on("connected", () => {
@@ -1133,6 +1140,15 @@ class ZaloLoginHelper {
                 return;
             }
             retryGuard.resetRetryBudget();
+            // Only clear DuplicateConnection history once the socket stays stably connected for 2 minutes
+            clearStableDupReset();
+            stableDupResetTimer = setTimeout(() => {
+                stableDupResetTimer = null;
+                if (isCurrentListener() && ConnectionManager.isConnected(zaloId)) {
+                    ZaloLoginHelper.duplicateDisconnectHistory.delete(zaloId);
+                }
+            }, 120_000);
+            (stableDupResetTimer as any).unref?.();
             Logger.log(`[ZaloLoginHelper] ${zaloId} ✅ Connected`);
             ConnectionManager.setConnected(zaloId, true);
             DatabaseService.getInstance().setListenerActive(zaloId, true);
@@ -1153,8 +1169,34 @@ class ZaloLoginHelper {
                 return;
             }
             tornDown = true;
+            clearStableDupReset();
             ConnectionManager.setConnected(zaloId, false);
             ConnectionManager.setListenerStarted(zaloId, false);
+
+            // DuplicateConnection (code 3000): handle before generic broadcast so UI gets exact reason when stopping loop
+            if (code === CloseReason.DuplicateConnection && currentConnection && !ZaloLoginHelper.removedAccounts.has(zaloId)) {
+                const now = Date.now();
+                const windowMs = 3 * 60 * 1000;
+                const recent = (ZaloLoginHelper.duplicateDisconnectHistory.get(zaloId) || []).filter(t => now - t < windowMs);
+                recent.push(now);
+                ZaloLoginHelper.duplicateDisconnectHistory.set(zaloId, recent);
+                ConnectionManager.removeConnection(zaloId);
+
+                if (recent.length >= 2) {
+                    // Repeated kick within 3 minutes = another app / browser tab is actively holding this Zalo Web session.
+                    // Stop auto-reconnecting so the two apps do not kick each other in an infinite loop!
+                    Logger.warn(`[ZaloLoginHelper] ${zaloId} DuplicateConnection (code 3000) lặp lại ${recent.length} lần/3 phút — dừng tự kết nối lại để tránh vòng lặp đá nhau. Hãy dùng "Get Cookie / Chia sẻ 10 máy" để dùng chung nhiều máy.`);
+                    DatabaseService.getInstance().setListenerActive(zaloId, false);
+                    EventBroadcaster.broadcastDisconnected(zaloId, 'duplicate_connection');
+                    return;
+                }
+
+                // First hit in 3 min (e.g. one-off Zalo PC open/close): retry once after 15s
+                Logger.warn(`[ZaloLoginHelper] ${zaloId} DuplicateConnection (code 3000) lần 1 — thử nối lại sau 15s (nếu tiếp tục bị đá sẽ dừng tự nối lại).`);
+                EventBroadcaster.broadcastDisconnected(zaloId, `${eventType} - DuplicateConnection`);
+                ZaloLoginHelper.scheduleReconnect(zaloId, connection.auth, 2);
+                return;
+            }
 
             EventBroadcaster.broadcastDisconnected(zaloId, `${eventType} - ${CloseReason[code] || code}`);
 
@@ -1184,14 +1226,6 @@ class ZaloLoginHelper {
                 return;
             }
 
-
-            // DuplicateConnection (code 3000): another browser/device opened a direct Zalo WebSocket with the same cookie.
-            // Back off cleanly (attempt=3 → 40s) instead of thrashing in a 5s kick loop, and log guidance to use Shared Cookie Multi-Device Sync.
-            if (code === CloseReason.DuplicateConnection) {
-                Logger.warn(`[ZaloLoginHelper] ${zaloId} DuplicateConnection (code 3000) — phiên Zalo đang được mở trực tiếp ở thiết bị khác. Hãy dùng "Get Cookie Đa Máy Realtime" để chạy song song tối đa 10 máy không bị đăng xuất.`);
-                ZaloLoginHelper.scheduleReconnect(zaloId, connection.auth, 3);
-                return;
-            }
 
             ZaloLoginHelper.scheduleReconnect(zaloId, connection.auth, 0);
         };
