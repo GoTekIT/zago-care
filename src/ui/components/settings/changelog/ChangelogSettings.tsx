@@ -20,6 +20,24 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.1.1',
+    date: '12/2026',
+    type: 'patch',
+    highlights: [
+      tr('🔇 Sửa dứt điểm lỗi popup "CẢNH BÁO — Tài khoản ... bị ngắt kết nối" cứ hiện liên tục rồi tự kết nối lại khi Zalo đổi cổng WebSocket, chập chờn mạng hoặc đánh thức máy.'),
+    ],
+    changes: [
+      {
+        category: 'fixed',
+        items: [
+          tr('Khi Zalo tự nối lại ngầm (WebSocket đóng tạm thời / `DuplicateConnection` lần 1 / `scheduleReconnect`), hệ thống chuyển trạng thái yên lặng (`reconnecting`) thay vì bật popup cảnh báo liên tục.'),
+          tr('Bổ sung thời gian ân hạn 15 giây + giãn cách 5 phút/tài khoản cho thông báo mất kết nối ở UI (nếu tự kết nối lại trong 15 giây sẽ tự hủy thông báo, không còn làm phiền), đồng thời không hiện cảnh báo khi ngắt kết nối thủ công.'),
+          tr('Tăng cửa sổ phát hiện xung đột phiên `DuplicateConnection (3000)` lên 10 phút để chặn vòng lặp đá nhau với Zalo PC/Web, và tránh gửi cảnh báo Lark giả khi app đang tự nối lại ngầm.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.1.0',
     date: '12/2026',
     type: 'minor',

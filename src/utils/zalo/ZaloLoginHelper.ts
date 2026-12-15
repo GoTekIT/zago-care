@@ -1140,14 +1140,14 @@ class ZaloLoginHelper {
                 return;
             }
             retryGuard.resetRetryBudget();
-            // Only clear DuplicateConnection history once the socket stays stably connected for 2 minutes
+            // Only clear DuplicateConnection history once the socket stays stably connected for 10 minutes
             clearStableDupReset();
             stableDupResetTimer = setTimeout(() => {
                 stableDupResetTimer = null;
                 if (isCurrentListener() && ConnectionManager.isConnected(zaloId)) {
                     ZaloLoginHelper.duplicateDisconnectHistory.delete(zaloId);
                 }
-            }, 120_000);
+            }, 600_000);
             (stableDupResetTimer as any).unref?.();
             Logger.log(`[ZaloLoginHelper] ${zaloId} ✅ Connected`);
             ConnectionManager.setConnected(zaloId, true);
@@ -1173,39 +1173,39 @@ class ZaloLoginHelper {
             ConnectionManager.setConnected(zaloId, false);
             ConnectionManager.setListenerStarted(zaloId, false);
 
+            // Intentional manual disconnect or deleted account: notify silently without triggering a warning popup or reconnect
+            if (!currentConnection || ZaloLoginHelper.removedAccounts.has(zaloId)) {
+                Logger.log(`[ZaloLoginHelper] ${zaloId} connection removed/manual disconnect - skipping reconnect`);
+                ZaloLoginHelper.removedAccounts.delete(zaloId);
+                EventBroadcaster.broadcastDisconnected(zaloId, 'manual_disconnect');
+                return;
+            }
+
             // DuplicateConnection (code 3000): handle before generic broadcast so UI gets exact reason when stopping loop
-            if (code === CloseReason.DuplicateConnection && currentConnection && !ZaloLoginHelper.removedAccounts.has(zaloId)) {
+            if (code === CloseReason.DuplicateConnection) {
                 const now = Date.now();
-                const windowMs = 3 * 60 * 1000;
+                const windowMs = 10 * 60 * 1000; // 10-minute window to catch periodic Zalo PC/Web wake-ups
                 const recent = (ZaloLoginHelper.duplicateDisconnectHistory.get(zaloId) || []).filter(t => now - t < windowMs);
                 recent.push(now);
                 ZaloLoginHelper.duplicateDisconnectHistory.set(zaloId, recent);
                 ConnectionManager.removeConnection(zaloId);
 
                 if (recent.length >= 2) {
-                    // Repeated kick within 3 minutes = another app / browser tab is actively holding this Zalo Web session.
+                    // Repeated kick within 10 minutes = another app / browser tab is actively holding this Zalo Web session.
                     // Stop auto-reconnecting so the two apps do not kick each other in an infinite loop!
-                    Logger.warn(`[ZaloLoginHelper] ${zaloId} DuplicateConnection (code 3000) lặp lại ${recent.length} lần/3 phút — dừng tự kết nối lại để tránh vòng lặp đá nhau. Hãy dùng "Get Cookie / Chia sẻ 10 máy" để dùng chung nhiều máy.`);
+                    Logger.warn(`[ZaloLoginHelper] ${zaloId} DuplicateConnection (code 3000) lặp lại ${recent.length} lần/10 phút — dừng tự kết nối lại để tránh vòng lặp đá nhau. Hãy dùng "Get Cookie / Chia sẻ 10 máy" để dùng chung nhiều máy.`);
                     DatabaseService.getInstance().setListenerActive(zaloId, false);
                     EventBroadcaster.broadcastDisconnected(zaloId, 'duplicate_connection');
                     return;
                 }
 
-                // First hit in 3 min (e.g. one-off Zalo PC open/close): retry once after 15s
-                Logger.warn(`[ZaloLoginHelper] ${zaloId} DuplicateConnection (code 3000) lần 1 — thử nối lại sau 15s (nếu tiếp tục bị đá sẽ dừng tự nối lại).`);
-                EventBroadcaster.broadcastDisconnected(zaloId, `${eventType} - DuplicateConnection`);
+                // First hit in 10 min (e.g. one-off Zalo PC open/close): silently auto-recover without alarming popup
+                Logger.warn(`[ZaloLoginHelper] ${zaloId} DuplicateConnection (code 3000) lần 1 — tự nối lại ngầm sau 20s (nếu tiếp tục bị đá sẽ dừng tự nối lại).`);
+                EventBroadcaster.broadcastDisconnected(zaloId, `reconnecting - DuplicateConnection`);
                 ZaloLoginHelper.scheduleReconnect(zaloId, connection.auth, 2);
                 return;
             }
 
-            EventBroadcaster.broadcastDisconnected(zaloId, `${eventType} - ${CloseReason[code] || code}`);
-
-            if (!currentConnection) {
-                // Actively disconnected (Disconnect, log out, delete the account): does not log in again by itself. Previously it still scheduled
-                // a re-login after 5 s, so "Ngắt kết nối" (Disconnect) did not hold.
-                Logger.log(`[ZaloLoginHelper] ${zaloId} connection removed - skipping reconnect`);
-                return;
-            }
             ConnectionManager.removeConnection(zaloId);
 
             // ── Auto-reconnect ────────────────────────────────────────────────
@@ -1215,18 +1215,15 @@ class ZaloLoginHelper {
             if (fatalCodes.has(code)) {
                 Logger.warn(`[ZaloLoginHelper] ${zaloId} fatal disconnect (${CloseReason[code]}) - marking listener_active=0`);
                 DatabaseService.getInstance().setListenerActive(zaloId, false);
+                EventBroadcaster.broadcastDisconnected(zaloId, `${eventType} - ${CloseReason[code] || code}`);
                 EventBroadcaster.broadcastListenerDead(zaloId, `fatal_${CloseReason[code] || code}`);
                 return;
             }
 
-            // If the account was deleted on purpose → do not reconnect
-            if (ZaloLoginHelper.removedAccounts.has(zaloId)) {
-                Logger.log(`[ZaloLoginHelper] ${zaloId} was removed - skipping reconnect`);
-                ZaloLoginHelper.removedAccounts.delete(zaloId);
-                return;
-            }
-
-
+            // Transient WebSocket close: immediately scheduling auto-reconnect → emit `reconnecting - ...`
+            // so the UI updates status quietly instead of popping up scary disconnect warnings every time Zalo recycles a socket.
+            // If all reconnect attempts fail, scheduleReconnect emits `event:listenerDead` to alert the user.
+            EventBroadcaster.broadcastDisconnected(zaloId, `reconnecting - ${eventType} - ${CloseReason[code] || code}`);
             ZaloLoginHelper.scheduleReconnect(zaloId, connection.auth, 0);
         };
 

@@ -99,6 +99,8 @@ class LarkAlertService {
             const zaloId = String(data?.zaloId || '');
             const reason = String(data?.reason || data?.code || 'unknown');
             if (!zaloId) return;
+            // Ignore silent auto-reconnects & manual disconnects
+            if (reason === 'manual_disconnect' || reason.startsWith('reconnecting')) return;
             const cooldownKey = `disconnect:${zaloId}`;
             if (!this.allowAlert(cooldownKey, 15 * 60 * 1000)) return;
             const isDup = reason.toLowerCase().includes('duplicate') || String(data?.code) === '3000';

@@ -1900,8 +1900,19 @@ export function useZaloEvents() {
       }
     });
 
+    // Grace timers & cooldowns so transient auto-reconnect blips NEVER spam "bị ngắt kết nối" popups
+    const pendingDisconnectToast = new Map<string, ReturnType<typeof setTimeout>>();
+    const lastDisconnectToastAt = new Map<string, number>();
+    const DISCONNECT_TOAST_GRACE_MS = 15_000;
+    const DISCONNECT_TOAST_COOLDOWN_MS = 5 * 60 * 1000;
+    const clearDisconnectToastTimer = (zaloId: string) => {
+      const t = pendingDisconnectToast.get(zaloId);
+      if (t) { clearTimeout(t); pendingDisconnectToast.delete(zaloId); }
+    };
+
     const unsubConnected = afterCatchUp.on('event:connected', (data: any) => {
       if (!data?.zaloId) return;
+      clearDisconnectToastTimer(String(data.zaloId));
       updateAccountStatus(data.zaloId, true, true);
       updateListenerActive(data.zaloId, true);
       // Zalo My Documents: the conversation ID is already in the login session → the pinned list pins exactly that conversation
@@ -2103,8 +2114,15 @@ export function useZaloEvents() {
     });
 
     const unsubDisconnected = afterCatchUp.on('event:disconnected', (data: any) => {
+      const zid = String(data?.zaloId || '');
+      const reasonStr = String(data?.reason || '');
       updateAccountStatus(data.zaloId, false, false);
-      if (data?.reason === 'session_invalid') {
+      if (reasonStr === 'manual_disconnect') {
+        clearDisconnectToastTimer(zid);
+        return;
+      }
+      if (reasonStr === 'session_invalid') {
+        clearDisconnectToastTimer(zid);
         // The provider rejected the login itself (e.g. Telegram AUTH_KEY_DUPLICATED):
         // reconnecting cannot help, only a new login can.
         updateListenerActive(data.zaloId, false);
@@ -2114,8 +2132,12 @@ export function useZaloEvents() {
         );
         return;
       }
-      if (data?.reason === 'duplicate_connection') {
+      if (reasonStr === 'duplicate_connection') {
+        clearDisconnectToastTimer(zid);
         updateListenerActive(data.zaloId, false);
+        const now = Date.now();
+        if (now - (lastDisconnectToastAt.get(`dup:${zid}`) || 0) < DISCONNECT_TOAST_COOLDOWN_MS) return;
+        lastDisconnectToastAt.set(`dup:${zid}`, now);
         const dupAcc = useAccountStore.getState().accounts.find(a => a.zalo_id === data.zaloId);
         const label = dupAcc?.full_name || data.zaloId;
         showNotification(
@@ -2124,9 +2146,8 @@ export function useZaloEvents() {
         );
         return;
       }
-      // Zalo reconnects by itself within a few seconds like Zalo Web (Zalo PC logs in / out): only the status changes, no notice. If it
-      // cannot reconnect, main reports again (closed / timed out), and only then is the notice shown
-      if (String(data?.reason || '').startsWith('reconnecting')) return;
+      // Transient auto-reconnect (Zalo WebSocket recycling, network blip, Zalo PC wake-up): update status quietly, ZERO toast spam!
+      if (reasonStr.startsWith('reconnecting')) return;
       // Telegram bot stopped receiving messages (another place is receiving the bot's messages, bad token): state the reason and the fix
       const account = useAccountStore.getState().accounts.find(a => a.zalo_id === data.zaloId);
       const botMessage = botDisconnectMessage(data?.reason, account?.full_name || '');
@@ -2134,7 +2155,19 @@ export function useZaloEvents() {
         showNotification(botMessage, 'warning');
         return;
       }
-      showNotification(tr('Tài khoản {{zaloId}} bị ngắt kết nối', { zaloId: data.zaloId }), 'warning');
+      // For any other unexpected disconnect: wait 15s grace window; if account reconnects within 15s, cancel silently!
+      // Also throttle to at most 1 toast per 5 minutes per account.
+      clearDisconnectToastTimer(zid);
+      const timer = setTimeout(() => {
+        pendingDisconnectToast.delete(zid);
+        const latestAcc = useAccountStore.getState().accounts.find(a => a.zalo_id === data.zaloId);
+        if (latestAcc?.isConnected) return;
+        const now = Date.now();
+        if (now - (lastDisconnectToastAt.get(zid) || 0) < DISCONNECT_TOAST_COOLDOWN_MS) return;
+        lastDisconnectToastAt.set(zid, now);
+        showNotification(tr('Tài khoản {{zaloId}} bị ngắt kết nối', { zaloId: data.zaloId }), 'warning');
+      }, DISCONNECT_TOAST_GRACE_MS);
+      pendingDisconnectToast.set(zid, timer);
     });
 
     // ─── Listener dead (max retries or fatal token error) ──────────────
@@ -2502,6 +2535,8 @@ export function useZaloEvents() {
       unsubAccountProfile();
       unsubUnreadChanged();
       unsubReplyStateChanged();
+      for (const t of pendingDisconnectToast.values()) clearTimeout(t);
+      pendingDisconnectToast.clear();
       unsubDisconnected();
       unsubListenerDead();
       unsubTyping();
