@@ -28,6 +28,7 @@ import { PluginPanelToggle } from '@/components/plugins/contributions/PluginChat
 import { CHANNEL, isZalo, isFacebook, isTelegram, isTelegramUser, resolveChannel } from '@/lib/channels/channelHelper';
 import PeerInitials from '@/components/common/avatars/PeerInitials';
 import { ZaloHeaderPresence } from '../zalo/presence/ZaloOnlinePresence';
+import TeamPresencePill from './TeamPresencePill';
 import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
 
@@ -1006,6 +1007,9 @@ export default function ChatHeader() {
                 <line x1="9" y1="21" x2="9" y2="9"/>
               </svg>
             </button>
+          )}
+          {!isMyDocs && activeAccountId && activeThreadId && (
+            <TeamPresencePill zaloId={activeAccountId} threadId={activeThreadId} />
           )}
           <button
             title={showAIQuickPanel ? tr('Đóng trợ lý AI') : tr('Trợ lý AI')}

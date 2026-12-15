@@ -29,10 +29,19 @@ export const EMPLOYEE_PROXY_IPC_CHANNELS: ReadonlySet<string> = new Set([
   'ai:listAssistants', 'ai:getAssistant', 'ai:getDefault', 'ai:saveAssistant', 'ai:deleteAssistant', 'ai:testAssistant',
   'ai:getFiles', 'ai:uploadFile', 'ai:removeFile', 'ai:getAccountAssistant', 'ai:setAccountAssistant',
   'ai:getAccountAssistants', 'ai:getUsageLogs', 'ai:getUsageStats',
+  'ai:knowledge:list', 'ai:knowledge:save', 'ai:knowledge:delete', 'ai:knowledge:importFile', 'ai:copilot:suggest',
+  'ai:web:listSessions', 'ai:web:detectModels', 'ai:web:setModel', 'ai:web:syncAssistant',
+  'ai:learning:list', 'ai:learning:save', 'ai:learning:delete', 'ai:learning:setAutoLearn',
+  'ai:learning:distillConversation', 'ai:learning:recordFeedback', 'ai:learning:promoteToKb',
+  'ai:learning:proposeActions', 'ai:learning:applyProposal',
   // CRM (module crm)
   'crm:saveNote', 'crm:deleteNote', 'crm:saveCampaign', 'crm:deleteCampaign', 'crm:cloneCampaign',
   'crm:updateCampaignStatus', 'crm:addCampaignContacts', 'crm:deleteCampaignContacts', 'crm:deleteAllCampaignContacts',
   'crm:getRateLimits', 'crm:clearRateLimits',
+  'crm:precheckPhones', 'crm:cancelPrecheck', 'crm:getFollowupCounts',
+  'crm:templates:list', 'crm:templates:save', 'crm:templates:delete', 'crm:templates:importBatch',
+  // Team collaboration (presence & conversation assignment across 10 shared devices / employees)
+  'collab:setPresence', 'collab:getPresence', 'collab:getAssignment', 'collab:assignThread', 'collab:listOnlineAgents',
   // Conversation / label / quick message data (written to the Boss DB)
   'db:addFriend', 'db:removeFriend', 'db:saveFriends', 'db:upsertFriendRequest', 'db:removeFriendRequest',
   'db:assignLocalLabelToThread', 'db:bulkAssignLocalLabelToThread', 'db:removeLocalLabelFromThread',
@@ -119,6 +128,7 @@ export function proxyChannelModules(channel: string): string[] {
   if (name.startsWith('workflow:')) return ['workflow'];
   if (name.startsWith('integration:')) return ['integration'];
   if (name.startsWith('ai:')) return ['ai_assistant'];
+  if (name.startsWith('collab:')) return ['chat'];
   return [];
 }
 

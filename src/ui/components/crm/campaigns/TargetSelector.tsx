@@ -77,6 +77,12 @@ export default function TargetSelector({ zaloId, channel = CHANNEL.ZALO, allLabe
   const [phoneInput, setPhoneInput] = useState('');
   const [phoneList, setPhoneList] = useState<string[]>([]);
   const [phoneResolved, setPhoneResolved] = useState<Map<string, { uid: string; name: string; avatar?: string } | null>>(new Map());
+  const [precheckDedupeDays, setPrecheckDedupeDays] = useState<number>(7);
+  const [prechecking, setPrechecking] = useState(false);
+  const [precheckStatusByPhone, setPrecheckStatusByPhone] = useState<Map<string, { status: string; fromCache?: boolean; error?: string }>>(new Map());
+  const [precheckSummary, setPrecheckSummary] = useState<{
+    checked: number; total: number; valid: number; notFound: number; recentlyMessaged: number; fromCache: number; rateLimited: boolean; rateLimitMessage?: string;
+  } | null>(null);
 
   // ── UID tab state ──
   const [uidInput, setUidInput] = useState('');
@@ -212,7 +218,79 @@ export default function TargetSelector({ zaloId, channel = CHANNEL.ZALO, allLabe
     resolvedForRef.current = zaloId;
     setPhoneResolved(new Map());
     setUidResolved(new Map());
+    setPrecheckStatusByPhone(new Map());
+    setPrecheckSummary(null);
   }, [zaloId]);
+
+  useEffect(() => {
+    if (!ipc.on) return;
+    const unsub = ipc.on('crm:precheckProgress', (data: any) => {
+      if (!data || data.ownerZaloId !== zaloId) return;
+      setPrecheckSummary({
+        checked: Number(data.checked) || 0,
+        total: Number(data.total) || 0,
+        valid: Number(data.valid) || 0,
+        notFound: Number(data.notFound) || 0,
+        recentlyMessaged: Number(data.recentlyMessaged) || 0,
+        fromCache: Number(data.fromCache) || 0,
+        rateLimited: Boolean(data.rateLimited),
+      });
+    });
+    return () => { if (typeof unsub === 'function') unsub(); };
+  }, [zaloId]);
+
+  const handleRunPhonePrecheck = async () => {
+    if (!zaloId || phoneList.length === 0 || prechecking || !ipc.crm?.precheckPhones) return;
+    setPrechecking(true);
+    setPrecheckSummary({ checked: 0, total: phoneList.length, valid: 0, notFound: 0, recentlyMessaged: 0, fromCache: 0, rateLimited: false });
+    try {
+      const res = await ipc.crm.precheckPhones({
+        zaloId,
+        phones: phoneList,
+        dedupeDays: precheckDedupeDays,
+        useCache: true,
+      });
+      if (res?.items?.length) {
+        const nextStatus = new Map<string, { status: string; fromCache?: boolean; error?: string }>();
+        const nextResolved = new Map(phoneResolved);
+        for (const item of res.items) {
+          nextStatus.set(item.phone, { status: item.status, fromCache: item.fromCache, error: item.error });
+          if (item.uid) {
+            nextResolved.set(item.phone, {
+              uid: item.uid,
+              name: item.displayName || item.phone,
+              avatar: item.avatar || '',
+            });
+          }
+        }
+        setPrecheckStatusByPhone(nextStatus);
+        setPhoneResolved(nextResolved);
+      }
+      setPrecheckSummary({
+        checked: res?.checked ?? phoneList.length,
+        total: res?.total ?? phoneList.length,
+        valid: res?.valid ?? 0,
+        notFound: res?.notFound ?? 0,
+        recentlyMessaged: res?.recentlyMessaged ?? 0,
+        fromCache: res?.fromCache ?? 0,
+        rateLimited: Boolean(res?.rateLimited),
+        rateLimitMessage: res?.rateLimitMessage || res?.error,
+      });
+    } finally {
+      setPrechecking(false);
+    }
+  };
+
+  const handleCancelPhonePrecheck = async () => {
+    if (!zaloId || !ipc.crm?.cancelPrecheck) return;
+    try { await ipc.crm.cancelPrecheck({ zaloId }); } catch {}
+  };
+
+  const handleKeepValidPhonesOnly = () => {
+    const validPhones = phoneList.filter((p) => precheckStatusByPhone.get(p)?.status === 'valid');
+    setPhoneInput(validPhones.join('\n'));
+    setPhoneList(validPhones);
+  };
 
   // Available = not already in campaign
   const available = useMemo(() =>
@@ -720,17 +798,73 @@ export default function TargetSelector({ zaloId, channel = CHANNEL.ZALO, allLabe
               </div>
               {/* Right: phone list */}
               <div className="w-1/2 flex flex-col">
-                <div className="px-3 py-2 border-b border-border/50 flex-shrink-0 flex items-center justify-between">
-                  <p className="text-[11px] text-muted-foreground font-medium">
-                    {trx('{{count}} số hợp lệ', { count: phoneList.length })}
-                    {phoneList.length > 0 && (() => {
-                      const resolved = phoneList.filter(p => phoneResolved.get(p) != null).length;
-                      return resolved > 0 ? <span className="text-green-400 ml-1">{trx('· {{resolved}} có tên', { resolved })}</span> : null;
-                    })()}
-                  </p>
+                <div className="px-3 py-2 border-b border-border/50 flex-shrink-0 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] text-muted-foreground font-medium">
+                      {trx('{{count}} số hợp lệ', { count: phoneList.length })}
+                      {phoneList.length > 0 && (() => {
+                        const resolved = phoneList.filter(p => phoneResolved.get(p) != null).length;
+                        return resolved > 0 ? <span className="text-green-400 ml-1">{trx('· {{resolved}} có tên', { resolved })}</span> : null;
+                      })()}
+                    </p>
+                    {phoneList.length > 0 && (
+                      <button onClick={() => { setPhoneInput(''); setPhoneList([]); setPhoneResolved(new Map()); setPrecheckStatusByPhone(new Map()); setPrecheckSummary(null); }}
+                        className="text-[11px] text-red-400 hover:text-red-300">{tr('Xóa tất cả')}</button>
+                    )}
+                  </div>
                   {phoneList.length > 0 && (
-                    <button onClick={() => { setPhoneInput(''); setPhoneList([]); setPhoneResolved(new Map()); }}
-                      className="text-[11px] text-red-400 hover:text-red-300">{tr('Xóa tất cả')}</button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <select
+                        value={precheckDedupeDays}
+                        onChange={(e) => setPrecheckDedupeDays(Number(e.target.value))}
+                        disabled={prechecking}
+                        title="Bỏ qua SĐT đã gửi thành công trong N ngày gần đây"
+                        className="bg-muted border border-input rounded-md px-1.5 py-1 text-[10px] text-foreground outline-none"
+                      >
+                        <option value={0}>Không lọc trùng ngày</option>
+                        <option value={3}>Chống gửi trùng 3 ngày</option>
+                        <option value={7}>Chống gửi trùng 7 ngày</option>
+                        <option value={14}>Chống gửi trùng 14 ngày</option>
+                        <option value={30}>Chống gửi trùng 30 ngày</option>
+                      </select>
+                      {prechecking ? (
+                        <button
+                          type="button"
+                          onClick={handleCancelPhonePrecheck}
+                          className="px-2 py-1 rounded-md bg-red-500/15 border border-red-500/40 text-red-400 text-[10px] font-medium hover:bg-red-500/25"
+                        >
+                          ⏹ Dừng ({precheckSummary?.checked || 0}/{phoneList.length})
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handleRunPhonePrecheck}
+                          className="px-2 py-1 rounded-md bg-blue-500/15 border border-blue-500/40 text-blue-400 text-[10px] font-medium hover:bg-blue-500/25"
+                        >
+                          🔍 Lọc & Kiểm tra Zalo
+                        </button>
+                      )}
+                      {!prechecking && precheckSummary && precheckSummary.valid > 0 && (precheckSummary.notFound > 0 || precheckSummary.recentlyMessaged > 0) && (
+                        <button
+                          type="button"
+                          onClick={handleKeepValidPhonesOnly}
+                          className="px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 text-[10px] font-medium hover:bg-emerald-500/25"
+                        >
+                          ✨ Chỉ giữ {precheckSummary.valid} SĐT hợp lệ
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {precheckSummary && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">✓ {precheckSummary.valid} có Zalo</span>
+                      {precheckSummary.notFound > 0 && <span className="px-1.5 py-0.5 rounded bg-red-500/15 text-red-400">✕ {precheckSummary.notFound} chưa có Zalo</span>}
+                      {precheckSummary.recentlyMessaged > 0 && <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">↺ {precheckSummary.recentlyMessaged} đã gửi gần đây</span>}
+                      {precheckSummary.fromCache > 0 && <span className="px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-300">⚡ {precheckSummary.fromCache} từ cache</span>}
+                      {precheckSummary.rateLimited && (
+                        <span className="text-amber-400 font-medium">⚠️ {precheckSummary.rateLimitMessage || 'Đã tạm dừng do chạm giới hạn tra cứu Zalo'}</span>
+                      )}
+                    </div>
                   )}
                 </div>
                 <div className="flex-1 overflow-y-auto">
@@ -739,11 +873,12 @@ export default function TargetSelector({ zaloId, channel = CHANNEL.ZALO, allLabe
                   ) : (
                     phoneList.map((phone, i) => {
                       const resolved = phoneResolved.get(phone);
+                      const checkInfo = precheckStatusByPhone.get(phone);
                       // Check both resolved UID and phone: prefix for previously added unresolved phones
                       const phoneContactId = `phone:${phone}`;
                       const existing = existingContactIds.has(resolved?.uid || '') || existingContactIds.has(phoneContactId);
                       return (
-                        <div key={phone} className={`flex items-center gap-2 px-3 py-2 border-b border-border/30 ${existing ? 'opacity-40' : ''}`}>
+                        <div key={phone} className={`flex items-center gap-2 px-3 py-2 border-b border-border/30 ${existing || checkInfo?.status === 'not_found' || checkInfo?.status === 'recently_messaged' ? 'opacity-50' : ''}`}>
                           <span className="text-[11px] text-muted-foreground w-5 text-right flex-shrink-0">{i + 1}</span>
                           {/* Avatar */}
                           <div className="w-7 h-7 rounded-full flex-shrink-0 overflow-hidden bg-muted">
@@ -764,6 +899,9 @@ export default function TargetSelector({ zaloId, channel = CHANNEL.ZALO, allLabe
                               : <p className="text-xs text-muted-foreground font-mono">{phone}</p>
                             }
                           </div>
+                          {checkInfo?.status === 'valid' && <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 flex-shrink-0">{checkInfo.fromCache ? '✓ Cache' : '✓ Zalo'}</span>}
+                          {checkInfo?.status === 'not_found' && <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 flex-shrink-0">Không có Zalo</span>}
+                          {checkInfo?.status === 'recently_messaged' && <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 flex-shrink-0">Đã gửi</span>}
                           {existing && <span className="text-[10px] text-yellow-500 flex-shrink-0">{tr('đã có')}</span>}
                           <button onClick={() => removePhone(phone)} className="text-muted-foreground hover:text-red-400 text-xs flex-shrink-0 ml-1">✕</button>
                         </div>

@@ -20,6 +20,7 @@ import {
 import { normalizeSuggestionCount, parseSuggestionResult, suggestionSystemPrompt } from '../../shared/ai/replySuggestions';
 import type { AIAssistant, AIAssistantFile, ChatMessage, AIPlatform } from '../../models';
 import { tr } from '../../shared/i18n';
+import KnowledgeRagService from './KnowledgeRagService';
 
 // ─── Encryption helpers ───────────────────────────────────────────────────────
 
@@ -500,11 +501,29 @@ VÍ DỤ ĐẦU RA ĐÚNG:
 
     const wanted = normalizeSuggestionCount(count);
     const contextCount = assistant.contextMessageCount || 30;
+    const recentSlice = chatHistory.slice(-contextCount);
+    // Enrich suggestions with top-3 relevant local RAG knowledge snippets (if any match)
+    let systemContent = suggestionSystemPrompt(wanted);
+    try {
+      const lastCustomerText = recentSlice.filter((m) => m.role === 'user').slice(-3).map((m) => m.content).join(' ');
+      if (lastCustomerText.trim()) {
+        const snippets = KnowledgeRagService.getInstance().retrieveForQuery(lastCustomerText, {
+          topK: 3,
+          maxChars: 1800,
+          assistantId,
+        });
+        if (snippets.length > 0) {
+          systemContent +=
+            '\n\nThông tin tham khảo từ Kho tri thức nội bộ (ưu tiên dùng khi trả lời khách):\n' +
+            snippets.map((s, idx) => `[${idx + 1}] ${s.title}: ${s.excerpt}`).join('\n');
+        }
+      }
+    } catch {}
     // Do NOT use buildSystemPrompt() here, because the assistant system prompt may override
     // the suggest instruction (especially with FREE models). Use only the plain instruction.
     const messages: ChatMessage[] = [
-      { role: 'system', content: suggestionSystemPrompt(wanted) },
-      ...chatHistory.slice(-contextCount).map(m => ({
+      { role: 'system', content: systemContent },
+      ...recentSlice.map(m => ({
         role: m.role as 'user' | 'assistant',
         content: m.content,
       })),

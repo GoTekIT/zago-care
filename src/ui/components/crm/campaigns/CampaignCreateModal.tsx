@@ -15,6 +15,7 @@ import { CampaignSendOptionsControl } from './CampaignParts';
 import TemplateVarHelp from './TemplateVarHelp';
 import SuccessLabelPicker from './SuccessLabelPicker';
 import { useAppStore, type LabelData } from '@/store/app/appStore';
+import { useAccountStore } from '@/store/accounts/accountStore';
 import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
 
@@ -64,6 +65,16 @@ interface CampaignFormData {
   /** "Gắn nhãn khi gửi thành công": JSON arrays of local / Zalo label ids */
   success_local_labels?: string;
   success_zalo_labels?: string;
+  /** Group 1: Multi-account rotation, warm-up ramp, and auto follow-up drip */
+  rotation_account_ids?: string;
+  warmup_enabled?: number;
+  warmup_start_limit?: number;
+  warmup_daily_step?: number;
+  warmup_started_at?: number;
+  followup_enabled?: number;
+  followup_delay_hours?: number;
+  followup_message?: string;
+  followup_stop_on_reply?: number;
 }
 
 interface CampaignCreateModalProps {
@@ -735,6 +746,180 @@ export default function CampaignCreateModal({
   const [stopResumeNextDay, setStopResumeNextDay] = useState(() => campaignFlag(initialData?.stop_resume_next_day) === 1);
   const countStrangersOnly = strangersOption && stopStrangersOnly;
 
+  // ── Group 1: Multi-account rotation, Warm-up & Auto Follow-up ────────────
+  const allAccounts = useAccountStore(s => s.accounts) || [];
+  const otherZaloAccounts = allAccounts.filter(
+    (a: any) => (a.channel || 'zalo') === 'zalo' && String(a.zalo_id) !== String(zaloId || ''),
+  );
+  const [rotationAccountIds, setRotationAccountIds] = useState<string[]>(() => {
+    try {
+      const parsed = JSON.parse(initialData?.rotation_account_ids || '[]');
+      return Array.isArray(parsed) ? parsed.map(String).filter(Boolean) : [];
+    } catch { return []; }
+  });
+  const [warmupEnabled, setWarmupEnabled] = useState(() => Number(initialData?.warmup_enabled) === 1);
+  const [warmupStartLimit, setWarmupStartLimit] = useState(() => Math.max(1, Number(initialData?.warmup_start_limit) || 15));
+  const [warmupDailyStep, setWarmupDailyStep] = useState(() => Math.max(0, Number(initialData?.warmup_daily_step) || 10));
+  const [followupEnabled, setFollowupEnabled] = useState(() => Number(initialData?.followup_enabled) === 1);
+  const [followupDelayHours, setFollowupDelayHours] = useState(() => Math.max(1, Number(initialData?.followup_delay_hours) || 24));
+  const [followupStopOnReply, setFollowupStopOnReply] = useState(() => initialData?.followup_stop_on_reply === undefined ? true : Number(initialData.followup_stop_on_reply) !== 0);
+  const [followupMessage, setFollowupMessage] = useState(() => initialData?.followup_message || '');
+
+  // ── Group 3: Reusable Campaign Templates & JSON Import/Export ────────────
+  const [templates, setTemplates] = useState<any[]>([]);
+  const [showTemplateMenu, setShowTemplateMenu] = useState(false);
+  const [templateNotice, setTemplateNotice] = useState<string | null>(null);
+  const templateImportRef = useRef<HTMLInputElement>(null);
+
+  const loadTemplates = async () => {
+    try {
+      const res = await ipc.crm?.listTemplates?.({ channel });
+      if (res?.success) setTemplates(res.templates || []);
+    } catch {}
+  };
+
+  useEffect(() => {
+    void loadTemplates();
+  }, [channel]);
+
+  const flashTemplateNotice = (msg: string) => {
+    setTemplateNotice(msg);
+    setTimeout(() => setTemplateNotice((cur) => (cur === msg ? null : cur)), 3500);
+  };
+
+  const handleSaveAsTemplate = async () => {
+    const tplName = name.trim() || `Mẫu chiến dịch ${new Date().toLocaleDateString('vi-VN')}`;
+    try {
+      const res = await ipc.crm?.saveTemplate?.({
+        name: tplName,
+        channel,
+        campaign_type: type,
+        template_message: hasMsg ? JSON.stringify(contentConfig) : '',
+        friend_request_message: friendReqMsg.trim(),
+        mixed_config: buildMixedConfig(),
+        settings_json: JSON.stringify({
+          delay_min_seconds: delayMin,
+          delay_max_seconds: delayMax,
+          daily_send_limit: dailyLimit,
+          daily_start_time: dailyStartTime,
+          max_threads: maxThreads,
+          stop_after_failures: stopAfterFailures,
+          warmup_enabled: warmupEnabled ? 1 : 0,
+          warmup_start_limit: warmupStartLimit,
+          warmup_daily_step: warmupDailyStep,
+          followup_enabled: followupEnabled ? 1 : 0,
+          followup_delay_hours: followupDelayHours,
+          followup_message: followupMessage,
+          followup_stop_on_reply: followupStopOnReply ? 1 : 0,
+        }),
+      });
+      if (res?.success) {
+        await loadTemplates();
+        flashTemplateNotice(`✓ Đã lưu mẫu "${tplName}"`);
+      } else {
+        flashTemplateNotice(res?.error || 'Không lưu được mẫu');
+      }
+    } catch (err: any) {
+      flashTemplateNotice(err?.message || 'Lỗi lưu mẫu');
+    }
+  };
+
+  const handleApplyTemplate = (tpl: any) => {
+    if (!name.trim()) setName(tpl.name || '');
+    if (tpl.campaign_type && (!messageOnlyCampaign || tpl.campaign_type === 'message')) {
+      setType(tpl.campaign_type);
+    }
+    if (tpl.template_message) setContentConfig(parseContentConfig(tpl.template_message));
+    if (typeof tpl.friend_request_message === 'string') setFriendReqMsg(tpl.friend_request_message);
+    if (tpl.mixed_config) {
+      const m = parseMixedConfig(tpl.mixed_config);
+      if (m.actions) setMixedActions(m.actions);
+      if (m.group_ids) setInviteGroupIds(m.group_ids);
+    }
+    try {
+      const s = JSON.parse(tpl.settings_json || '{}');
+      if (s.delay_min_seconds && s.delay_max_seconds) { setDelayMin(s.delay_min_seconds); setDelayMax(s.delay_max_seconds); }
+      if (typeof s.daily_send_limit === 'number') setDailyLimit(s.daily_send_limit);
+      if (s.daily_start_time) setDailyStartTime(s.daily_start_time);
+      if (s.max_threads) setMaxThreads(normalizeCampaignThreads(s.max_threads));
+      if (typeof s.stop_after_failures === 'number') setStopAfterFailures(normalizeStopAfterFailures(s.stop_after_failures));
+      if (s.warmup_enabled !== undefined) setWarmupEnabled(Number(s.warmup_enabled) === 1);
+      if (s.warmup_start_limit) setWarmupStartLimit(Number(s.warmup_start_limit));
+      if (s.warmup_daily_step !== undefined) setWarmupDailyStep(Number(s.warmup_daily_step));
+      if (s.followup_enabled !== undefined) setFollowupEnabled(Number(s.followup_enabled) === 1);
+      if (s.followup_delay_hours) setFollowupDelayHours(Number(s.followup_delay_hours));
+      if (typeof s.followup_message === 'string') setFollowupMessage(s.followup_message);
+      if (s.followup_stop_on_reply !== undefined) setFollowupStopOnReply(Number(s.followup_stop_on_reply) !== 0);
+    } catch {}
+    setShowTemplateMenu(false);
+    flashTemplateNotice(`✓ Đã nạp mẫu "${tpl.name}"`);
+  };
+
+  const handleDeleteTemplate = async (id: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await ipc.crm?.deleteTemplate?.({ id });
+      await loadTemplates();
+    } catch {}
+  };
+
+  const handleExportTemplatesJson = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      source: 'Zago Care',
+      templates: templates.length > 0 ? templates : [{
+        name: name.trim() || 'Mẫu chiến dịch',
+        channel,
+        campaign_type: type,
+        template_message: hasMsg ? JSON.stringify(contentConfig) : '',
+        friend_request_message: friendReqMsg.trim(),
+        mixed_config: buildMixedConfig(),
+        settings_json: JSON.stringify({
+          delay_min_seconds: delayMin,
+          delay_max_seconds: delayMax,
+          daily_send_limit: dailyLimit,
+          daily_start_time: dailyStartTime,
+          max_threads: maxThreads,
+          warmup_enabled: warmupEnabled ? 1 : 0,
+          warmup_start_limit: warmupStartLimit,
+          warmup_daily_step: warmupDailyStep,
+          followup_enabled: followupEnabled ? 1 : 0,
+          followup_delay_hours: followupDelayHours,
+          followup_message: followupMessage,
+          followup_stop_on_reply: followupStopOnReply ? 1 : 0,
+        }),
+      }],
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `zago-campaign-templates-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    flashTemplateNotice(`✓ Đã xuất ${payload.templates.length} mẫu JSON`);
+  };
+
+  const handleImportTemplatesJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.templates) ? parsed.templates : [parsed]);
+      const res = await ipc.crm?.importTemplatesBatch?.({ templates: list });
+      if (res?.success) {
+        await loadTemplates();
+        flashTemplateNotice(`✓ Đã nhập ${res.imported || 0} mẫu từ JSON`);
+      } else {
+        flashTemplateNotice(res?.error || 'Tệp JSON không hợp lệ');
+      }
+    } catch {
+      flashTemplateNotice('Không đọc được tệp JSON mẫu');
+    }
+  };
+
   // ── Delay range (min/max replaces fixed + jitter) ────────────────────────
   const getInitMinMax = (): [number, number] => {
     const d = initialData;
@@ -888,6 +1073,15 @@ export default function CampaignCreateModal({
       success_local_labels: JSON.stringify(successLocalLabelIds),
       // Zalo keeps one label per conversation → store at most one, so the screen and the queue agree
       success_zalo_labels: JSON.stringify(supportsZaloLabels ? successZaloLabelIds.slice(0, 1) : []),
+      rotation_account_ids: JSON.stringify(zaloCampaign ? rotationAccountIds : []),
+      warmup_enabled: warmupEnabled ? 1 : 0,
+      warmup_start_limit: warmupStartLimit,
+      warmup_daily_step: warmupDailyStep,
+      warmup_started_at: initialData?.warmup_started_at || (warmupEnabled ? Date.now() : 0),
+      followup_enabled: followupEnabled ? 1 : 0,
+      followup_delay_hours: followupDelayHours,
+      followup_message: followupMessage.trim(),
+      followup_stop_on_reply: followupStopOnReply ? 1 : 0,
     });
     setSaving(false);
     onClose();
@@ -919,12 +1113,87 @@ export default function CampaignCreateModal({
         onClick={e => e.stopPropagation()}
       >
         {/* ── Topbar ── */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-border flex-shrink-0">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-border flex-shrink-0 gap-3">
           <div>
             <h3 className="font-bold text-foreground text-[15px]">
               {editMode ? <>{trx('<0/> Chỉnh sửa chiến dịch', { 0: <EditIcon className="w-4 h-4 inline" /> })}</> : <>{trx('<0/> Tạo chiến dịch mới', { 0: <RocketIcon className="w-4 h-4 inline" /> })}</>}
             </h3>
             <p className="text-[11px] text-muted-foreground mt-0.5">{tr('Cấu hình nội dung và phương thức gửi')}</p>
+          </div>
+          <div className="flex items-center gap-1.5 ml-auto relative">
+            {templateNotice && (
+              <span className="text-[11px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-2 py-1 mr-1">
+                {templateNotice}
+              </span>
+            )}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowTemplateMenu((v) => !v)}
+                className="px-2.5 py-1.5 rounded-lg border border-input bg-muted/50 text-[11px] font-medium text-foreground/90 hover:bg-muted transition-colors"
+              >
+                📂 Chọn từ mẫu ({templates.length})
+              </button>
+              {showTemplateMenu && (
+                <div className="absolute right-0 top-full mt-1.5 w-72 bg-popover border border-border rounded-xl shadow-2xl z-30 overflow-hidden">
+                  <div className="px-3 py-2 border-b border-border flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-foreground">Mẫu chiến dịch đã lưu</span>
+                    <button type="button" onClick={() => setShowTemplateMenu(false)} className="text-xs text-muted-foreground hover:text-foreground">✕</button>
+                  </div>
+                  <div className="max-h-60 overflow-y-auto">
+                    {templates.length === 0 ? (
+                      <p className="text-[11px] text-muted-foreground text-center py-5">Chưa có mẫu nào. Nhấn "Lưu làm mẫu" để tạo.</p>
+                    ) : (
+                      templates.map((tpl) => (
+                        <div
+                          key={tpl.id}
+                          onClick={() => handleApplyTemplate(tpl)}
+                          className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border/40 hover:bg-muted/60 cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-foreground truncate">{tpl.name}</p>
+                            <p className="text-[10px] text-muted-foreground">{tpl.campaign_type || 'message'}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => handleDeleteTemplate(tpl.id, e)}
+                            title="Xóa mẫu"
+                            className="text-xs text-muted-foreground hover:text-red-400 px-1"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={handleSaveAsTemplate}
+              title="Lưu cấu hình chiến dịch hiện tại thành mẫu tái sử dụng"
+              className="px-2.5 py-1.5 rounded-lg border border-input bg-muted/50 text-[11px] font-medium text-foreground/90 hover:bg-muted transition-colors"
+            >
+              💾 Lưu mẫu
+            </button>
+            <button
+              type="button"
+              onClick={handleExportTemplatesJson}
+              title="Xuất bộ mẫu chiến dịch ra tệp JSON để chia sẻ / sao lưu"
+              className="px-2 py-1.5 rounded-lg border border-input bg-muted/50 text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+            >
+              ⬇️ JSON
+            </button>
+            <button
+              type="button"
+              onClick={() => templateImportRef.current?.click()}
+              title="Nhập mẫu chiến dịch từ tệp JSON"
+              className="px-2 py-1.5 rounded-lg border border-input bg-muted/50 text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+            >
+              ⬆️ JSON
+            </button>
+            <input ref={templateImportRef} type="file" accept=".json,application/json" onChange={handleImportTemplatesJson} className="hidden" />
           </div>
           <button onClick={onClose}
             className="w-7 h-7 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted transition-colors">
@@ -1189,6 +1458,131 @@ export default function CampaignCreateModal({
                   ? tr('Dừng khi {{stopAfterFailures}} {{v1}} lỗi liên tiếp{{v2}}', { stopAfterFailures, v1: countStrangersOnly ? tr('người lạ') : tr('liên hệ'), v2: stopResumeNextDay ? tr(', {{dailyStartTime}} hôm sau gửi tiếp', { dailyStartTime }) : '' })
                   : tr('Gửi hết danh sách dù lỗi')}
               </p>
+            </div>
+
+            {/* Group 1: Multi-Account Rotation & Failover (Zalo) */}
+            {zaloCampaign && otherZaloAccounts.length > 0 && (
+              <div className="border border-border/70 rounded-lg p-2.5 space-y-1.5">
+                <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider block">
+                  🔄 Luân phiên nick Zalo ({rotationAccountIds.length})
+                </label>
+                <div className="max-h-24 overflow-y-auto space-y-1">
+                  {otherZaloAccounts.map((acc: any) => {
+                    const id = String(acc.zalo_id);
+                    const checked = rotationAccountIds.includes(id);
+                    return (
+                      <label key={id} className="flex items-center gap-1.5 text-[11px] text-foreground/85 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setRotationAccountIds((prev) =>
+                              prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+                            )
+                          }
+                          className="accent-blue-500 w-3.5 h-3.5 flex-shrink-0"
+                        />
+                        <span className="truncate">{acc.display_name || acc.phone || id}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                <p className="text-[9px] text-muted-foreground leading-relaxed">
+                  Tự động xoay vòng giữa các nick online & đổi sang nick dự phòng khi 1 nick chạm giới hạn.
+                </p>
+              </div>
+            )}
+
+            {/* Group 1: Warm-up (Nuôi nick tăng dần) */}
+            <div className="border border-border/70 rounded-lg p-2.5 space-y-1.5">
+              <label className="flex items-center gap-2 cursor-pointer text-[11px] font-semibold text-foreground/90 select-none">
+                <input
+                  type="checkbox"
+                  checked={warmupEnabled}
+                  onChange={(e) => setWarmupEnabled(e.target.checked)}
+                  className="accent-blue-500 w-3.5 h-3.5"
+                />
+                🔥 Warm-up tăng dần
+              </label>
+              {warmupEnabled && (
+                <div className="grid grid-cols-2 gap-1.5 pt-1">
+                  <div>
+                    <span className="text-[9px] text-muted-foreground block mb-0.5">Ngày 1 (tin)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={500}
+                      value={warmupStartLimit}
+                      onChange={(e) => setWarmupStartLimit(Math.max(1, Number(e.target.value) || 1))}
+                      className="w-full bg-card border border-input rounded px-2 py-1 text-[11px] text-foreground"
+                    />
+                  </div>
+                  <div>
+                    <span className="text-[9px] text-muted-foreground block mb-0.5">Tăng/ngày</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={200}
+                      value={warmupDailyStep}
+                      onChange={(e) => setWarmupDailyStep(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full bg-card border border-input rounded px-2 py-1 text-[11px] text-foreground"
+                    />
+                  </div>
+                </div>
+              )}
+              <p className="text-[9px] text-muted-foreground leading-relaxed">
+                {warmupEnabled
+                  ? `Ngày 1 gửi ${warmupStartLimit} tin, mỗi ngày tăng +${warmupDailyStep} tin${dailyLimit > 0 ? ` (tối đa ${dailyLimit}/ngày)` : ''}.`
+                  : 'Tăng dần hạn mức gửi mỗi ngày để bảo vệ nick mới.'}
+              </p>
+            </div>
+
+            {/* Group 1: Auto Follow-up Drip Sequence */}
+            <div className="border border-border/70 rounded-lg p-2.5 space-y-1.5">
+              <label className="flex items-center gap-2 cursor-pointer text-[11px] font-semibold text-foreground/90 select-none">
+                <input
+                  type="checkbox"
+                  checked={followupEnabled}
+                  onChange={(e) => setFollowupEnabled(e.target.checked)}
+                  className="accent-blue-500 w-3.5 h-3.5"
+                />
+                ⏱ Tự động Follow-up
+              </label>
+              {followupEnabled && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] text-muted-foreground">Sau</span>
+                    <select
+                      value={followupDelayHours}
+                      onChange={(e) => setFollowupDelayHours(Number(e.target.value))}
+                      className="bg-card border border-input rounded px-1.5 py-0.5 text-[11px] text-foreground outline-none"
+                    >
+                      <option value={2}>2 giờ</option>
+                      <option value={6}>6 giờ</option>
+                      <option value={12}>12 giờ</option>
+                      <option value={24}>24 giờ</option>
+                      <option value={48}>48 giờ</option>
+                      <option value={72}>72 giờ</option>
+                    </select>
+                  </div>
+                  <label className="flex items-center gap-1.5 cursor-pointer text-[10px] text-muted-foreground select-none">
+                    <input
+                      type="checkbox"
+                      checked={followupStopOnReply}
+                      onChange={(e) => setFollowupStopOnReply(e.target.checked)}
+                      className="accent-blue-500 w-3 h-3"
+                    />
+                    Tự hủy nếu khách đã trả lời
+                  </label>
+                  <textarea
+                    value={followupMessage}
+                    onChange={(e) => setFollowupMessage(e.target.value)}
+                    rows={3}
+                    placeholder="VD: Dạ anh/chị {name} đã kịp xem thông tin bên em gửi chưa ạ?"
+                    className="w-full bg-card border border-input rounded-lg px-2 py-1.5 text-[11px] text-foreground placeholder-subtle-foreground resize-none outline-none focus:border-blue-500"
+                  />
+                </div>
+              )}
             </div>
 
             {/* Warning */}

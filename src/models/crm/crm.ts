@@ -58,6 +58,18 @@ export interface CRMCampaign {
     success_zalo_labels?: string;
     /** When to resume automatically after an auto stop "Mai gửi tiếp" (send again tomorrow) (0 = not scheduled) */
     auto_resume_at?: number;
+    /** Multi-Account Rotation / Failover: JSON array of backup/rotation Zalo account IDs sharing load */
+    rotation_account_ids?: string;
+    /** Warm-up (Nuôi nick): gradually ramp daily send limit from warmup_start_limit by warmup_daily_step per day */
+    warmup_enabled?: number;
+    warmup_start_limit?: number;
+    warmup_daily_step?: number;
+    warmup_started_at?: number;
+    /** Auto Follow-up Drip Sequence: send a follow-up message after delay_hours if contact hasn't replied */
+    followup_enabled?: number;
+    followup_delay_hours?: number;
+    followup_message?: string;
+    followup_stop_on_reply?: number;
     created_at?: number;
     updated_at?: number;
     total_contacts?: number;

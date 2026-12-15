@@ -778,6 +778,19 @@ declare global {
         getQueueStatus: (params: { zaloId: string }) => Promise<{ success: boolean; status: any }>;
         getRateLimits: (params: { zaloId: string; opts?: { limit?: number; activeOnly?: boolean } }) => Promise<{ success: boolean; items: any[]; error?: string }>;
         clearRateLimits: (params: { zaloId: string }) => Promise<{ success: boolean; error?: string }>;
+        precheckPhones: (params: { zaloId: string; phones: string[]; dedupeDays?: number; useCache?: boolean }) => Promise<{
+          success: boolean; cancelled: boolean; rateLimited: boolean; rateLimitMessage?: string;
+          total: number; checked: number; valid: number; notFound: number; recentlyMessaged: number;
+          duplicates: number; invalidFormat: number; fromCache: number;
+          items: Array<{ raw: string; phone: string; status: string; uid?: string; displayName?: string; avatar?: string; fromCache?: boolean; error?: string }>;
+          error?: string;
+        }>;
+        cancelPrecheck: (params: { zaloId: string }) => Promise<{ success: boolean }>;
+        getFollowupCounts: (params: { campaignId: number }) => Promise<{ success: boolean; counts: { pending: number; sent: number; skipped_replied: number; failed: number } }>;
+        listTemplates: (opts?: { channel?: string }) => Promise<{ success: boolean; templates: any[]; error?: string }>;
+        saveTemplate: (tpl: any) => Promise<{ success: boolean; id?: number; error?: string }>;
+        deleteTemplate: (params: { id: number }) => Promise<{ success: boolean; error?: string }>;
+        importTemplatesBatch: (params: { templates: any[] }) => Promise<{ success: boolean; imported?: number; error?: string }>;
         getCampaignStats: (params: { zaloId: string; limit?: number }) => Promise<{ success: boolean; stats: any[] }>;
         getActivityStats: (params: { zaloId: string; sinceTs: number; untilTs?: number; }) => Promise<{ success: boolean; conversationCount: number; messageCount: number; sentCount: number; receivedCount: number }>;
       };
@@ -1028,6 +1041,50 @@ declare global {
         addConversationMessage:  (params: { conversationId: string; role: string; content: string; segmentsJson?: string }) => Promise<{ success: boolean; error?: string }>;
         getConversations:        (params: { zaloId: string; threadId: string }) => Promise<{ success: boolean; conversations: any[]; error?: string }>;
         deleteConversation:      (params: { conversationId: string }) => Promise<{ success: boolean; error?: string }>;
+        // RAG Knowledge Base & Inline Copilot
+        listKnowledgeDocs:       (opts?: { enabledOnly?: boolean }) => Promise<{ success: boolean; docs: any[]; error?: string }>;
+        saveKnowledgeDoc:        (doc: { id?: number; title: string; category?: string; content: string; tags?: string; enabled?: number | boolean }) => Promise<{ success: boolean; id?: number; error?: string }>;
+        deleteKnowledgeDoc:      (params: { id: number }) => Promise<{ success: boolean; error?: string }>;
+        importKnowledgeFile:     (params?: { filePath?: string; category?: string }) => Promise<{ success: boolean; cancelled?: boolean; id?: number; title?: string; chars?: number; error?: string }>;
+        suggestCopilotReply:     (params: { zaloId: string; threadId: string; assistantId?: string; instruction?: string }) => Promise<{
+          success: boolean; drafts: string[];
+          sources: Array<{ id: string; title: string; category: string; score: number; excerpt: string }>;
+          usedAi: boolean; assistantName?: string; error?: string;
+        }>;
+        // Web Account Login AI (Claude / ChatGPT / Gemini)
+        webListSessions:         () => Promise<{ success: boolean; sessions: any[]; error?: string }>;
+        webOpenLogin:            (provider: 'chatgpt' | 'claude' | 'gemini') => Promise<{ success: boolean; session?: any; error?: string }>;
+        webDetectModels:         (provider: 'chatgpt' | 'claude' | 'gemini') => Promise<{ success: boolean; session?: any; error?: string }>;
+        webSetModel:             (provider: 'chatgpt' | 'claude' | 'gemini', modelId: string) => Promise<{ success: boolean; session?: any; error?: string }>;
+        webLogout:               (provider: 'chatgpt' | 'claude' | 'gemini') => Promise<{ success: boolean; session?: any; error?: string }>;
+        webSyncAssistant:        (params: { provider: 'chatgpt' | 'claude' | 'gemini'; modelId?: string; setAsDefault?: boolean }) => Promise<{ success: boolean; assistantId?: string; error?: string }>;
+        // Continuous Operational AI Learning
+        learningList:            (opts?: { approvedOnly?: boolean; limit?: number }) => Promise<{ success: boolean; memories: any[]; stats?: any; error?: string }>;
+        learningSave:            (mem: any) => Promise<{ success: boolean; id?: number; error?: string }>;
+        learningDelete:          (params: { id: number }) => Promise<{ success: boolean; error?: string }>;
+        learningSetAutoLearn:    (enabled: boolean) => Promise<{ success: boolean; enabled?: boolean; error?: string }>;
+        learningDistillThread:   (params: { zaloId: string; threadId: string; assistantId?: string }) => Promise<{ success: boolean; learnedCount: number; items: any[]; usedAi: boolean; error?: string }>;
+        learningRecordFeedback:  (params: { zaloId: string; threadId: string; customerQuestion: string; finalAnswer: string; edited?: boolean; memoryId?: number }) => Promise<{ success: boolean; id?: number }>;
+        learningPromoteToKb:     (params: { id: number }) => Promise<{ success: boolean; docId?: number }>;
+        learningProposeActions:  (params?: { zaloId?: string }) => Promise<{ success: boolean; usedAi: boolean; proposals: Array<{ id: string; kind: 'quick_reply' | 'knowledge_doc' | 'campaign_template' | 'label'; title: string; reason: string; payload: Record<string, any> }>; error?: string }>;
+        learningApplyProposal:   (params: { kind: 'quick_reply' | 'knowledge_doc' | 'campaign_template' | 'label'; payload: Record<string, any>; zaloId?: string }) => Promise<{ success: boolean; message: string; createdId?: number | string }>;
+      };
+      collab: {
+        setPresence: (params: { zaloId: string; threadId: string; state: 'viewing' | 'typing' | 'leave'; agentId?: string; agentName?: string }) => Promise<{ success: boolean; agents: any[] }>;
+        getPresence: (params: { zaloId: string; threadId: string }) => Promise<{ success: boolean; agents: any[] }>;
+        getAssignment: (params: { zaloId: string; threadId: string }) => Promise<{ success: boolean; assignment: any | null }>;
+        assignThread: (params: { zaloId: string; threadId: string; assigneeId: string; assigneeName: string }) => Promise<{ success: boolean; assignment: any | null }>;
+        listOnlineAgents: (params: { zaloId: string }) => Promise<{ success: boolean; agents: Array<{ id: string; name: string }> }>;
+        getAutoAssignConfig: () => Promise<{ success: boolean; config: { enabled: boolean; includeBoss: boolean } }>;
+        setAutoAssignConfig: (cfg: { enabled?: boolean; includeBoss?: boolean }) => Promise<{ success: boolean; config: { enabled: boolean; includeBoss: boolean } }>;
+        getLocalActor: () => Promise<{ success: boolean; actor: { agentId: string; agentName: string } }>;
+      };
+      lark: {
+        getConfig: () => Promise<{ success: boolean; config?: any; error?: string }>;
+        saveConfig: (cfg: any) => Promise<{ success: boolean; config?: any; error?: string }>;
+        testAlert: (params?: { webhookUrl?: string }) => Promise<{ success: boolean; error?: string }>;
+        sendDailyReportNow: () => Promise<{ success: boolean; error?: string; snapshot?: any }>;
+        getKpiSnapshot: () => Promise<{ success: boolean; snapshot?: any; error?: string }>;
       };
       tunnel: {
         start:  () => Promise<{ success: boolean; url?: string; error?: string }>;
@@ -1648,6 +1705,8 @@ export const ipc = {
   logs: window.electronAPI?.logs,
   update: window.electronAPI?.update,
   support: window.electronAPI?.support,
+  collab: window.electronAPI?.collab,
+  lark: window.electronAPI?.lark,
   arch: window.electronAPI?.arch,
   on: window.electronAPI?.on,
   removeAllListeners: window.electronAPI?.removeAllListeners,

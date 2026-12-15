@@ -59,6 +59,13 @@ class CRMQueueService {
     private dailyPausedCampaigns: Map<number, boolean> = new Map();
     // Auto-stop "Mai gửi tiếp" (Resume tomorrow): one timer for the campaign that needs to run again soonest (all accounts)
     private autoResumeTimer: ReturnType<typeof setTimeout> | null = null;
+    // Multi-account rotation & failover state
+    private accountCooldownUntil: Map<string, number> = new Map();
+    private rotationCursorByCampaign: Map<number, number> = new Map();
+    private failoverAttemptsByContact: Map<number, number> = new Map();
+    // Auto follow-up drip scheduler
+    private followupTimer: ReturnType<typeof setInterval> | null = null;
+    private followupRunning = false;
 
     public readonly MAX_TOKENS = 60;
     private readonly REFILL_INTERVAL_MS = 60 * 1000;  // 1 minute / token → 60/hour
@@ -246,11 +253,173 @@ class CRMQueueService {
         return set;
     }
 
+    public startFollowupScheduler(): void {
+        if (this.followupTimer) return;
+        this.followupTimer = setInterval(() => {
+            void this.processDueFollowups();
+        }, 60_000);
+        (this.followupTimer as any)?.unref?.();
+        // Also do an initial delayed check 15s after startup
+        const initTimer = setTimeout(() => { void this.processDueFollowups(); }, 15_000);
+        (initTimer as any)?.unref?.();
+        Logger.log('[CRMQueue] ▶ Started Auto Follow-up Drip scheduler (60s interval)');
+    }
+
+    public stopFollowupScheduler(): void {
+        if (this.followupTimer) {
+            clearInterval(this.followupTimer);
+            this.followupTimer = null;
+        }
+    }
+
+    public async processDueFollowups(): Promise<void> {
+        if (this.followupRunning || automationsPausedAfterRestore()) return;
+        this.followupRunning = true;
+        try {
+            const db = DatabaseService.getInstance();
+            const dueList = db.getDueCRMFollowups(Date.now(), 20);
+            if (!dueList.length) return;
+
+            let mutated = false;
+            for (const f of dueList) {
+                try {
+                    if (Number(f.followup_stop_on_reply ?? 1) === 1 && db.hasIncomingReplySince(f.owner_zalo_id, f.contact_id, f.trigger_sent_at)) {
+                        db.updateCRMFollowupStatus(f.id, 'skipped_replied');
+                        mutated = true;
+                        Logger.log(`[CRMQueue] Follow-up #${f.id} skipped (customer ${f.contact_id} already replied)`);
+                        continue;
+                    }
+
+                    const ch = f.channel || 'zalo';
+                    let api: any = null;
+                    if (ch === 'zalo') {
+                        api = ConnectionManager.getConnection(f.owner_zalo_id)?.api;
+                        if (!api) continue; // Account offline — retry later
+                    } else if (ch === 'facebook') {
+                        const fb = FacebookConnectionManager.get(f.owner_zalo_id);
+                        if (!fb?.isConnected?.()) continue;
+                    }
+
+                    await sendCampaignBlock(
+                        { text: f.message, images: [], videos: [], files: [] },
+                        f.message,
+                        {
+                            channel: ch,
+                            accountId: f.owner_zalo_id,
+                            threadId: f.contact_id,
+                            threadType: 0,
+                            zaloApi: api,
+                            options: DEFAULT_CAMPAIGN_SEND_OPTIONS,
+                        },
+                    );
+                    db.updateCRMFollowupStatus(f.id, 'sent');
+                    db.saveSendLog({
+                        owner_zalo_id: f.owner_zalo_id,
+                        channel: ch as any,
+                        contact_id: f.contact_id,
+                        display_name: f.display_name || '',
+                        phone: '',
+                        contact_type: 'user',
+                        campaign_id: f.campaign_id,
+                        message: `[Follow-up] ${f.message}`,
+                        status: 'sent',
+                        error: '',
+                        send_type: 'followup',
+                        sent_at: Date.now(),
+                    });
+                    mutated = true;
+                    Logger.log(`[CRMQueue] Follow-up #${f.id} sent → ${f.contact_id} (campaign #${f.campaign_id})`);
+                    EventBroadcaster.emit('crm:campaignChanged', { action: 'followupSent', ownerZaloId: f.owner_zalo_id, campaignId: f.campaign_id });
+                } catch (err: any) {
+                    const errMsg = err?.message || String(err);
+                    db.updateCRMFollowupStatus(f.id, 'failed', errMsg);
+                    mutated = true;
+                    Logger.warn(`[CRMQueue] Follow-up #${f.id} failed → ${f.contact_id}: ${errMsg}`);
+                }
+            }
+            if (mutated) db.save();
+        } catch (err: any) {
+            Logger.warn(`[CRMQueue] processDueFollowups: ${err?.message || err}`);
+        } finally {
+            this.followupRunning = false;
+        }
+    }
+
+    /** Parse deduplicated account pool for a campaign: [owner_zalo_id, ...rotation_account_ids] */
+    public getRotationPool(campaign: CRMCampaign): string[] {
+        const pool: string[] = [];
+        if (campaign.owner_zalo_id) pool.push(String(campaign.owner_zalo_id));
+        const raw = campaign.rotation_account_ids;
+        if (raw) {
+            try {
+                const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+                if (Array.isArray(parsed)) {
+                    for (const id of parsed) {
+                        const s = String(id || '').trim();
+                        if (s && !pool.includes(s)) pool.push(s);
+                    }
+                }
+            } catch {}
+        }
+        return pool;
+    }
+
+    /** Check whether a Zalo account is online and not in rate-limit cooldown */
+    public isAccountHealthyForSend(accountId: string, channel: string, nowMs = Date.now()): boolean {
+        const coolUntil = this.accountCooldownUntil.get(accountId) || 0;
+        if (coolUntil > nowMs) return false;
+        if (channel === 'zalo') {
+            return Boolean(ConnectionManager.getConnection(accountId)?.api);
+        }
+        if (channel === 'facebook') {
+            return Boolean(FacebookConnectionManager.get(accountId)?.isConnected?.());
+        }
+        return true;
+    }
+
+    /** Pick the next healthy account in the campaign's rotation pool via round-robin */
+    private resolveSendingAccount(campaign: CRMCampaign, channel: string): string | null {
+        const pool = this.getRotationPool(campaign);
+        if (pool.length <= 1) {
+            return this.isAccountHealthyForSend(campaign.owner_zalo_id, channel) ? campaign.owner_zalo_id : null;
+        }
+        const campaignId = campaign.id!;
+        const startIdx = (this.rotationCursorByCampaign.get(campaignId) ?? 0) % pool.length;
+        for (let i = 0; i < pool.length; i++) {
+            const idx = (startIdx + i) % pool.length;
+            const candidate = pool[idx];
+            if (this.isAccountHealthyForSend(candidate, channel)) {
+                this.rotationCursorByCampaign.set(campaignId, (idx + 1) % pool.length);
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    /** Mark an account in cooldown and check whether another healthy failover account exists */
+    private markAccountCooldownAndCheckFailover(
+        sendingAccountId: string,
+        campaign: CRMCampaign,
+        channel: string,
+        resetAt: number,
+    ): boolean {
+        const now = Date.now();
+        const cooldownMs = resetAt > now
+            ? Math.min(Math.max(resetAt - now, 15 * 60 * 1000), 6 * 60 * 60 * 1000)
+            : 30 * 60 * 1000;
+        this.accountCooldownUntil.set(sendingAccountId, now + cooldownMs);
+
+        const pool = this.getRotationPool(campaign);
+        if (pool.length <= 1) return false;
+        return pool.some((id) => id !== sendingAccountId && this.isAccountHealthyForSend(id, channel, now));
+    }
+
     private cleanupCampaignState(campaignId: number): void {
         this.campaignSlotReadyAt.delete(campaignId);
         this.busySlotsByCampaign.delete(campaignId);
         this.inFlightByCampaign.delete(campaignId);
         this.dailyPausedCampaigns.delete(campaignId);
+        this.rotationCursorByCampaign.delete(campaignId);
     }
 
     private recordRateLimitHit(params: {
@@ -310,13 +479,15 @@ class CRMQueueService {
             }
         }
 
-        // ── Daily send limit (count already-sent today + currently in-flight for this campaign) ──
-        if (campaign.daily_send_limit && campaign.daily_send_limit > 0) {
+        // ── Daily send limit (supports Warm-up gradual ramp-up + regular daily limit) ──
+        const effectiveDailyLimit = computeEffectiveDailyLimit(campaign);
+        if (effectiveDailyLimit > 0) {
             const dailyCount = db.getDailySentCountForCampaign(campaignId);
             const inFlight = this.inFlightByCampaign.get(campaignId) ?? 0;
-            if (dailyCount + inFlight >= campaign.daily_send_limit) {
+            if (dailyCount + inFlight >= effectiveDailyLimit) {
                 if (!this.dailyPausedCampaigns.get(campaignId)) {
                     const resetAt = computeNextDayResetAt(Date.now(), campaign.daily_start_time || '00:00');
+                    const isWarmup = Number(campaign.warmup_enabled) === 1;
                     this.recordRateLimitHit({
                         zaloId: campaign.owner_zalo_id,
                         channel: (campaign as any).channel || 'zalo',
@@ -324,7 +495,9 @@ class CRMQueueService {
                         scope: 'campaign',
                         campaign_id: campaignId,
                         campaign_name: campaign.name || '',
-                        message: tr('Đạt giới hạn ngày {{v1}}/{{v2}} liên hệ', { v1: dailyCount, v2: campaign.daily_send_limit }),
+                        message: isWarmup
+                            ? tr('Đạt giới hạn Warm-up hôm nay {{v1}}/{{v2}} liên hệ', { v1: dailyCount, v2: effectiveDailyLimit })
+                            : tr('Đạt giới hạn ngày {{v1}}/{{v2}} liên hệ', { v1: dailyCount, v2: effectiveDailyLimit }),
                         reset_at: resetAt,
                         reset_exact: 1,
                     });
@@ -378,13 +551,18 @@ class CRMQueueService {
             return;
         }
 
-        // Verify account connection once per tick before claiming contacts
+        // Verify account connection (or at least one healthy rotation account) once per tick
         const conn = ConnectionManager.getConnection(zaloId);
         const account = db.getAccounts().find(a => a.zalo_id === zaloId);
         const defaultChannel = account?.channel || db.getAccountChannel(zaloId) || (activeCampaigns[0] as any)?.channel || 'zalo';
         if (defaultChannel === 'zalo' && !conn?.api) {
-            Logger.warn(`[CRMQueue] No connection for ${zaloId}, skipping`);
-            return;
+            const hasHealthyRotation = activeCampaigns.some((c) =>
+                this.getRotationPool(c).some((id) => this.isAccountHealthyForSend(id, 'zalo')),
+            );
+            if (!hasHealthyRotation) {
+                Logger.warn(`[CRMQueue] No connection for ${zaloId} (or rotation pool), skipping`);
+                return;
+            }
         }
         if (defaultChannel === 'facebook') {
             const fb = FacebookConnectionManager.get(zaloId);
@@ -473,6 +651,13 @@ class CRMQueueService {
                     continue;
                 }
 
+                const channel = account?.channel || db.getAccountChannel(zaloId) || (campaign as any)?.channel || 'zalo';
+                const sendingAccountId = this.resolveSendingAccount(campaign, channel);
+                if (!sendingAccountId) {
+                    exhaustedCampaigns.add(campaignId);
+                    continue;
+                }
+
                 // Atomically claim the next pending contact (pending → sending) so no two threads ever double-send
                 const claimed = db.claimNextPendingCampaignContact(campaignId, zaloId);
                 if (!claimed) {
@@ -491,8 +676,8 @@ class CRMQueueService {
                 launchedThisTick++;
                 madeProgress = true;
 
-                const channel = account?.channel || db.getAccountChannel(zaloId) || (campaign as any)?.channel || 'zalo';
-                void this.processClaimedItem(zaloId, campaign, claimed, channel, conn, freeSlotIdx, staggerMs);
+                const sendingConn = channel === 'zalo' ? ConnectionManager.getConnection(sendingAccountId) : conn;
+                void this.processClaimedItem(zaloId, sendingAccountId, campaign, claimed, channel, sendingConn, freeSlotIdx, staggerMs);
             }
         }
 
@@ -512,6 +697,7 @@ class CRMQueueService {
 
     private async processClaimedItem(
         zaloId: string,
+        sendingZaloId: string,
         campaignData: CRMCampaign,
         item: CRMCampaignContact,
         channel: string,
@@ -591,8 +777,8 @@ class CRMQueueService {
                 return;
             }
 
-            // Always read the freshest live Zalo API (in case account reconnected during staggerMs)
-            const liveZaloApi = () => (channel === 'zalo' ? (ConnectionManager.getConnection(zaloId)?.api || conn?.api) : conn?.api);
+            // Always read the freshest live Zalo API of the selected sending account (supports multi-account rotation)
+            const liveZaloApi = () => (channel === 'zalo' ? (ConnectionManager.getConnection(sendingZaloId)?.api || conn?.api) : conn?.api);
 
             // ── Phone resolution at send time ──────────────────────────────
             // Resolve BOTH explicit `phone:09...` AND raw phone numbers accidentally stored in contact_id
@@ -700,7 +886,7 @@ class CRMQueueService {
             const sendBlock = (block: ContentBlock, threadId: string, threadType: number): Promise<any[]> =>
                 sendCampaignBlock(block, substitute(block.text || ''), {
                     channel,
-                    accountId: zaloId,
+                    accountId: sendingZaloId,
                     threadId,
                     threadType,
                     zaloApi: liveZaloApi(),
@@ -947,14 +1133,34 @@ class CRMQueueService {
             }
 
             if (outcomeStatus === 'sent') {
+                this.failoverAttemptsByContact.delete(item.id!);
                 await applyCampaignSuccessLabels({
-                    zaloId,
+                    zaloId: sendingZaloId,
                     channel,
                     threadId: effectiveContactId,
                     threadType: isGroup ? 1 : 0,
-                    api: conn?.api,
+                    api: liveZaloApi(),
                     campaign: campaignData,
                 });
+
+                // Schedule Auto Follow-up Drip if enabled on campaign (1-on-1 contacts only)
+                if (!isGroup && Number(campaignData?.followup_enabled) === 1 && (campaignData?.followup_message || '').trim()) {
+                    const delayHours = Math.max(0.25, Number(campaignData.followup_delay_hours) || 24);
+                    const followupText = substitute(campaignData.followup_message || '').trim();
+                    if (followupText) {
+                        const nowMs = Date.now();
+                        db.scheduleCRMFollowup({
+                            campaign_id: campaignId,
+                            owner_zalo_id: sendingZaloId,
+                            contact_id: effectiveContactId,
+                            display_name: effectiveDisplayName || '',
+                            channel,
+                            trigger_sent_at: nowMs,
+                            scheduled_at: nowMs + Math.round(delayHours * 3600 * 1000),
+                            message: followupText,
+                        });
+                    }
+                }
             }
 
             this.lastSentAt.set(zaloId, Date.now());
@@ -968,7 +1174,7 @@ class CRMQueueService {
                 });
                 if (detected) {
                     this.recordRateLimitHit({
-                        zaloId,
+                        zaloId: sendingZaloId,
                         channel,
                         limit_type: detected.limit_type,
                         scope: 'campaign',
@@ -979,6 +1185,17 @@ class CRMQueueService {
                         reset_at: detected.reset_at,
                         reset_exact: detected.reset_exact,
                     });
+                    const attempts = this.failoverAttemptsByContact.get(item.id!) ?? 0;
+                    if (attempts < 2 && this.markAccountCooldownAndCheckFailover(sendingZaloId, campaignData, channel, detected.reset_at)) {
+                        this.failoverAttemptsByContact.set(item.id!, attempts + 1);
+                        db.updateCampaignContactStatus(item.id!, 'pending');
+                        db.save();
+                        refundToken = true;
+                        skipCooldown = true;
+                        Logger.warn(`[CRMQueue] [C#${campaignId}] Account ${sendingZaloId} hit rate limit → re-queued ${effectiveContactId} for failover rotation`);
+                        this.broadcastProgress(zaloId, campaignId, effectiveContactId, 'pending', `Đổi nick dự phòng (${sendingZaloId} chạm giới hạn)`);
+                        return;
+                    }
                 }
             }
 
@@ -1017,7 +1234,7 @@ class CRMQueueService {
             });
             if (detectedLimit) {
                 this.recordRateLimitHit({
-                    zaloId,
+                    zaloId: sendingZaloId,
                     channel,
                     limit_type: detectedLimit.limit_type,
                     scope: 'campaign',
@@ -1028,6 +1245,17 @@ class CRMQueueService {
                     reset_at: detectedLimit.reset_at,
                     reset_exact: detectedLimit.reset_exact,
                 });
+                const attempts = this.failoverAttemptsByContact.get(item.id!) ?? 0;
+                if (attempts < 2 && this.markAccountCooldownAndCheckFailover(sendingZaloId, campaignData, channel, detectedLimit.reset_at)) {
+                    this.failoverAttemptsByContact.set(item.id!, attempts + 1);
+                    db.updateCampaignContactStatus(item.id!, 'pending');
+                    db.save();
+                    refundToken = true;
+                    skipCooldown = true;
+                    Logger.warn(`[CRMQueue] [C#${campaignId}] Account ${sendingZaloId} hit rate limit → re-queued ${effectiveContactId} for failover rotation`);
+                    this.broadcastProgress(zaloId, campaignId, effectiveContactId, 'pending', `Đổi nick dự phòng (${sendingZaloId} chạm giới hạn)`);
+                    return;
+                }
             }
             this.lastSentAt.set(zaloId, Date.now());
             this.broadcastProgress(zaloId, campaignId, effectiveContactId, 'failed', errMsg);
@@ -1228,6 +1456,20 @@ function extractZaloPhoneToResolve(contactId: string): string | null {
         return cleaned;
     }
     return null;
+}
+
+/** Compute effective daily send limit for a campaign (respects Warm-up gradual ramp-up if enabled). */
+export function computeEffectiveDailyLimit(campaign: Partial<CRMCampaign> | null | undefined, nowMs = Date.now()): number {
+    if (!campaign) return 0;
+    const baseLimit = Math.max(0, Number(campaign.daily_send_limit) || 0);
+    if (Number(campaign.warmup_enabled) !== 1) return baseLimit;
+
+    const startLimit = Math.max(1, Number(campaign.warmup_start_limit) || 15);
+    const dailyStep = Math.max(0, Number(campaign.warmup_daily_step) || 10);
+    const startedAt = Number(campaign.warmup_started_at) || Number(campaign.created_at) || nowMs;
+    const daysElapsed = Math.max(0, Math.floor((nowMs - startedAt) / (24 * 60 * 60 * 1000)));
+    const warmupLimit = startLimit + daysElapsed * dailyStep;
+    return baseLimit > 0 ? Math.min(baseLimit, warmupLimit) : warmupLimit;
 }
 
 /** Result of one contact for the consecutive error streak. */

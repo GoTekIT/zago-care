@@ -77,6 +77,8 @@ export const ACCOUNT_REQUIRED_CHANNELS: ReadonlySet<string> = new Set([
   'library:itemAdded',
   'library:itemUpdated',
   'library:itemDeleted',
+  'chat:agentPresence',
+  'chat:threadAssigned',
 ]);
 
 /**
@@ -86,6 +88,8 @@ export const ACCOUNT_REQUIRED_CHANNELS: ReadonlySet<string> = new Set([
 export const EPHEMERAL_RELAY_CHANNELS: ReadonlySet<string> = new Set([
   'event:typing',
   'fb:onTyping',
+  'chat:agentPresence',
+  'crm:precheckProgress',
   // Online / last seen (Telegram): an old value replayed after a reconnect only causes a wrong display
   'event:userPresence',
   // Control messages sent to one employee only: live only. Replaying them after a reconnect is wrong

@@ -100,6 +100,15 @@ export interface CampaignUpdateData {
   stop_after_failures?: number;
   stop_strangers_only?: number;
   stop_resume_next_day?: number;
+  rotation_account_ids?: string;
+  warmup_enabled?: number;
+  warmup_start_limit?: number;
+  warmup_daily_step?: number;
+  warmup_started_at?: number;
+  followup_enabled?: number;
+  followup_delay_hours?: number;
+  followup_message?: string;
+  followup_stop_on_reply?: number;
 }
 
 /** Rows rendered per "Xem thêm" (See more) step: campaigns can hold thousands of contacts. */
@@ -371,6 +380,25 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
   const startTime = campaign.daily_start_time || '08:00';
   const dailyLimitReached = status === 'active' && dailyLimit > 0 && stats.sentToday >= dailyLimit;
 
+  const rotationCount = useMemo(() => {
+    try {
+      const arr = JSON.parse(campaign.rotation_account_ids || '[]');
+      return Array.isArray(arr) ? arr.filter(Boolean).length : 0;
+    } catch { return 0; }
+  }, [campaign.rotation_account_ids]);
+  const [followupCounts, setFollowupCounts] = useState<{ pending: number; sent: number; skipped_replied: number; failed: number } | null>(null);
+  useEffect(() => {
+    if (Number(campaign.followup_enabled) !== 1 || !ipc.crm?.getFollowupCounts) {
+      setFollowupCounts(null);
+      return;
+    }
+    let alive = true;
+    ipc.crm.getFollowupCounts({ campaignId: campaign.id })
+      .then((res) => { if (alive && res?.success) setFollowupCounts(res.counts); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [campaign.id, campaign.followup_enabled, stats.sent]);
+
   // ── Actions ───────────────────────────────────────────────────────────────
   const handleDeleteContact = useCallback(async (contactId: string) => {
     const ok = await showConfirm({
@@ -551,6 +579,22 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
                   strangersOnly: formatting && campaign.stop_strangers_only, resumeNextDay: campaign.stop_resume_next_day,
                 })}
               </MetaItem>
+              {rotationCount > 0 && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-400 text-[11px] font-medium">
+                  🔄 Luân phiên +{rotationCount} nick
+                </span>
+              )}
+              {Number(campaign.warmup_enabled) === 1 && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-500/15 text-orange-400 text-[11px] font-medium">
+                  🔥 Warm-up ({campaign.warmup_start_limit || 15} +{campaign.warmup_daily_step || 10}/ngày)
+                </span>
+              )}
+              {Number(campaign.followup_enabled) === 1 && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-500/15 text-purple-400 text-[11px] font-medium">
+                  ⏱ Follow-up {campaign.followup_delay_hours || 24}h
+                  {followupCounts ? ` · ${followupCounts.pending} chờ / ${followupCounts.sent} gửi / ${followupCounts.skipped_replied} đã trả lời` : ''}
+                </span>
+              )}
               {campaign.created_at > 0 && <span className="text-subtle-foreground">{trx('Tạo {{v1}}', { v1: formatDay(campaign.created_at) })}</span>}
             </div>
           </div>
@@ -791,6 +835,15 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
             stop_resume_next_day: campaign.stop_resume_next_day,
             success_local_labels: campaign.success_local_labels,
             success_zalo_labels: campaign.success_zalo_labels,
+            rotation_account_ids: campaign.rotation_account_ids,
+            warmup_enabled: campaign.warmup_enabled,
+            warmup_start_limit: campaign.warmup_start_limit,
+            warmup_daily_step: campaign.warmup_daily_step,
+            warmup_started_at: campaign.warmup_started_at,
+            followup_enabled: campaign.followup_enabled,
+            followup_delay_hours: campaign.followup_delay_hours,
+            followup_message: campaign.followup_message,
+            followup_stop_on_reply: campaign.followup_stop_on_reply,
           }}
           onClose={() => setShowEdit(false)}
           onSave={async (data) => {

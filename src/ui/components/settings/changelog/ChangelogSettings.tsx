@@ -6,7 +6,7 @@ import { useUpdateStore } from '@/store/app/updateStore';
 import ipc, { type UpdateSourceMode } from '@/lib/ipc';
 import { tr } from '../../../../shared/i18n';
 
-interface VersionEntry {
+export interface VersionEntry {
   version: string;
   date: string;
   type: 'major' | 'minor' | 'patch' | 'hotfix';
@@ -18,7 +18,34 @@ interface VersionEntry {
 }
 
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
-const CHANGELOG: VersionEntry[] = [
+export const CHANGELOG: VersionEntry[] = [
+  {
+    version: '2.1.0',
+    date: '12/2026',
+    type: 'minor',
+    highlights: [
+      tr('🚀 Nhóm 1 — Tối ưu Chiến dịch Zalo: Lọc & Kiểm tra SĐT trước khi gửi (cache UID 7 ngày + chống gửi trùng theo ngày), Luân phiên nhiều nick Zalo & tự đổi nick dự phòng khi chạm giới hạn, Warm-up nuôi nick tăng dần mỗi ngày, và Tự động Follow-up Drip (tự hủy nếu khách đã trả lời).'),
+      tr('👥 Nhóm 2 — Đội Sale 10 Máy Realtime & Lark SLA/KPI: Hiển thị trạng thái realtime "Sale đang xem / đang nhập..." chống trả lời đè, tự động chia hội thoại Round-Robin cho nhân sự online, và Lark Bot tự động cảnh báo SLA quá hạn, mất kết nối Zalo, chạm giới hạn nền tảng & gửi báo cáo KPI cuối ngày.'),
+      tr('🧠 Nhóm 3 — AI Web Login (Claude / ChatGPT / Gemini), RAG Kho tri thức & AI Tự học vận hành: Đăng nhập trực tiếp tài khoản Claude, ChatGPT, Gemini không cần API key và tự nhận diện model; AI RAG gợi ý câu trả lời ngay ô chat; AI tự học từ cách nhân viên trả lời & tự đề xuất tạo nhanh Tin nhắn nhanh, Nhãn, SOP, Mẫu chiến dịch; cộng thêm Mẫu chiến dịch tái sử dụng & xuất/nhập JSON.'),
+      tr('🔔 Thông báo cập nhật thông minh: Hiển thị đầy đủ ghi chú tính năng mới khi có bản cập nhật và tự động hiện bảng "Có gì mới" ngay sau khi cập nhật hoàn tất.'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('Lọc & Kiểm tra SĐT trước khi gửi chiến dịch (TargetSelector): kiểm tra tài khoản Zalo hàng loạt có cache UID 7 ngày, lọc bỏ số đã gửi trong 3/7/14/30 ngày gần đây, tự dừng an toàn khi chạm giới hạn Zalo, và nút 1-click "Chỉ giữ SĐT hợp lệ".'),
+          tr('Luân phiên nhiều tài khoản Zalo (Multi-Account Rotation & Failover): chọn nhiều nick dự phòng cho 1 chiến dịch; khi 1 nick chạm giới hạn, tự chuyển liên hệ về hàng chờ để nick khỏe còn lại gửi tiếp.'),
+          tr('Warm-up tăng dần & Auto Follow-up Drip: đặt giới hạn ngày đầu + mức tăng mỗi ngày để nuôi nick an toàn; tự lên lịch nhắn nhắc lại sau 2–72 giờ và tự bỏ qua nếu khách đã phản hồi.'),
+          tr('Cộng tác đội Sale 10 máy realtime: thanh trạng thái live trên đầu khung chat báo "👁 Đang xem" / "⌨️ Đang nhập...", gán người phụ trách & tự động phân bổ hội thoại mới theo vòng tròn Round-Robin.'),
+          tr('Lark Bot SLA & KPI Monitor (Cài đặt → Thông báo): tự động cảnh báo khi khách chờ quá N phút chưa có người trả lời, báo ngay khi Zalo ngắt kết nối/xung đột phiên hoặc chạm giới hạn, và gửi báo cáo tổng hợp KPI cuối ngày + nút gửi ngay.'),
+          tr('Đăng nhập tài khoản AI Web (Claude, ChatGPT, Google Gemini) không cần API key: đăng nhập qua cửa sổ trình duyệt tích hợp, tự nhận diện danh sách model khả dụng theo gói tài khoản và đồng bộ 1 bấm thành Trợ lý AI dùng toàn app.'),
+          tr('AI RAG Copilot & Kho tri thức nội bộ + AI Tự học vận hành: nút "✨ AI Gợi ý (RAG)" và "🧠 AI Học hội thoại" ngay tại ô chat; tự học Q&A từ cách nhân sự trả lời thật, chỉnh sửa bản nháp AI để AI ngày càng thông minh, và tự đề xuất/tạo 1 bấm Tin nhắn nhanh, Nhãn phân loại, Tài liệu SOP và Mẫu chiến dịch.'),
+          tr('Thư viện Mẫu chiến dịch & Sao lưu JSON: lưu cấu hình chiến dịch làm mẫu dùng lại, xuất/nhập bộ mẫu bằng file JSON giữa các máy/team.'),
+          tr('Thông báo cập nhật bổ sung ghi chú chi tiết trước khi tải & tự động hiển thị popup "Đã cập nhật thành công — Có gì mới?" ngay khi mở app sau khi nâng cấp.'),
+        ],
+      },
+    ],
+  },
   {
     version: '2.0.10',
     date: '12/2026',

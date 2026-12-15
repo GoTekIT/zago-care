@@ -721,6 +721,22 @@ class HttpRelayService {
         return online;
     }
 
+    /** Return online agents (employees + shared cookie devices) assigned to a specific account. */
+    public getOnlineAgentsForAccount(zaloId: string): Array<{ id: string; name: string }> {
+        const now = Date.now();
+        const result: Array<{ id: string; name: string }> = [];
+        for (const [id, emp] of this.employees) {
+            const isOnline = SocketIOService.getInstance().isOnline(id) || (now - emp.lastSeen) < 90_000;
+            if (!isOnline) continue;
+            const assigned = Array.isArray(emp.assigned_accounts) ? emp.assigned_accounts : [];
+            if (assigned.includes(zaloId)) {
+                result.push({ id, name: emp.display_name || emp.username || id });
+            }
+        }
+        result.sort((a, b) => a.id.localeCompare(b.id));
+        return result;
+    }
+
     private handleSharedCookieLogin(req: http.IncomingMessage, res: http.ServerResponse): void {
         this.readBody(req, async (body) => {
             try {

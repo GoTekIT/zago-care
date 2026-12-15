@@ -1,0 +1,441 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import ipc from '@/lib/ipc';
+import { useAccountStore } from '@/store/accounts/accountStore';
+
+interface WebSession {
+    provider: 'chatgpt' | 'claude' | 'gemini';
+    platformId: string;
+    label: string;
+    url: string;
+    loggedIn: boolean;
+    accountLabel: string;
+    planLabel: string;
+    models: Array<{ id: string; label: string; badge?: string }>;
+    selectedModel: string;
+    lastCheckedAt: number;
+}
+
+const PROVIDER_STYLE: Record<string, { badgeBg: string; title: string; subtitle: string }> = {
+    chatgpt: { badgeBg: 'bg-emerald-600', title: 'ChatGPT (OpenAI)', subtitle: 'chatgpt.com · Hỗ trợ Free / Plus / Pro' },
+    claude: { badgeBg: 'bg-amber-600', title: 'Claude (Anthropic)', subtitle: 'claude.ai · Hỗ trợ Free / Pro / Max' },
+    gemini: { badgeBg: 'bg-blue-600', title: 'Google Gemini', subtitle: 'gemini.google.com · Hỗ trợ Free / Pro' },
+};
+
+const PROPOSAL_KIND_LABEL: Record<string, { icon: string; label: string; tone: string }> = {
+    quick_reply: { icon: '⚡', label: 'Tin nhắn nhanh', tone: 'bg-emerald-500/15 text-emerald-400' },
+    knowledge_doc: { icon: '📚', label: 'Kho tri thức SOP', tone: 'bg-blue-500/15 text-blue-400' },
+    campaign_template: { icon: '📣', label: 'Mẫu chiến dịch', tone: 'bg-purple-500/15 text-purple-400' },
+    label: { icon: '🏷️', label: 'Nhãn khách hàng', tone: 'bg-amber-500/15 text-amber-400' },
+};
+
+export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSynced?: () => void }) {
+    const activeZaloId = useAccountStore((s) => s.activeAccountId) || undefined;
+    const [tab, setTab] = useState<'login' | 'learning'>('login');
+    const [sessions, setSessions] = useState<WebSession[]>([]);
+    const [busyProvider, setBusyProvider] = useState<string | null>(null);
+    const [notice, setNotice] = useState<string | null>(null);
+
+    // Self-learning & AI proposals state
+    const [memories, setMemories] = useState<any[]>([]);
+    const [learningStats, setLearningStats] = useState<any>(null);
+    const [proposals, setProposals] = useState<any[]>([]);
+    const [proposing, setProposing] = useState(false);
+    const [appliedIds, setAppliedIds] = useState<Set<string>>(new Set());
+
+    const flash = (msg: string) => {
+        setNotice(msg);
+        setTimeout(() => setNotice((cur) => (cur === msg ? null : cur)), 4500);
+    };
+
+    const loadSessions = useCallback(async () => {
+        try {
+            const res = await ipc.ai?.webListSessions?.();
+            if (res?.success && Array.isArray(res.sessions)) setSessions(res.sessions);
+        } catch {}
+    }, []);
+
+    const loadLearning = useCallback(async () => {
+        try {
+            const res = await ipc.ai?.learningList?.({ limit: 80 });
+            if (res?.success) {
+                setMemories(res.memories || []);
+                setLearningStats(res.stats || null);
+            }
+        } catch {}
+    }, []);
+
+    useEffect(() => {
+        void loadSessions();
+        void loadLearning();
+    }, [loadSessions, loadLearning]);
+
+    useEffect(() => {
+        if (!ipc.on) return;
+        const off = ipc.on('ai:webSessionUpdated', () => {
+            void loadSessions();
+        });
+        return () => { if (typeof off === 'function') off(); };
+    }, [loadSessions]);
+
+    const handleOpenLogin = async (provider: 'chatgpt' | 'claude' | 'gemini') => {
+        setBusyProvider(provider);
+        try {
+            const res = await ipc.ai?.webOpenLogin?.(provider);
+            if (!res?.success) flash(res?.error || 'Không mở được cửa sổ đăng nhập');
+            else flash(`Đã mở cửa sổ đăng nhập ${PROVIDER_STYLE[provider].title}. Sau khi đăng nhập xong hệ thống sẽ tự nhận diện model.`);
+        } finally {
+            setBusyProvider(null);
+        }
+    };
+
+    const handleDetectModels = async (provider: 'chatgpt' | 'claude' | 'gemini') => {
+        setBusyProvider(provider);
+        try {
+            const res = await ipc.ai?.webDetectModels?.(provider);
+            if (res?.success && res.session) {
+                await loadSessions();
+                flash(`✓ Đã quét ${res.session.models?.length || 0} model cho ${PROVIDER_STYLE[provider].title}`);
+            } else {
+                flash(res?.error || 'Không quét được model');
+            }
+        } finally {
+            setBusyProvider(null);
+        }
+    };
+
+    const handleSelectModel = async (provider: 'chatgpt' | 'claude' | 'gemini', modelId: string) => {
+        await ipc.ai?.webSetModel?.(provider, modelId);
+        await loadSessions();
+    };
+
+    const handleSyncAssistant = async (s: WebSession) => {
+        setBusyProvider(s.provider);
+        try {
+            const res = await ipc.ai?.webSyncAssistant?.({
+                provider: s.provider,
+                modelId: s.selectedModel,
+                setAsDefault: true,
+            });
+            if (res?.success) {
+                flash(`✓ Đã đồng bộ ${PROVIDER_STYLE[s.provider].title} (${s.selectedModel}) làm Trợ lý AI mặc định`);
+                onAssistantSynced?.();
+            } else {
+                flash(res?.error || 'Không đồng bộ được trợ lý');
+            }
+        } finally {
+            setBusyProvider(null);
+        }
+    };
+
+    const handleLogout = async (provider: 'chatgpt' | 'claude' | 'gemini') => {
+        setBusyProvider(provider);
+        try {
+            await ipc.ai?.webLogout?.(provider);
+            await loadSessions();
+            flash(`Đã đăng xuất ${PROVIDER_STYLE[provider].title}`);
+        } finally {
+            setBusyProvider(null);
+        }
+    };
+
+    const handleToggleAutoLearn = async (enabled: boolean) => {
+        await ipc.ai?.learningSetAutoLearn?.(enabled);
+        await loadLearning();
+    };
+
+    const handleGenerateProposals = async () => {
+        setProposing(true);
+        try {
+            const res = await ipc.ai?.learningProposeActions?.({ zaloId: activeZaloId });
+            if (res?.success) {
+                setProposals(res.proposals || []);
+                flash(`✨ AI đã phân tích vận hành và đề xuất ${res.proposals?.length || 0} tính năng có thể tự tạo ngay`);
+            } else {
+                flash(res?.error || 'Chưa tạo được đề xuất');
+            }
+        } finally {
+            setProposing(false);
+        }
+    };
+
+    const handleApplyProposal = async (p: any) => {
+        const res = await ipc.ai?.learningApplyProposal?.({
+            kind: p.kind,
+            payload: p.payload,
+            zaloId: activeZaloId,
+        });
+        if (res?.success) {
+            setAppliedIds((prev) => new Set(prev).add(p.id));
+            flash(`✓ ${res.message}`);
+        } else {
+            flash(res?.message || 'Không áp dụng được đề xuất');
+        }
+    };
+
+    const handlePromoteMemory = async (id: number) => {
+        const res = await ipc.ai?.learningPromoteToKb?.({ id });
+        if (res?.success) {
+            flash('✓ Đã đẩy tri thức vào Kho tri thức RAG chính thức');
+            await loadLearning();
+        }
+    };
+
+    const handleDeleteMemory = async (id: number) => {
+        await ipc.ai?.learningDelete?.({ id });
+        await loadLearning();
+    };
+
+    return (
+        <div className="mb-6 rounded-2xl border border-border bg-card/80 overflow-hidden">
+            {/* Header + Tabs */}
+            <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-muted/20">
+                <div className="flex items-center gap-1.5">
+                    <button
+                        type="button"
+                        onClick={() => setTab('login')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                            tab === 'login' ? 'bg-blue-600 text-white' : 'text-muted-foreground hover:text-foreground hover:bg-muted'
+                        }`}
+                    >
+                        🔐 Đăng nhập Tài khoản AI (Không cần API)
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => { setTab('learning'); void loadLearning(); }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                            tab === 'learning' ? 'bg-purple-600 text-white' : 'text-muted-foreground hover:text-foreground hover:bg-muted'
+                        }`}
+                    >
+                        🧠 AI Tự học & Tự tạo Tính năng ({learningStats?.totalMemories || memories.length})
+                    </button>
+                </div>
+                {notice && (
+                    <span className="text-[11px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-2.5 py-1">
+                        {notice}
+                    </span>
+                )}
+            </div>
+
+            {tab === 'login' ? (
+                <div className="p-4 space-y-3">
+                    <p className="text-xs text-muted-foreground">
+                        Đăng nhập trực tiếp tài khoản <strong className="text-foreground">Claude</strong>, <strong className="text-foreground">ChatGPT</strong> hoặc <strong className="text-foreground">Google Gemini</strong> bằng phiên trình duyệt riêng — không cần mua API key. Hệ thống sẽ tự động nhận diện các model có sẵn theo gói tài khoản của bạn.
+                    </p>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        {sessions.map((s) => {
+                            const st = PROVIDER_STYLE[s.provider];
+                            const isBusy = busyProvider === s.provider;
+                            return (
+                                <div key={s.provider} className="rounded-xl border border-border bg-background/60 p-3.5 flex flex-col gap-2.5">
+                                    <div className="flex items-start justify-between gap-2">
+                                        <div className="flex items-center gap-2.5 min-w-0">
+                                            <div className={`w-9 h-9 rounded-lg ${st.badgeBg} text-white flex items-center justify-center font-bold text-sm flex-shrink-0`}>
+                                                {s.provider === 'chatgpt' ? 'G' : s.provider === 'claude' ? 'C' : '✦'}
+                                            </div>
+                                            <div className="min-w-0">
+                                                <p className="text-xs font-semibold text-foreground truncate">{st.title}</p>
+                                                <p className="text-[10px] text-muted-foreground truncate">{st.subtitle}</p>
+                                            </div>
+                                        </div>
+                                        <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium flex-shrink-0 ${
+                                            s.loggedIn ? 'bg-emerald-500/15 text-emerald-400' : 'bg-muted text-muted-foreground'
+                                        }`}>
+                                            {s.loggedIn ? '● Đã đăng nhập' : 'Chưa kết nối'}
+                                        </span>
+                                    </div>
+
+                                    {s.loggedIn && (s.accountLabel || s.planLabel) && (
+                                        <div className="text-[11px] text-muted-foreground flex items-center gap-1.5 flex-wrap">
+                                            {s.accountLabel && <span className="truncate max-w-[180px]">👤 {s.accountLabel}</span>}
+                                            {s.planLabel && <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400 text-[10px] font-semibold">{s.planLabel}</span>}
+                                        </div>
+                                    )}
+
+                                    <div>
+                                        <label className="text-[10px] text-muted-foreground block mb-1">
+                                            Model tự nhận diện ({s.models?.length || 0})
+                                        </label>
+                                        <select
+                                            value={s.selectedModel}
+                                            onChange={(e) => handleSelectModel(s.provider, e.target.value)}
+                                            className="w-full bg-card border border-input rounded-lg px-2 py-1.5 text-[11px] text-foreground outline-none"
+                                        >
+                                            {(s.models || []).map((m) => (
+                                                <option key={m.id} value={m.id}>
+                                                    {m.label}{m.badge ? ` · ${m.badge}` : ''}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-1.5 mt-auto pt-1">
+                                        {!s.loggedIn ? (
+                                            <button
+                                                type="button"
+                                                disabled={isBusy}
+                                                onClick={() => handleOpenLogin(s.provider)}
+                                                className="flex-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium disabled:opacity-50"
+                                            >
+                                                {isBusy ? 'Đang mở...' : '🔑 Đăng nhập tài khoản'}
+                                            </button>
+                                        ) : (
+                                            <>
+                                                <button
+                                                    type="button"
+                                                    disabled={isBusy}
+                                                    onClick={() => handleSyncAssistant(s)}
+                                                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium disabled:opacity-50"
+                                                >
+                                                    ✨ Dùng làm Trợ lý AI
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={isBusy}
+                                                    onClick={() => handleDetectModels(s.provider)}
+                                                    title="Quét lại danh sách model khả dụng"
+                                                    className="px-2 py-1.5 rounded-lg border border-input text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50"
+                                                >
+                                                    🔄
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={isBusy}
+                                                    onClick={() => handleOpenLogin(s.provider)}
+                                                    title="Mở cửa sổ trình duyệt tài khoản AI"
+                                                    className="px-2 py-1.5 rounded-lg border border-input text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50"
+                                                >
+                                                    ↗
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={isBusy}
+                                                    onClick={() => handleLogout(s.provider)}
+                                                    title="Đăng xuất tài khoản AI này"
+                                                    className="px-2 py-1.5 rounded-lg border border-red-500/30 text-[11px] text-red-400 hover:bg-red-500/10 disabled:opacity-50"
+                                                >
+                                                    Thoát
+                                                </button>
+                                            </>
+                                        )}
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
+            ) : (
+                <div className="p-4 space-y-4">
+                    {/* Top controls + stats */}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-3">
+                            <label className="flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer select-none">
+                                <input
+                                    type="checkbox"
+                                    checked={learningStats?.autoLearnEnabled !== false}
+                                    onChange={(e) => handleToggleAutoLearn(e.target.checked)}
+                                    className="accent-purple-500 w-4 h-4"
+                                />
+                                Tự động học ngầm từ cách nhân sự trả lời khách
+                            </label>
+                            <span className="text-[11px] px-2 py-0.5 rounded-md bg-purple-500/15 text-purple-300">
+                                📚 {learningStats?.totalMemories || 0} tri thức đã học
+                            </span>
+                            <span className="text-[11px] px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-300">
+                                ♻️ {learningStats?.totalReuses || 0} lần tái sử dụng
+                            </span>
+                        </div>
+                        <button
+                            type="button"
+                            disabled={proposing}
+                            onClick={handleGenerateProposals}
+                            className="px-3.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold disabled:opacity-50 transition-colors"
+                        >
+                            {proposing ? '⏳ AI đang phân tích vận hành...' : '✨ AI Tự đề xuất & Tự tạo tính năng vận hành'}
+                        </button>
+                    </div>
+
+                    {/* AI Proposed Capabilities (1-click auto-create) */}
+                    {proposals.length > 0 && (
+                        <div className="space-y-2">
+                            <p className="text-[11px] font-semibold uppercase tracking-wider text-purple-300">
+                                Đề xuất tự động từ AI (Bấm để AI tự tạo ngay vào hệ thống)
+                            </p>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                {proposals.map((p) => {
+                                    const meta = PROPOSAL_KIND_LABEL[p.kind] || PROPOSAL_KIND_LABEL.knowledge_doc;
+                                    const applied = appliedIds.has(p.id);
+                                    return (
+                                        <div key={p.id} className="rounded-xl border border-purple-500/30 bg-purple-500/5 p-3 flex flex-col gap-1.5">
+                                            <div className="flex items-center justify-between gap-2">
+                                                <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${meta.tone}`}>
+                                                    {meta.icon} {meta.label}
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    disabled={applied}
+                                                    onClick={() => handleApplyProposal(p)}
+                                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                                                        applied
+                                                            ? 'bg-emerald-500/15 text-emerald-400 cursor-default'
+                                                            : 'bg-purple-600 hover:bg-purple-500 text-white'
+                                                    }`}
+                                                >
+                                                    {applied ? '✓ Đã tạo' : '⚡ Áp dụng 1-click'}
+                                                </button>
+                                            </div>
+                                            <p className="text-xs font-semibold text-foreground">{p.title}</p>
+                                            <p className="text-[11px] text-muted-foreground leading-relaxed">{p.reason}</p>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Learned memories list */}
+                    <div className="space-y-1.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            Tri thức vận hành AI đã tự học ({memories.length})
+                        </p>
+                        {memories.length === 0 ? (
+                            <p className="text-xs text-muted-foreground py-4 text-center rounded-xl border border-dashed border-border">
+                                Chưa có tri thức nào được học. Khi nhân sự trả lời khách hoặc nhấn nút "🧠 AI Học hội thoại" trong khung chat, AI sẽ tự động tích lũy tại đây.
+                            </p>
+                        ) : (
+                            <div className="max-h-64 overflow-y-auto space-y-2 pr-1">
+                                {memories.slice(0, 30).map((m) => (
+                                    <div key={m.id} className="rounded-xl border border-border bg-background/60 p-2.5 text-xs space-y-1">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <div className="flex items-center gap-1.5">
+                                                <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400 text-[10px] font-medium">{m.topic}</span>
+                                                <span className="text-[10px] text-muted-foreground">Độ tin cậy {Math.round((m.confidence || 0.75) * 100)}%</span>
+                                            </div>
+                                            <div className="flex items-center gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handlePromoteMemory(m.id)}
+                                                    className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25"
+                                                >
+                                                    ⬆️ Đẩy vào Kho tri thức
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleDeleteMemory(m.id)}
+                                                    className="text-[10px] text-muted-foreground hover:text-red-400 px-1"
+                                                >
+                                                    ✕
+                                                </button>
+                                            </div>
+                                        </div>
+                                        <p className="text-[11px] text-muted-foreground"><strong className="text-foreground/80">Khách hỏi:</strong> {m.question}</p>
+                                        <p className="text-[11px] text-foreground/90"><strong className="text-emerald-400">Trả lời chuẩn:</strong> {m.answer}</p>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}

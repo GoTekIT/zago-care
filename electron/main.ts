@@ -37,6 +37,10 @@ import { registerI18nIpc } from './ipc/i18n/i18nIpc';
 import { registerChatIpc } from './ipc/chat/chatIpc';
 import { registerCloudflareIpc } from './ipc/cloud/cloudflareIpc';
 import { registerSupportIpc } from './ipc/support/supportIpc';
+import { registerCollaborationIpc } from './ipc/collaboration/collabIpc';
+import TeamCollaborationService from '../src/services/collaboration/TeamCollaborationService';
+import LarkAlertService from '../src/services/notifications/LarkAlertService';
+import AILearningService from '../src/services/ai/AILearningService';
 import { setupRealtimeUpdater } from './app/realtimeUpdater';
 import ApiPlatform from '../src/services/api/ApiPlatform';
 import WorkspaceManager from '../src/utils/app/WorkspaceManager';
@@ -1706,6 +1710,7 @@ app.whenReady().then(async () => {
   registerRelayIpc();
   registerWorkspaceIpc(mainWindow);
   registerSupportIpc();
+  registerCollaborationIpc();
   registerFacebookIpc();
   registerTelegramIpc();
   registerTelegramUserIpc();
@@ -1813,8 +1818,14 @@ app.whenReady().then(async () => {
       runStartupPathMigration();
     }
   }, 30_000).unref();
-  // Resume any active CRM campaigns after restart
-  setTimeout(() => CRMQueueService.getInstance().resumeActiveCampaigns(), 3000);
+  // Resume any active CRM campaigns after restart + start follow-up drip, team collaboration & Lark SLA monitor
+  setTimeout(() => {
+    CRMQueueService.getInstance().resumeActiveCampaigns();
+    CRMQueueService.getInstance().startFollowupScheduler();
+    TeamCollaborationService.getInstance().start();
+    LarkAlertService.getInstance().start();
+    AILearningService.getInstance().start();
+  }, 3000);
   // Initialize ERP Calendar reminders scheduler
   setTimeout(() => {
     try {

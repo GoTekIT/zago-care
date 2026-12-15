@@ -83,6 +83,10 @@ export const RELAY_CHANNELS: readonly string[] = Object.freeze([
   'crm:queueUpdate',
   'crm:queueStatus',
   'crm:rateLimitHit',
+  'crm:precheckProgress',
+  // ─── Team collaboration (multi-device realtime presence & round-robin assignment) ─
+  'chat:agentPresence',
+  'chat:threadAssigned',
   // ─── Media library ──────────────────────────────────────────────────────
   'library:itemAdded',
   'library:itemUpdated',
@@ -158,6 +162,7 @@ export const BOSS_ONLY_CHANNELS: Readonly<Record<string, string>> = Object.freez
   'integration:webhook': 'Trigger workflow trên Boss; payload webhook thô, renderer không nghe → không gửi mọi nhân viên',
   'integration:posWebhook': 'Trigger workflow trên Boss; đơn / khách hàng từ phần mềm bán hàng, renderer không nghe → không gửi mọi nhân viên',
   'crm:tagChanged': 'Thẻ CRM (crm_tags) không còn UI nào hiển thị (Nhãn Local thay thế)',
+  'ai:webSessionUpdated': 'Trạng thái đăng nhập tài khoản AI Web (Claude/ChatGPT/Gemini) chỉ chạy trên máy chủ',
 });
 
 /** Employee forwards to the renderer: every channel Boss relays or publishes directly (except control commands + Boss address changes). */

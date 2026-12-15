@@ -2,6 +2,9 @@ import { ipcMain } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import AIAssistantService from '../../../src/services/ai/AIAssistantService';
+import KnowledgeRagService from '../../../src/services/ai/KnowledgeRagService';
+import AIWebLoginService, { type WebAIProvider } from '../../../src/services/ai/AIWebLoginService';
+import AILearningService from '../../../src/services/ai/AILearningService';
 import { AI_LOOP, AI_SHARED_USE_DISABLED, PluginAiError, getPluginAiBridge, requirePluginAiProvider } from '../../../src/services/ai/pluginAiBridge';
 import DatabaseService from '../../../src/services/database/DatabaseService';
 import WorkspaceManager from '../../../src/utils/app/WorkspaceManager';
@@ -424,6 +427,232 @@ export function registerAIAssistantIpc(): void {
       return { success: true };
     } catch (e: any) {
       return { success: false, error: e.message };
+    }
+  });
+
+  // ─── AI RAG Knowledge Base & Inline Copilot ──────────────────────────────
+  ipcMain.handle('ai:knowledge:list', async (_e, opts?: { enabledOnly?: boolean }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:knowledge:list', opts || {});
+      return { success: true, docs: DatabaseService.getInstance().listAIKnowledgeDocs(Boolean(opts?.enabledOnly)) };
+    } catch (e: any) {
+      return { success: false, error: e.message, docs: [] };
+    }
+  });
+
+  ipcMain.handle('ai:knowledge:save', async (_e, doc: any) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:knowledge:save', doc);
+      if (!doc?.title || !String(doc.title).trim()) return { success: false, error: tr('Tiêu đề tài liệu không được để trống') };
+      if (!doc?.content || !String(doc.content).trim()) return { success: false, error: tr('Nội dung tài liệu không được để trống') };
+      const id = DatabaseService.getInstance().saveAIKnowledgeDoc(doc);
+      DatabaseService.getInstance().save();
+      return { success: true, id };
+    } catch (e: any) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('ai:knowledge:delete', async (_e, { id }: { id: number }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:knowledge:delete', { id });
+      DatabaseService.getInstance().deleteAIKnowledgeDoc(Number(id));
+      DatabaseService.getInstance().save();
+      return { success: true };
+    } catch (e: any) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('ai:knowledge:importFile', async (_e, params?: { filePath?: string; category?: string }) => {
+    try {
+      let targetPath = params?.filePath;
+      if (!targetPath) {
+        const { dialog } = require('electron');
+        const picked = await dialog.showOpenDialog({
+          title: 'Chọn tệp tri thức (.txt, .md, .csv, .json)',
+          properties: ['openFile'],
+          filters: [{ name: 'Tài liệu văn bản', extensions: ['txt', 'md', 'csv', 'json', 'tsv'] }],
+        });
+        if (picked.canceled || !picked.filePaths?.length) return { success: false, cancelled: true };
+        targetPath = picked.filePaths[0];
+      }
+      if (isEmployeeMode()) {
+        // Read on employee machine and send text content via ai:knowledge:save so Boss stores it
+        const abs = path.resolve(targetPath);
+        const content = fs.readFileSync(abs, 'utf8').trim();
+        const ext = path.extname(abs).toLowerCase();
+        const title = path.basename(abs, ext);
+        return await proxyToBossWithResult('ai:knowledge:save', {
+          title,
+          category: params?.category || 'imported',
+          content: content.slice(0, 120_000),
+          tags: ext.replace('.', ''),
+          enabled: 1,
+        });
+      }
+      const res = KnowledgeRagService.getInstance().importTextFileToKnowledgeBase(targetPath, params?.category || 'imported');
+      return { success: true, ...res };
+    } catch (e: any) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('ai:copilot:suggest', async (_e, params: { zaloId: string; threadId: string; assistantId?: string; instruction?: string }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:copilot:suggest', params, { timeoutMs: 45_000 });
+      return await KnowledgeRagService.getInstance().suggestCopilotReply(params);
+    } catch (e: any) {
+      return { success: false, error: e.message, drafts: [], sources: [], usedAi: false };
+    }
+  });
+
+  // ─── AI Web Account Login (Claude / ChatGPT / Gemini — no API key) ────────
+  ipcMain.handle('ai:web:listSessions', async () => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:web:listSessions', {});
+      const sessions = await AIWebLoginService.getInstance().listSessions();
+      return { success: true, sessions };
+    } catch (e: any) {
+      return { success: false, error: e.message, sessions: [] };
+    }
+  });
+
+  ipcMain.handle('ai:web:openLogin', async (_e, { provider }: { provider: WebAIProvider }) => {
+    try {
+      if (isEmployeeMode()) return { success: false, error: tr('Đăng nhập tài khoản AI chỉ thực hiện trên máy chủ') };
+      return await AIWebLoginService.getInstance().openLoginWindow(provider);
+    } catch (e: any) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('ai:web:detectModels', async (_e, { provider }: { provider: WebAIProvider }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:web:detectModels', { provider }, { timeoutMs: 30_000 });
+      const session = await AIWebLoginService.getInstance().refreshSessionStatus(provider);
+      return { success: true, session };
+    } catch (e: any) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('ai:web:setModel', async (_e, { provider, modelId }: { provider: WebAIProvider; modelId: string }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:web:setModel', { provider, modelId });
+      const session = AIWebLoginService.getInstance().setSelectedModel(provider, modelId);
+      return { success: true, session };
+    } catch (e: any) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('ai:web:logout', async (_e, { provider }: { provider: WebAIProvider }) => {
+    try {
+      if (isEmployeeMode()) return { success: false, error: tr('Đăng xuất tài khoản AI chỉ thực hiện trên máy chủ') };
+      const session = await AIWebLoginService.getInstance().logout(provider);
+      return { success: true, session };
+    } catch (e: any) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('ai:web:syncAssistant', async (_e, { provider, modelId, setAsDefault }: { provider: WebAIProvider; modelId?: string; setAsDefault?: boolean }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:web:syncAssistant', { provider, modelId, setAsDefault });
+      return AIWebLoginService.getInstance().createOrSyncAssistant(provider, modelId, Boolean(setAsDefault));
+    } catch (e: any) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  // ─── Continuous Operational AI Learning ───────────────────────────────────
+  ipcMain.handle('ai:learning:list', async (_e, opts?: { approvedOnly?: boolean; limit?: number }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:learning:list', opts || {});
+      return {
+        success: true,
+        memories: DatabaseService.getInstance().listAILearnedMemories(opts),
+        stats: AILearningService.getInstance().getLearningStats(),
+      };
+    } catch (e: any) {
+      return { success: false, error: e.message, memories: [], stats: null };
+    }
+  });
+
+  ipcMain.handle('ai:learning:save', async (_e, mem: any) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:learning:save', mem);
+      const id = DatabaseService.getInstance().saveAILearnedMemory(mem);
+      DatabaseService.getInstance().save();
+      return { success: true, id };
+    } catch (e: any) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('ai:learning:delete', async (_e, { id }: { id: number }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:learning:delete', { id });
+      DatabaseService.getInstance().deleteAILearnedMemory(Number(id));
+      DatabaseService.getInstance().save();
+      return { success: true };
+    } catch (e: any) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('ai:learning:setAutoLearn', async (_e, { enabled }: { enabled: boolean }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:learning:setAutoLearn', { enabled });
+      return { success: true, enabled: AILearningService.getInstance().setAutoLearnEnabled(Boolean(enabled)) };
+    } catch (e: any) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('ai:learning:distillConversation', async (_e, params: { zaloId: string; threadId: string; assistantId?: string }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:learning:distillConversation', params, { timeoutMs: 45_000 });
+      return await AILearningService.getInstance().distillConversation(params);
+    } catch (e: any) {
+      return { success: false, error: e.message, learnedCount: 0, items: [], usedAi: false };
+    }
+  });
+
+  ipcMain.handle('ai:learning:recordFeedback', async (_e, params: any) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:learning:recordFeedback', params);
+      return AILearningService.getInstance().recordCopilotFeedback(params);
+    } catch (e: any) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('ai:learning:promoteToKb', async (_e, { id }: { id: number }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:learning:promoteToKb', { id });
+      return AILearningService.getInstance().promoteMemoryToKnowledgeDoc(Number(id));
+    } catch (e: any) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('ai:learning:proposeActions', async (_e, params?: { zaloId?: string }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:learning:proposeActions', params || {}, { timeoutMs: 45_000 });
+      return await AILearningService.getInstance().generateOperationalProposals(params?.zaloId);
+    } catch (e: any) {
+      return { success: false, usedAi: false, proposals: [], error: e.message };
+    }
+  });
+
+  ipcMain.handle('ai:learning:applyProposal', async (_e, params: { kind: any; payload: any; zaloId?: string }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:learning:applyProposal', params);
+      return AILearningService.getInstance().applyOperationalProposal(params);
+    } catch (e: any) {
+      return { success: false, message: e.message };
     }
   });
 }

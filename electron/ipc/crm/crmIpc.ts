@@ -1,6 +1,7 @@
 import { ipcMain } from 'electron';
 import DatabaseService from '../../../src/services/database/DatabaseService';
 import CRMQueueService from '../../../src/services/crm/CRMQueueService';
+import PhonePrecheckService from '../../../src/services/crm/PhonePrecheckService';
 import EventBroadcaster from '../../../src/services/event/EventBroadcaster';
 import WorkspaceManager from '../../../src/utils/app/WorkspaceManager';
 import Logger from '../../../src/utils/Logger';
@@ -281,6 +282,85 @@ export function registerCRMIpc(): void {
             DatabaseService.getInstance().clearPlatformRateLimits(zaloId);
             return { success: true };
         } catch (e: any) { return { success: false, error: e.message }; }
+    });
+
+    // ─── Phone Pre-check, Auto-Dedupe & Follow-up Counts ──────────────────────
+    ipcMain.handle('crm:precheckPhones', async (_e, params: { zaloId: string; phones: string[]; dedupeDays?: number; useCache?: boolean }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:precheckPhones', params);
+            return await PhonePrecheckService.getInstance().precheckPhones({
+                ownerZaloId: params.zaloId,
+                phones: params.phones || [],
+                dedupeDays: params.dedupeDays,
+                useCache: params.useCache,
+            });
+        } catch (e: any) { return { success: false, error: e.message, items: [] }; }
+    });
+
+    ipcMain.handle('crm:cancelPrecheck', async (_e, { zaloId }: { zaloId: string }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:cancelPrecheck', { zaloId });
+            PhonePrecheckService.getInstance().cancel(zaloId);
+            return { success: true };
+        } catch (e: any) { return { success: false, error: e.message }; }
+    });
+
+    ipcMain.handle('crm:getFollowupCounts', async (_e, { campaignId }: { campaignId: number }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:getFollowupCounts', { campaignId });
+            const counts = DatabaseService.getInstance().getCRMFollowupCounts(Number(campaignId));
+            return { success: true, counts };
+        } catch (e: any) { return { success: false, error: e.message, counts: { pending: 0, sent: 0, skipped_replied: 0, failed: 0 } }; }
+    });
+
+    // ─── Reusable Campaign Templates & JSON Backup ────────────────────────────
+    ipcMain.handle('crm:templates:list', async (_e, opts?: { channel?: string }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:templates:list', opts || {});
+            return { success: true, templates: DatabaseService.getInstance().listCampaignTemplates(opts?.channel) };
+        } catch (e: any) { return { success: false, error: e.message, templates: [] }; }
+    });
+
+    ipcMain.handle('crm:templates:save', async (_e, tpl: any) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:templates:save', tpl);
+            if (!tpl?.name || !String(tpl.name).trim()) return { success: false, error: tr('Tên mẫu không được để trống') };
+            const id = DatabaseService.getInstance().saveCampaignTemplate(tpl);
+            DatabaseService.getInstance().save();
+            return { success: true, id };
+        } catch (e: any) { return { success: false, error: e.message }; }
+    });
+
+    ipcMain.handle('crm:templates:delete', async (_e, { id }: { id: number }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:templates:delete', { id });
+            DatabaseService.getInstance().deleteCampaignTemplate(Number(id));
+            DatabaseService.getInstance().save();
+            return { success: true };
+        } catch (e: any) { return { success: false, error: e.message }; }
+    });
+
+    ipcMain.handle('crm:templates:importBatch', async (_e, { templates }: { templates: any[] }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:templates:importBatch', { templates });
+            const db = DatabaseService.getInstance();
+            let imported = 0;
+            for (const t of Array.isArray(templates) ? templates : []) {
+                if (!t?.name || !String(t.name).trim()) continue;
+                db.saveCampaignTemplate({
+                    name: String(t.name).trim(),
+                    channel: t.channel || 'zalo',
+                    campaign_type: t.campaign_type || 'message',
+                    template_message: typeof t.template_message === 'string' ? t.template_message : JSON.stringify(t.template_message || ''),
+                    friend_request_message: t.friend_request_message || '',
+                    mixed_config: typeof t.mixed_config === 'string' ? t.mixed_config : JSON.stringify(t.mixed_config || {}),
+                    settings_json: typeof t.settings_json === 'string' ? t.settings_json : JSON.stringify(t.settings_json || {}),
+                });
+                imported++;
+            }
+            if (imported > 0) db.save();
+            return { success: true, imported };
+        } catch (e: any) { return { success: false, error: e.message, imported: 0 }; }
     });
 
     // ─── Analytics / Reporting ─────────────────────────────────────────────────

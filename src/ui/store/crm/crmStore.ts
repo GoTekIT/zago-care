@@ -50,6 +50,16 @@ export interface CRMCampaign {
   /** "Gắn nhãn khi gửi thành công": JSON arrays of local / Zalo label ids (services/crm/campaignLabels) */
   success_local_labels?: string;
   success_zalo_labels?: string;
+  /** Group 1: Multi-account rotation, warm-up ramp, and auto follow-up drip */
+  rotation_account_ids?: string;
+  warmup_enabled?: number;
+  warmup_start_limit?: number;
+  warmup_daily_step?: number;
+  warmup_started_at?: number;
+  followup_enabled?: number;
+  followup_delay_hours?: number;
+  followup_message?: string;
+  followup_stop_on_reply?: number;
   created_at: number;
   updated_at: number;
   total_contacts: number;

@@ -35,6 +35,7 @@ import { messageQueue, generateTempId, extractMsgIdFromResponse } from '@/lib/ch
 import { Spinner } from '@/components/common/PageLoading';
 import AccountAssignmentPopup from './AccountAssignmentPopup';
 import AiSuggestionMenu from './AiSuggestionMenu';
+import RagCopilotButton from './RagCopilotButton';
 import {SendCardModal} from '../groups/GroupModals';
 import {CreatePollDialog} from '../polls/CreatePollDialog';
 import {NoteViewModal} from '../groups/NoteViewModal';
@@ -189,6 +190,7 @@ export default function MessageInput() {
   const lastDetectedPhoneRef = useRef<string>('');
 
   const textareaRef = useRef<HTMLDivElement>(null);
+  const lastCollabTypingPingRef = useRef<number>(0);
   const mentionListRef = useRef<HTMLDivElement>(null);
   const emojiPickerRef = useRef<HTMLDivElement>(null);
   const stickerToolbarRef = useRef<HTMLDivElement>(null);
@@ -2805,6 +2807,14 @@ export default function MessageInput() {
   const handleEditorInput = (e: React.FormEvent<HTMLDivElement>) => {
     // Skip input events triggered by IME compositionEnd after send
     if (justSentRef.current) return;
+    // Throttled realtime typing presence for 10-device / team collaboration
+    if (activeAccountId && activeThreadId && ipc.collab?.setPresence) {
+      const nowMs = Date.now();
+      if (nowMs - lastCollabTypingPingRef.current > 4000) {
+        lastCollabTypingPingRef.current = nowMs;
+        ipc.collab.setPresence({ zaloId: activeAccountId, threadId: activeThreadId, state: 'typing' }).catch(() => {});
+      }
+    }
     const el = e.currentTarget;
     const rawText = getPlainText(el);
     const newText = rawText.replace(/\u200B/g, '');
@@ -3771,6 +3781,23 @@ export default function MessageInput() {
               kind={aiSuggestKind} onAssistantChanged={aiSuggest.refresh} />
           )}
         </div>}
+
+        {/* Inline AI RAG Copilot + Knowledge Base + Learn from Conversation */}
+        {!commentMode && activeAccountId && activeThreadId && (
+          <RagCopilotButton
+            zaloId={activeAccountId}
+            threadId={activeThreadId}
+            onInsertDraft={(draft) => {
+              const el = textareaRef.current;
+              if (el) {
+                el.innerText = draft;
+                el.focus();
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+              }
+              setText(draft);
+            }}
+          />
+        )}
 
         {/* More features - groups: poll / appointment reminder / integrations; users: appointment reminder / integrations (comments section: none) */}
         {!commentMode && <div className="relative">

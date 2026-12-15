@@ -3,6 +3,7 @@ import PageLoading from '@/components/common/PageLoading';
 import DataAccessor from '@/lib/data/DataAccessor';
 import { useWorkspaceStore } from '@/store/app/workspaceStore';
 import AIAssistantDetailPage from './AIAssistantDetailPage';
+import AIWebLoginPanel from './AIWebLoginPanel';
 import AccountAssignmentPopup from '@/components/chat/composer/AccountAssignmentPopup';
 import { BotIcon, UserIcon } from '@/components/common/icons';
 import { aiAssistantSubtitle, getAIPlatformMeta } from './aiPlatformMeta';
@@ -78,6 +79,7 @@ export default function AIAssistantPage() {
 
       {/* Content */}
       <div className="flex-1 overflow-y-auto p-6">
+        <AIWebLoginPanel onAssistantSynced={loadList} />
         {loading ? (
           <PageLoading variant="inline" text={tr('Đang tải trợ lý AI...')} />
         ) : assistants.length === 0 ? (

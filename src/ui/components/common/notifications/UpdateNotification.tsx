@@ -4,7 +4,10 @@ import { useAppStore } from '@/store/app/appStore';
 import { useUpdateStore, UpdateInfo, ProgressInfo, UpdateError } from '@/store/app/updateStore';
 import { getLanguage, tr } from '../../../../shared/i18n';
 import { releaseNotesForLanguage } from '@/lib/app/releaseNotes';
+import { CHANGELOG } from '@/components/settings/changelog/ChangelogSettings';
 import { trx } from '@/lib/i18n/trx';
+
+const LAST_SEEN_VERSION_KEY = 'zago_last_seen_app_version';
 
 const DOWNLOAD_STALL_TIMEOUT_MS = 45_000;
 const APP_VERSION: string = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '?';
@@ -80,6 +83,48 @@ export function UpdateNotification() {
   const [notesLoading, setNotesLoading] = useState(false);
   const [autoInstallOnReady, setAutoInstallOnReady] = useState(true);
   const [installCountdown, setInstallCountdown] = useState<number | null>(null);
+  const [whatsNewModal, setWhatsNewModal] = useState<{
+    fromVersion: string | null;
+    version: string;
+    highlights: string[];
+    items: string[];
+    remoteHtml: string;
+  } | null>(null);
+
+  // Detect post-update launch: show "What's New" modal right after an update completes
+  useEffect(() => {
+    if (!APP_VERSION || APP_VERSION === '?') return;
+    try {
+      const prev = localStorage.getItem(LAST_SEEN_VERSION_KEY);
+      if (prev === APP_VERSION) return;
+      localStorage.setItem(LAST_SEEN_VERSION_KEY, APP_VERSION);
+      const localEntry = CHANGELOG.find((e) => e.version === APP_VERSION) || CHANGELOG[0];
+      const highlights = localEntry?.version === APP_VERSION ? (localEntry.highlights || []) : [];
+      const items = localEntry?.version === APP_VERSION
+        ? localEntry.changes.flatMap((c) => c.items)
+        : [];
+
+      // Show post-update modal whenever upgrading from another version OR first time opening a major/minor release with highlights
+      if (prev !== null || highlights.length > 0) {
+        setWhatsNewModal({
+          fromVersion: prev,
+          version: APP_VERSION,
+          highlights,
+          items,
+          remoteHtml: '',
+        });
+        if (highlights.length === 0) {
+          fetchAggregatedNotes(prev || '0.0.0', APP_VERSION, DEFAULT_RELEASE_REPO)
+            .then((html) => {
+              if (html) {
+                setWhatsNewModal((cur) => (cur ? { ...cur, remoteHtml: html } : cur));
+              }
+            })
+            .catch(() => {});
+        }
+      }
+    } catch {}
+  }, []);
 
   // Release notes of every skipped version, read from the GitHub API: its raw text carries the hidden Vietnamese notes.
   // electron-updater's releaseNotes is GitHub's rendered HTML (English only, hidden part dropped): used only when the
@@ -193,7 +238,72 @@ export function UpdateNotification() {
     return () => clearInterval(interval);
   }, [status, autoInstallOnReady, installUpdate]);
 
-  if (!showPopup || !updateInfo) return null;
+  if (!showPopup || !updateInfo) {
+    if (!whatsNewModal) return null;
+    return (
+      <div className="fixed inset-0 z-[9998] flex items-center justify-center bg-black/50 p-4" onClick={() => setWhatsNewModal(null)}>
+        <div
+          className={`w-full max-w-[540px] rounded-2xl shadow-2xl p-6 ${isLight ? 'bg-white border border-gray-200 text-gray-800' : 'bg-card border border-input text-foreground'}`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-start justify-between gap-3 mb-4">
+            <div>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 mb-2">
+                🎉 Cập nhật hoàn tất
+              </span>
+              <h3 className="text-lg font-bold">
+                Zago Care đã sẵn sàng ở phiên bản v{whatsNewModal.version}
+              </h3>
+              <p className={`text-xs mt-0.5 ${isLight ? 'text-gray-500' : 'text-muted-foreground'}`}>
+                {whatsNewModal.fromVersion
+                  ? `Đã nâng cấp thành công từ v${whatsNewModal.fromVersion} → v${whatsNewModal.version}. Dưới đây là các tính năng mới nổi bật:`
+                  : `Chào mừng bạn đến với Zago Care v${whatsNewModal.version}. Các tính năng mới nổi bật:`}
+              </p>
+            </div>
+            <button
+              onClick={() => setWhatsNewModal(null)}
+              className={`w-7 h-7 flex items-center justify-center rounded-full transition-colors ${isLight ? 'text-gray-500 hover:bg-gray-100' : 'text-muted-foreground hover:bg-muted'}`}
+            >
+              ✕
+            </button>
+          </div>
+
+          <div className={`max-h-[55vh] overflow-y-auto rounded-xl p-3.5 space-y-2.5 text-xs leading-relaxed ${isLight ? 'bg-gray-50 text-gray-700' : 'bg-muted/40 text-foreground/90'}`}>
+            {whatsNewModal.highlights.length > 0 ? (
+              <div className="space-y-2">
+                {whatsNewModal.highlights.map((h, i) => (
+                  <div key={i} className="p-2.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-foreground">
+                    {h}
+                  </div>
+                ))}
+                {whatsNewModal.items.length > 0 && (
+                  <div className="pt-2 border-t border-border/50">
+                    <p className="text-[11px] font-semibold text-muted-foreground mb-1.5 uppercase tracking-wider">Chi tiết nâng cấp</p>
+                    <ul className="list-disc pl-4 space-y-1 text-[11px] text-muted-foreground">
+                      {whatsNewModal.items.map((it, idx) => <li key={idx}>{it}</li>)}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            ) : whatsNewModal.remoteHtml ? (
+              <div className="release-notes" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(whatsNewModal.remoteHtml) }} />
+            ) : (
+              <p className="text-muted-foreground">Đã hoàn tất cài đặt phiên bản v{whatsNewModal.version} với các cải tiến hiệu năng và độ ổn định mới nhất.</p>
+            )}
+          </div>
+
+          <div className="mt-4 flex items-center justify-end gap-2">
+            <button
+              onClick={() => setWhatsNewModal(null)}
+              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors"
+            >
+              Bắt đầu sử dụng v{whatsNewModal.version}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const formatBytes = (bytes: number) => {
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
@@ -242,14 +352,26 @@ export function UpdateNotification() {
         </div>
 
         {/* Release notes - aggregated across skipped versions */}
-        {notesLoading ? (
-          <div className={`mb-4 p-3 rounded-xl text-xs ${isLight ? 'bg-gray-50 text-muted-foreground' : 'bg-card text-muted-foreground'}`}>
-            <span className="animate-pulse">{tr('Đang tải danh sách thay đổi...')}</span>
+        <div className="mb-4">
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-[11px] font-semibold text-blue-400 uppercase tracking-wider">
+              📝 {tr('Ghi chú bản cập nhật (Có gì mới)')}
+            </span>
+            <span className="text-[10px] text-muted-foreground">v{updateInfo.version}</span>
           </div>
-        ) : aggregatedNotes ? (
-          <div className={`release-notes mb-4 p-3 rounded-xl text-xs leading-relaxed max-h-48 overflow-y-auto ${isLight ? 'bg-gray-50 text-subtle-foreground' : 'bg-card text-foreground/80'}`}
-            dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(aggregatedNotes) }} />
-        ) : null}
+          {notesLoading ? (
+            <div className={`p-3 rounded-xl text-xs ${isLight ? 'bg-gray-50 text-muted-foreground' : 'bg-muted/40 text-muted-foreground'}`}>
+              <span className="animate-pulse">{tr('Đang tải danh sách tính năng mới...')}</span>
+            </div>
+          ) : aggregatedNotes ? (
+            <div className={`release-notes p-3 rounded-xl text-xs leading-relaxed max-h-52 overflow-y-auto border ${isLight ? 'bg-gray-50 border-gray-200 text-gray-700' : 'bg-muted/40 border-border/60 text-foreground/85'}`}
+              dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(aggregatedNotes) }} />
+          ) : (
+            <div className={`p-3 rounded-xl text-xs border ${isLight ? 'bg-gray-50 border-gray-200 text-gray-600' : 'bg-muted/40 border-border/60 text-muted-foreground'}`}>
+              {tr('Phiên bản mới v{{version}} cải thiện hiệu năng, độ ổn định và bổ sung tính năng mới. Nhấn cập nhật để cài đặt trực tiếp.', { version: updateInfo.version })}
+            </div>
+          )}
+        </div>
 
         {status === 'available' && !error && (
           <div className="space-y-3">

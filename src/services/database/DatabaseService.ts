@@ -1335,6 +1335,115 @@ class DatabaseService {
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN success_zalo_labels TEXT NOT NULL DEFAULT '[]'`); } catch {}
         // Multi-thread concurrency per campaign (shared/crm/campaignThreads): 1..10 concurrent threads within this campaign
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN max_threads INTEGER NOT NULL DEFAULT 1`); } catch {}
+        // Multi-account rotation / failover (JSON array of backup/rotation Zalo IDs)
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN rotation_account_ids TEXT NOT NULL DEFAULT '[]'`); } catch {}
+        // Warm-up (gradual daily limit ramp)
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN warmup_enabled INTEGER NOT NULL DEFAULT 0`); } catch {}
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN warmup_start_limit INTEGER NOT NULL DEFAULT 20`); } catch {}
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN warmup_daily_step INTEGER NOT NULL DEFAULT 15`); } catch {}
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN warmup_started_at INTEGER NOT NULL DEFAULT 0`); } catch {}
+        // Auto Follow-up Drip Sequence
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN followup_enabled INTEGER NOT NULL DEFAULT 0`); } catch {}
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN followup_delay_hours INTEGER NOT NULL DEFAULT 48`); } catch {}
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN followup_message TEXT NOT NULL DEFAULT ''`); } catch {}
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN followup_stop_on_reply INTEGER NOT NULL DEFAULT 1`); } catch {}
+
+        // Zalo phone → UID cache (saves findUser quota during pre-check and repeat campaigns)
+        this.exec(`
+            CREATE TABLE IF NOT EXISTS zalo_phone_cache (
+                owner_zalo_id TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                uid TEXT NOT NULL DEFAULT '',
+                display_name TEXT NOT NULL DEFAULT '',
+                avatar_url TEXT NOT NULL DEFAULT '',
+                exists_on_zalo INTEGER NOT NULL DEFAULT 0,
+                checked_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (owner_zalo_id, phone)
+            );
+            CREATE INDEX IF NOT EXISTS idx_zalo_phone_cache_checked ON zalo_phone_cache(owner_zalo_id, checked_at DESC);
+        `);
+
+        // Scheduled auto follow-ups (Drip sequence)
+        this.exec(`
+            CREATE TABLE IF NOT EXISTS crm_followups (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                campaign_id INTEGER NOT NULL,
+                owner_zalo_id TEXT NOT NULL,
+                contact_id TEXT NOT NULL,
+                display_name TEXT NOT NULL DEFAULT '',
+                channel TEXT NOT NULL DEFAULT 'zalo',
+                trigger_sent_at INTEGER NOT NULL,
+                scheduled_at INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                message TEXT NOT NULL DEFAULT '',
+                sent_at INTEGER NOT NULL DEFAULT 0,
+                error TEXT NOT NULL DEFAULT '',
+                UNIQUE(campaign_id, contact_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_crm_followups_due ON crm_followups(status, scheduled_at);
+        `);
+
+        // Reusable CRM Campaign Templates
+        this.exec(`
+            CREATE TABLE IF NOT EXISTS crm_campaign_templates (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                channel TEXT NOT NULL DEFAULT 'zalo',
+                campaign_type TEXT NOT NULL DEFAULT 'message',
+                template_message TEXT NOT NULL DEFAULT '',
+                friend_request_message TEXT NOT NULL DEFAULT '',
+                mixed_config TEXT NOT NULL DEFAULT '{}',
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                created_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_crm_campaign_templates_updated ON crm_campaign_templates(updated_at DESC);
+        `);
+
+        // Conversation Round-Robin / Manual Assignments (multi-device 10-app team collaboration)
+        this.exec(`
+            CREATE TABLE IF NOT EXISTS conversation_assignments (
+                owner_zalo_id TEXT NOT NULL,
+                thread_id TEXT NOT NULL,
+                assignee_id TEXT NOT NULL,
+                assignee_name TEXT NOT NULL DEFAULT '',
+                assigned_at INTEGER NOT NULL DEFAULT 0,
+                auto_assigned INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (owner_zalo_id, thread_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_conv_assignments_assignee ON conversation_assignments(assignee_id);
+        `);
+
+        // Internal AI Knowledge Base documents & Learned Operational Memories (RAG Copilot + Continuous Learning)
+        this.exec(`
+            CREATE TABLE IF NOT EXISTS ai_knowledge_docs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'general',
+                content TEXT NOT NULL DEFAULT '',
+                tags TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_knowledge_docs_enabled ON ai_knowledge_docs(enabled, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS ai_learned_memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_zalo_id TEXT NOT NULL DEFAULT '',
+                thread_id TEXT NOT NULL DEFAULT '',
+                topic TEXT NOT NULL DEFAULT 'general',
+                question TEXT NOT NULL,
+                answer TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'staff_reply',
+                confidence REAL NOT NULL DEFAULT 0.75,
+                uses_count INTEGER NOT NULL DEFAULT 0,
+                approved INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_learned_memories_approved ON ai_learned_memories(approved, confidence DESC, updated_at DESC);
+        `);
 
         this.exec(`
             CREATE TABLE IF NOT EXISTS platform_rate_limits (
@@ -8428,16 +8537,25 @@ class DatabaseService {
             const successLocal = campaign.success_local_labels == null ? null : (campaign.success_local_labels || '[]');
             const successZalo = campaign.success_zalo_labels == null ? null : (campaign.success_zalo_labels || '[]');
             const maxThreads = campaign.max_threads == null ? null : normalizeCampaignThreads(campaign.max_threads);
+            const rotationIds = campaign.rotation_account_ids == null ? null : (campaign.rotation_account_ids || '[]');
+            const warmupEnabled = campaign.warmup_enabled == null ? null : (campaign.warmup_enabled ? 1 : 0);
+            const warmupStart = campaign.warmup_start_limit == null ? null : Math.max(1, Math.min(500, Number(campaign.warmup_start_limit) || 20));
+            const warmupStep = campaign.warmup_daily_step == null ? null : Math.max(1, Math.min(500, Number(campaign.warmup_daily_step) || 15));
+            const warmupStartedAt = campaign.warmup_started_at == null ? null : Number(campaign.warmup_started_at) || 0;
+            const followupEnabled = campaign.followup_enabled == null ? null : (campaign.followup_enabled ? 1 : 0);
+            const followupDelayHours = campaign.followup_delay_hours == null ? null : Math.max(1, Math.min(720, Number(campaign.followup_delay_hours) || 48));
+            const followupMessage = campaign.followup_message == null ? null : String(campaign.followup_message);
+            const followupStopOnReply = campaign.followup_stop_on_reply == null ? null : (campaign.followup_stop_on_reply ? 1 : 0);
             if (campaign.id) {
                 this.run(
-                    `UPDATE crm_campaigns SET channel=?, name=?, template_message=?, friend_request_message=?, campaign_type=?, mixed_config=?, status=?, delay_seconds=?, delay_min_seconds=?, delay_max_seconds=?, per_contact_delay_min_seconds=?, per_contact_delay_max_seconds=?, daily_send_limit=?, daily_start_time=?, max_threads=COALESCE(?, max_threads), stop_after_failures=COALESCE(?, stop_after_failures), stop_strangers_only=COALESCE(?, stop_strangers_only), stop_resume_next_day=COALESCE(?, stop_resume_next_day), success_local_labels=COALESCE(?, success_local_labels), success_zalo_labels=COALESCE(?, success_zalo_labels), updated_at=? WHERE id=? AND owner_zalo_id=?`,
-                    [channel, campaign.name, campaign.template_message || '', frMsg, type, mixedCfg, status, compatDelaySeconds, delayMin, delayMax, perContactMin, perContactMax, dailyLimit, dailyStartTime, maxThreads, stopAfterFailures, strangersOnly, resumeNextDay, successLocal, successZalo, now, campaign.id, campaign.owner_zalo_id]
+                    `UPDATE crm_campaigns SET channel=?, name=?, template_message=?, friend_request_message=?, campaign_type=?, mixed_config=?, status=?, delay_seconds=?, delay_min_seconds=?, delay_max_seconds=?, per_contact_delay_min_seconds=?, per_contact_delay_max_seconds=?, daily_send_limit=?, daily_start_time=?, max_threads=COALESCE(?, max_threads), stop_after_failures=COALESCE(?, stop_after_failures), stop_strangers_only=COALESCE(?, stop_strangers_only), stop_resume_next_day=COALESCE(?, stop_resume_next_day), success_local_labels=COALESCE(?, success_local_labels), success_zalo_labels=COALESCE(?, success_zalo_labels), rotation_account_ids=COALESCE(?, rotation_account_ids), warmup_enabled=COALESCE(?, warmup_enabled), warmup_start_limit=COALESCE(?, warmup_start_limit), warmup_daily_step=COALESCE(?, warmup_daily_step), warmup_started_at=COALESCE(?, warmup_started_at), followup_enabled=COALESCE(?, followup_enabled), followup_delay_hours=COALESCE(?, followup_delay_hours), followup_message=COALESCE(?, followup_message), followup_stop_on_reply=COALESCE(?, followup_stop_on_reply), updated_at=? WHERE id=? AND owner_zalo_id=?`,
+                    [channel, campaign.name, campaign.template_message || '', frMsg, type, mixedCfg, status, compatDelaySeconds, delayMin, delayMax, perContactMin, perContactMax, dailyLimit, dailyStartTime, maxThreads, stopAfterFailures, strangersOnly, resumeNextDay, successLocal, successZalo, rotationIds, warmupEnabled, warmupStart, warmupStep, warmupStartedAt, followupEnabled, followupDelayHours, followupMessage, followupStopOnReply, now, campaign.id, campaign.owner_zalo_id]
                 );
                 return campaign.id;
             } else {
                 return this.runInsert(
-                    `INSERT INTO crm_campaigns (owner_zalo_id, channel, name, template_message, friend_request_message, campaign_type, mixed_config, status, delay_seconds, delay_min_seconds, delay_max_seconds, per_contact_delay_min_seconds, per_contact_delay_max_seconds, daily_send_limit, daily_start_time, max_threads, stop_after_failures, stop_strangers_only, stop_resume_next_day, success_local_labels, success_zalo_labels, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-                    [campaign.owner_zalo_id, channel, campaign.name, campaign.template_message, frMsg, type, mixedCfg, campaign.status || 'draft', compatDelaySeconds, delayMin, delayMax, perContactMin, perContactMax, dailyLimit, dailyStartTime, maxThreads ?? 1, stopAfterFailures ?? 0, strangersOnly ?? 0, resumeNextDay ?? 0, successLocal ?? '[]', successZalo ?? '[]', now, now]
+                    `INSERT INTO crm_campaigns (owner_zalo_id, channel, name, template_message, friend_request_message, campaign_type, mixed_config, status, delay_seconds, delay_min_seconds, delay_max_seconds, per_contact_delay_min_seconds, per_contact_delay_max_seconds, daily_send_limit, daily_start_time, max_threads, stop_after_failures, stop_strangers_only, stop_resume_next_day, success_local_labels, success_zalo_labels, rotation_account_ids, warmup_enabled, warmup_start_limit, warmup_daily_step, warmup_started_at, followup_enabled, followup_delay_hours, followup_message, followup_stop_on_reply, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                    [campaign.owner_zalo_id, channel, campaign.name, campaign.template_message, frMsg, type, mixedCfg, campaign.status || 'draft', compatDelaySeconds, delayMin, delayMax, perContactMin, perContactMax, dailyLimit, dailyStartTime, maxThreads ?? 1, stopAfterFailures ?? 0, strangersOnly ?? 0, resumeNextDay ?? 0, successLocal ?? '[]', successZalo ?? '[]', rotationIds ?? '[]', warmupEnabled ?? 0, warmupStart ?? 20, warmupStep ?? 15, warmupStartedAt ?? (warmupEnabled ? now : 0), followupEnabled ?? 0, followupDelayHours ?? 48, followupMessage ?? '', followupStopOnReply ?? 1, now, now]
                 );
             }
         } catch (err: any) { Logger.error(`[DB] saveCRMCampaign: ${err.message}`); return 0; }
@@ -8607,6 +8725,296 @@ class DatabaseService {
                 });
             } catch (err: any) { Logger.error(`[DB] cloneCRMCampaign → ${ownerZaloId}: ${err.message}`); return null; }
         });
+    }
+
+    // ─── Zalo Phone Pre-Check Cache ────────────────────────────────────────
+
+    public getZaloPhoneCache(ownerZaloId: string, phone: string): {
+        phone: string; uid: string; display_name: string; avatar_url: string; exists_on_zalo: number; checked_at: number;
+    } | null {
+        if (!this.initialized) return null;
+        return this.queryOne<any>(
+            `SELECT phone, uid, display_name, avatar_url, exists_on_zalo, checked_at FROM zalo_phone_cache WHERE owner_zalo_id = ? AND phone = ?`,
+            [ownerZaloId, phone],
+        ) || null;
+    }
+
+    public upsertZaloPhoneCache(entry: {
+        owner_zalo_id: string; phone: string; uid?: string; display_name?: string; avatar_url?: string; exists_on_zalo: boolean;
+    }): void {
+        if (!this.initialized) return;
+        this.run(
+            `INSERT INTO zalo_phone_cache (owner_zalo_id, phone, uid, display_name, avatar_url, exists_on_zalo, checked_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(owner_zalo_id, phone) DO UPDATE SET
+               uid = excluded.uid,
+               display_name = excluded.display_name,
+               avatar_url = excluded.avatar_url,
+               exists_on_zalo = excluded.exists_on_zalo,
+               checked_at = excluded.checked_at`,
+            [entry.owner_zalo_id, entry.phone, entry.uid || '', entry.display_name || '', entry.avatar_url || '', entry.exists_on_zalo ? 1 : 0, Date.now()],
+        );
+    }
+
+    public hasRecentCRMSend(ownerZaloId: string, identifiers: string[], sinceMs: number): boolean {
+        if (!this.initialized || identifiers.length === 0) return false;
+        const clean = Array.from(new Set(identifiers.filter(Boolean)));
+        if (!clean.length) return false;
+        const placeholders = clean.map(() => '?').join(',');
+        const row = this.queryOne<{ one: number }>(
+            `SELECT 1 AS one FROM crm_send_logs
+             WHERE owner_zalo_id = ? AND status = 'sent' AND sent_at >= ?
+               AND (contact_id IN (${placeholders}) OR phone IN (${placeholders}))
+             LIMIT 1`,
+            [ownerZaloId, sinceMs, ...clean, ...clean],
+        );
+        return !!row;
+    }
+
+    // ─── CRM Auto Follow-up Drip Sequence ─────────────────────────────────
+
+    public scheduleCRMFollowup(entry: {
+        campaign_id: number; owner_zalo_id: string; contact_id: string; display_name: string;
+        channel: string; trigger_sent_at: number; scheduled_at: number; message: string;
+    }): void {
+        if (!this.initialized) return;
+        this.run(
+            `INSERT INTO crm_followups (campaign_id, owner_zalo_id, contact_id, display_name, channel, trigger_sent_at, scheduled_at, status, message, sent_at, error)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, '')
+             ON CONFLICT(campaign_id, contact_id) DO UPDATE SET
+               trigger_sent_at = excluded.trigger_sent_at,
+               scheduled_at = excluded.scheduled_at,
+               status = 'pending',
+               message = excluded.message,
+               sent_at = 0,
+               error = ''`,
+            [entry.campaign_id, entry.owner_zalo_id, entry.contact_id, entry.display_name || '', entry.channel || 'zalo', entry.trigger_sent_at, entry.scheduled_at, entry.message],
+        );
+    }
+
+    public getDueCRMFollowups(now = Date.now(), limit = 20): Array<{
+        id: number; campaign_id: number; owner_zalo_id: string; contact_id: string; display_name: string;
+        channel: string; trigger_sent_at: number; scheduled_at: number; message: string;
+        followup_stop_on_reply?: number;
+    }> {
+        if (!this.initialized) return [];
+        return this.query<any>(
+            `SELECT f.*, COALESCE(c.followup_stop_on_reply, 1) AS followup_stop_on_reply
+             FROM crm_followups f
+             LEFT JOIN crm_campaigns c ON c.id = f.campaign_id
+             WHERE f.status = 'pending' AND f.scheduled_at <= ?
+             ORDER BY f.scheduled_at ASC LIMIT ?`,
+            [now, limit],
+        );
+    }
+
+    public updateCRMFollowupStatus(id: number, status: 'sent' | 'skipped_replied' | 'failed', error = ''): void {
+        if (!this.initialized) return;
+        this.run(
+            `UPDATE crm_followups SET status = ?, sent_at = ?, error = ? WHERE id = ?`,
+            [status, status === 'sent' ? Date.now() : 0, error, id],
+        );
+    }
+
+    public getCRMFollowupCounts(campaignId: number): { pending: number; sent: number; skipped_replied: number; failed: number } {
+        const res = { pending: 0, sent: 0, skipped_replied: 0, failed: 0 };
+        if (!this.initialized) return res;
+        const rows = this.query<{ status: string; cnt: number }>(
+            `SELECT status, COUNT(*) AS cnt FROM crm_followups WHERE campaign_id = ? GROUP BY status`,
+            [campaignId],
+        );
+        for (const r of rows) {
+            if (r.status in res) (res as any)[r.status] = Number(r.cnt) || 0;
+        }
+        return res;
+    }
+
+    public hasIncomingReplySince(ownerZaloId: string, threadId: string, sinceMs: number): boolean {
+        if (!this.initialized) return false;
+        const row = this.queryOne<{ one: number }>(
+            `SELECT 1 AS one FROM messages
+             WHERE owner_zalo_id = ? AND CAST(thread_id AS TEXT) = ? AND is_sent = 0 AND timestamp > ?
+             LIMIT 1`,
+            [ownerZaloId, String(threadId), sinceMs],
+        );
+        return !!row;
+    }
+
+    // ─── Reusable CRM Campaign Templates ──────────────────────────────────
+
+    public listCampaignTemplates(channel?: string): any[] {
+        if (!this.initialized) return [];
+        if (channel) {
+            return this.query<any>(`SELECT * FROM crm_campaign_templates WHERE channel = ? ORDER BY updated_at DESC`, [channel]);
+        }
+        return this.query<any>(`SELECT * FROM crm_campaign_templates ORDER BY updated_at DESC`);
+    }
+
+    public saveCampaignTemplate(tpl: {
+        id?: number; name: string; channel?: string; campaign_type?: string;
+        template_message?: string; friend_request_message?: string; mixed_config?: string; settings_json?: string;
+    }): number {
+        if (!this.initialized) return 0;
+        const now = Date.now();
+        if (tpl.id) {
+            this.run(
+                `UPDATE crm_campaign_templates SET name=?, channel=?, campaign_type=?, template_message=?, friend_request_message=?, mixed_config=?, settings_json=?, updated_at=? WHERE id=?`,
+                [tpl.name, tpl.channel || 'zalo', tpl.campaign_type || 'message', tpl.template_message || '', tpl.friend_request_message || '', tpl.mixed_config || '{}', tpl.settings_json || '{}', now, tpl.id],
+            );
+            return tpl.id;
+        }
+        return this.runInsert(
+            `INSERT INTO crm_campaign_templates (name, channel, campaign_type, template_message, friend_request_message, mixed_config, settings_json, created_at, updated_at)
+             VALUES (?,?,?,?,?,?,?,?,?)`,
+            [tpl.name, tpl.channel || 'zalo', tpl.campaign_type || 'message', tpl.template_message || '', tpl.friend_request_message || '', tpl.mixed_config || '{}', tpl.settings_json || '{}', now, now],
+        );
+    }
+
+    public deleteCampaignTemplate(id: number): void {
+        if (!this.initialized) return;
+        this.run(`DELETE FROM crm_campaign_templates WHERE id = ?`, [id]);
+    }
+
+    // ─── Conversation Assignments (Round-Robin / Manual) ──────────────────
+
+    public getConversationAssignment(ownerZaloId: string, threadId: string): {
+        owner_zalo_id: string; thread_id: string; assignee_id: string; assignee_name: string; assigned_at: number; auto_assigned: number;
+    } | null {
+        if (!this.initialized) return null;
+        return this.queryOne<any>(
+            `SELECT * FROM conversation_assignments WHERE owner_zalo_id = ? AND thread_id = ?`,
+            [ownerZaloId, String(threadId)],
+        ) || null;
+    }
+
+    public setConversationAssignment(ownerZaloId: string, threadId: string, assigneeId: string, assigneeName: string, autoAssigned = false): void {
+        if (!this.initialized) return;
+        if (!assigneeId) {
+            this.run(`DELETE FROM conversation_assignments WHERE owner_zalo_id = ? AND thread_id = ?`, [ownerZaloId, String(threadId)]);
+            return;
+        }
+        this.run(
+            `INSERT INTO conversation_assignments (owner_zalo_id, thread_id, assignee_id, assignee_name, assigned_at, auto_assigned)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(owner_zalo_id, thread_id) DO UPDATE SET
+               assignee_id = excluded.assignee_id,
+               assignee_name = excluded.assignee_name,
+               assigned_at = excluded.assigned_at,
+               auto_assigned = excluded.auto_assigned`,
+            [ownerZaloId, String(threadId), assigneeId, assigneeName || assigneeId, Date.now(), autoAssigned ? 1 : 0],
+        );
+    }
+
+    public listConversationAssignments(ownerZaloId?: string): any[] {
+        if (!this.initialized) return [];
+        if (ownerZaloId) {
+            return this.query<any>(`SELECT * FROM conversation_assignments WHERE owner_zalo_id = ? ORDER BY assigned_at DESC`, [ownerZaloId]);
+        }
+        return this.query<any>(`SELECT * FROM conversation_assignments ORDER BY assigned_at DESC LIMIT 500`);
+    }
+
+    // ─── AI RAG Knowledge Docs ────────────────────────────────────────────
+
+    public listAIKnowledgeDocs(enabledOnly = false): Array<{
+        id: number; title: string; category: string; content: string; tags: string; enabled: number; created_at: number; updated_at: number;
+    }> {
+        if (!this.initialized) return [];
+        const sql = enabledOnly
+            ? `SELECT * FROM ai_knowledge_docs WHERE enabled = 1 ORDER BY updated_at DESC`
+            : `SELECT * FROM ai_knowledge_docs ORDER BY updated_at DESC`;
+        return this.query<any>(sql);
+    }
+
+    public saveAIKnowledgeDoc(doc: {
+        id?: number; title: string; category?: string; content: string; tags?: string; enabled?: number | boolean;
+    }): number {
+        if (!this.initialized) return 0;
+        const now = Date.now();
+        const enabledVal = doc.enabled === undefined ? 1 : (doc.enabled ? 1 : 0);
+        if (doc.id) {
+            this.run(
+                `UPDATE ai_knowledge_docs SET title=?, category=?, content=?, tags=?, enabled=?, updated_at=? WHERE id=?`,
+                [doc.title.trim(), (doc.category || 'general').trim(), doc.content || '', (doc.tags || '').trim(), enabledVal, now, doc.id],
+            );
+            return doc.id;
+        }
+        return this.runInsert(
+            `INSERT INTO ai_knowledge_docs (title, category, content, tags, enabled, created_at, updated_at)
+             VALUES (?,?,?,?,?,?,?)`,
+            [doc.title.trim(), (doc.category || 'general').trim(), doc.content || '', (doc.tags || '').trim(), enabledVal, now, now],
+        );
+    }
+
+    public deleteAIKnowledgeDoc(id: number): void {
+        if (!this.initialized) return;
+        this.run(`DELETE FROM ai_knowledge_docs WHERE id = ?`, [id]);
+    }
+
+    // ─── AI Learned Operational Memories ──────────────────────────────────
+
+    public listAILearnedMemories(opts?: { approvedOnly?: boolean; limit?: number }): Array<{
+        id: number; owner_zalo_id: string; thread_id: string; topic: string;
+        question: string; answer: string; source: string; confidence: number;
+        uses_count: number; approved: number; created_at: number; updated_at: number;
+    }> {
+        if (!this.initialized) return [];
+        const limit = Math.max(1, Math.min(500, Number(opts?.limit) || 200));
+        if (opts?.approvedOnly) {
+            return this.query<any>(
+                `SELECT * FROM ai_learned_memories WHERE approved = 1 ORDER BY confidence DESC, uses_count DESC, updated_at DESC LIMIT ?`,
+                [limit],
+            );
+        }
+        return this.query<any>(
+            `SELECT * FROM ai_learned_memories ORDER BY updated_at DESC LIMIT ?`,
+            [limit],
+        );
+    }
+
+    public saveAILearnedMemory(mem: {
+        id?: number; owner_zalo_id?: string; thread_id?: string; topic?: string;
+        question: string; answer: string; source?: string; confidence?: number; approved?: number | boolean;
+    }): number {
+        if (!this.initialized) return 0;
+        const now = Date.now();
+        const approvedVal = mem.approved === undefined ? 1 : (mem.approved ? 1 : 0);
+        const conf = Math.max(0.1, Math.min(1, Number(mem.confidence ?? 0.75)));
+        if (mem.id) {
+            this.run(
+                `UPDATE ai_learned_memories SET topic=?, question=?, answer=?, confidence=?, approved=?, updated_at=? WHERE id=?`,
+                [(mem.topic || 'general').trim(), mem.question.trim(), mem.answer.trim(), conf, approvedVal, now, mem.id],
+            );
+            return mem.id;
+        }
+        return this.runInsert(
+            `INSERT INTO ai_learned_memories (owner_zalo_id, thread_id, topic, question, answer, source, confidence, uses_count, approved, created_at, updated_at)
+             VALUES (?,?,?,?,?,?,?,0,?,?,?)`,
+            [
+                mem.owner_zalo_id || '',
+                mem.thread_id || '',
+                (mem.topic || 'general').trim(),
+                mem.question.trim(),
+                mem.answer.trim(),
+                mem.source || 'staff_reply',
+                conf,
+                approvedVal,
+                now,
+                now,
+            ],
+        );
+    }
+
+    public bumpAILearnedMemoryUsage(id: number): void {
+        if (!this.initialized) return;
+        this.run(
+            `UPDATE ai_learned_memories SET uses_count = uses_count + 1, confidence = MIN(1.0, confidence + 0.03), updated_at = ? WHERE id = ?`,
+            [Date.now(), id],
+        );
+    }
+
+    public deleteAILearnedMemory(id: number): void {
+        if (!this.initialized) return;
+        this.run(`DELETE FROM ai_learned_memories WHERE id = ?`, [id]);
     }
 
     public addCampaignContacts(campaignId: number, ownerZaloId: string, contacts: Array<{ contactId: string; displayName?: string; avatar?: string; phone?: string }>): void {

@@ -30,6 +30,7 @@ import LockScreenSettings from './security/LockScreenSettings';
 import AccountSettings from './accounts/AccountSettings';
 import InAppNotifySettings from './notifications/InAppNotifySettings';
 import AutoLaunchSettings from './notifications/AutoLaunchSettings';
+import LarkAlertsSettings from './notifications/LarkAlertsSettings';
 import LogViewer from './logs/LogViewer';
 import CloudSettings, { type CloudSection } from './cloud/CloudSettings';
 import CloudMediaSummary from './cloud/CloudMediaSummary';
@@ -700,6 +701,9 @@ function NotificationsPage() {
 
       {/* Start with the computer: after a restart you do not need to open Zago Care yourself (saved per machine) */}
       <AutoLaunchSettings />
+
+      {/* Lark Bot SLA/KPI Alerts & Round-Robin Auto-Assign */}
+      <LarkAlertsSettings />
     </SettingsPage>
   );
 }
