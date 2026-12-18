@@ -672,6 +672,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     cliStartDeviceAuth:      (provider: string) => ipcRenderer.invoke('ai:cli:startDeviceAuth', { provider }),
     cliSyncAssistant:        (params: any) => ipcRenderer.invoke('ai:cli:syncAssistant', params),
     cliTest:                 (params: any) => ipcRenderer.invoke('ai:cli:test', params),
+    activityList:            (opts?: any) => ipcRenderer.invoke('ai:activity:list', opts || {}),
+    activityClear:           () => ipcRenderer.invoke('ai:activity:clear'),
+    healthCheckAll:          (opts?: any) => ipcRenderer.invoke('ai:healthCheckAll', opts || {}),
     // Continuous Operational AI Learning
     learningList:            (opts?: any) => ipcRenderer.invoke('ai:learning:list', opts || {}),
     learningSave:            (mem: any) => ipcRenderer.invoke('ai:learning:save', mem),
@@ -1355,6 +1358,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       'ai:usageUpdated',
       'ai:modelFailover',
       'ai:followupUpdated',
+      'ai:activityLog',
       'db:pinnedConversationChanged',
       'db:starredMessageChanged',
       'db:contactFlagsChanged',

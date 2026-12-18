@@ -20,6 +20,33 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.1.7',
+    date: '12/2026',
+    type: 'minor',
+    highlights: [
+      tr('Thêm tab **Tiến trình & Kết nối AI (Live)** trong AI Hub: theo dõi trực tiếp mọi luồng AI đang chạy (gọi model, failover, tự học tin nhắn, Follow-up) và nút **Ping thử tất cả kết nối AI** (API Key / CLI / Web).'),
+      tr('Sửa dứt điểm lỗi trống khung **Cách 2: CLI (Codex / Claude / Gemini)** và lỗi chọn ChatGPT nhưng báo nhầm "Chưa đăng nhập Google Gemini" (lọc bỏ model chưa đăng nhập khỏi chuỗi failover).'),
+      tr('Nâng cấp bộ tự học tin nhắn realtime: gom nhiều bong bóng liên tiếp thành 1 lượt hội thoại, mở rộng lookback 48 giờ và tự học cả các câu hỏi tư vấn tiếng Việt không có dấu `?`.'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('Dịch vụ giám sát tiến trình AI thời gian thực (`AIActivityService`) phát sự kiện `ai:activityLog` trực tiếp lên giao diện.'),
+          tr('Công cụ kiểm tra sức khoẻ kết nối toàn bộ model (`ai:healthCheckAll`) kiểm tra sống từng API Key, CLI chính chủ và phiên Web kèm độ trễ (ms) và nút kích hoạt nhanh.'),
+        ],
+      },
+      {
+        category: 'fixed',
+        items: [
+          tr('Sửa đường dẫn import `AICliService` trong `aiAssistantIpc.ts` giúp hiển thị đầy đủ Codex CLI / Claude Code / Gemini CLI ở Cách 2.'),
+          tr('Không còn chuyển failover sang model `web_*` hoặc `cli_*` chưa đăng nhập và hiển thị chính xác nguyên nhân lỗi của model chính.'),
+          tr('Sửa bộ tự học tin nhắn (`AILearningService`) bị lọc quá chặt và mở rộng tự học realtime kèm thông báo sự kiện `ai:learningUpdated`.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.1.6',
     date: '12/2026',
     type: 'patch',

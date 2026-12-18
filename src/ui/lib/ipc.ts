@@ -1077,6 +1077,10 @@ declare global {
         cliStartDeviceAuth:      (provider: 'codex' | 'claude' | 'gemini') => Promise<{ success: boolean; provider: string; verificationUrl?: string; userCode?: string; rawOutput?: string; message?: string; error?: string }>;
         cliSyncAssistant:        (params: { provider: 'codex' | 'claude' | 'gemini'; modelId?: string; setAsDefault?: boolean }) => Promise<{ success: boolean; assistantId?: string; error?: string }>;
         cliTest:                 (params: { provider: 'codex' | 'claude' | 'gemini'; modelId?: string }) => Promise<{ success: boolean; latencyMs: number; model?: string; sample?: string; totalTokens?: number; error?: string }>;
+        // Live AI Activity Monitor & Connection Health Diagnostics
+        activityList:            (opts?: { limit?: number }) => Promise<{ success: boolean; entries: any[]; runtime?: any; error?: string }>;
+        activityClear:           () => Promise<{ success: boolean }>;
+        healthCheckAll:          (opts?: { livePing?: boolean }) => Promise<{ success: boolean; items: any[]; cliStatuses: any[]; webSessions: any[]; summary?: string; error?: string }>;
         // Continuous Operational AI Learning
         learningList:            (opts?: { approvedOnly?: boolean; channel?: string; limit?: number }) => Promise<{ success: boolean; memories: any[]; stats?: any; error?: string }>;
         learningSave:            (mem: any) => Promise<{ success: boolean; id?: number; error?: string }>;

@@ -1,5 +1,8 @@
 /** 'plugin' = served by an installed plugin (base URL `plugin://<pluginId>/<providerId>`, no API key). */
-export type AIPlatform = 'openai' | 'gemini' | 'claude' | 'deepseek' | 'grok' | 'mistral' | '9router' | 'openrouter' | 'plugin';
+export type AIPlatform =
+    | 'openai' | 'gemini' | 'claude' | 'deepseek' | 'grok' | 'mistral' | '9router' | 'openrouter' | 'plugin'
+    | 'web_chatgpt' | 'web_claude' | 'web_gemini' | 'web_codex'
+    | 'cli_codex' | 'cli_claude' | 'cli_gemini';
 
 export interface AIAssistant {
     id: string;

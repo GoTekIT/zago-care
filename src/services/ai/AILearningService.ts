@@ -1,6 +1,7 @@
 import DatabaseService from '../database/DatabaseService';
 import EventBroadcaster from '../event/EventBroadcaster';
 import Logger from '../../utils/Logger';
+import AIActivityService from './AIActivityService';
 import { tokenizeVi } from './KnowledgeRagService';
 import { automationsPausedAfterRestore } from '../cloudflare/restoreGate';
 
@@ -60,10 +61,13 @@ const QUESTION_CUES = [
     '?', 'bao nhieu', 'gia', 'bao gia', 'nhu the nao', 'the nao', 'la gi', 'co khong',
     'ho tro', 'bao hanh', 'giao hang', 'thanh toan', 'dich vu', 'san pham', 'uu dai',
     'khuyen mai', 'tu van', 'tai sao', 'khi nao', 'o dau', 'lien he', 'cach', 'huong dan',
+    'muon', 'can', 'gui', 'xem', 'dang ky', 'dung thu', 'demo', 'dat hang', 'mua',
+    'hop dong', 'hoa don', 'chi phi', 'thoi gian', 'trien khai', 'tich hop', 'tai khoan',
+    'loi', 'khong duoc', 'bi', 'goi', 'phi', 'nhan vien', 'he thong', 'phan mem', 'web', 'app',
 ];
 
 const TRIVIAL_REPLIES = new Set([
-    'ok', 'ok a', 'da', 'vang', 'cam on', 'thanks', 'thank you', 'oke', 'okie', 'yes', 'no', 'roi', 'roi a',
+    'ok', 'ok a', 'da', 'vang', 'cam on', 'thanks', 'thank you', 'oke', 'okie', 'yes', 'no', 'roi', 'roi a', 'chao', 'hello', 'hi',
 ]);
 
 export function tokenJaccard(a: string, b: string): number {
@@ -103,14 +107,35 @@ const AUTO_REPLY_SPAM_RE = /(đây là tin nhắn tự động|tin nhắn tự �
 export function isSubstantiveQaPair(question: string, answer: string): boolean {
     const q = cleanMessageTextForLearning(question);
     const a = cleanMessageTextForLearning(answer);
-    if (q.length < 10 || a.length < 18) return false;
+    if (q.length < 6 || a.length < 16) return false;
     if (AUTO_REPLY_SPAM_RE.test(q) || AUTO_REPLY_SPAM_RE.test(a)) return false;
+    const normQ = tokenizeVi(q).join(' ');
     const normA = tokenizeVi(a).join(' ');
-    if (TRIVIAL_REPLIES.has(normA)) return false;
+    if (TRIVIAL_REPLIES.has(normQ) || TRIVIAL_REPLIES.has(normA)) return false;
     const qTokens = tokenizeVi(q);
     if (qTokens.length < 2) return false;
     const foldedQ = qTokens.join(' ');
-    return q.includes('?') || QUESTION_CUES.some((cue) => foldedQ.includes(cue));
+    if (q.includes('?') || QUESTION_CUES.some((cue) => foldedQ.includes(cue))) return true;
+    // Also accept real substantive Vietnamese multi-word exchanges even without '?'
+    return q.length >= 16 && a.length >= 35;
+}
+
+/** Merge consecutive bubbles from the same speaker into unified conversational turns. */
+function groupMessagesIntoTurns(msgs: Array<{ is_sent: number; content: string }>): Array<{ is_sent: number; content: string }> {
+    const turns: Array<{ is_sent: number; content: string }> = [];
+    for (const m of msgs) {
+        const clean = cleanMessageTextForLearning(m.content);
+        if (!clean) continue;
+        const last = turns[turns.length - 1];
+        if (last && last.is_sent === m.is_sent) {
+            if (last.content.length < 900) {
+                last.content = `${last.content}\n${clean}`.slice(0, 1200);
+            }
+        } else {
+            turns.push({ is_sent: m.is_sent, content: clean });
+        }
+    }
+    return turns;
 }
 
 export function inferTopicFromText(text: string): string {
@@ -544,6 +569,15 @@ class AILearningService {
 
             if (scannedThreads > 0 || learnedCount > 0) {
                 Logger.log(`[AILearning] Silent training cycle: scanned ${scannedThreads} threads, learned ${learnedCount} Q&A pairs`);
+                AIActivityService.getInstance().record({
+                    kind: 'learning',
+                    status: 'success',
+                    title: learnedCount > 0
+                        ? `AI vừa tự học thêm ${learnedCount} tri thức từ ${scannedThreads} hội thoại`
+                        : `AI đã quét ${scannedThreads} hội thoại (không có cặp mới)`,
+                    detail: nextState.lastSummary,
+                    channel: targetChannel === 'all' ? 'system' : targetChannel,
+                });
             }
             return { success: true, scannedThreads, learnedCount, state: nextState };
         } catch (err: any) {
@@ -554,29 +588,41 @@ class AILearningService {
         }
     }
 
-    /** Learn a Q&A pair when a human staff member replies to a recent customer question. */
+    /** Learn a Q&A pair when a human staff member replies to a recent customer question (48h lookback, merges multi-bubble turns). */
     public learnFromStaffReply(zaloId: string, threadId: string, staffReply: string): number | null {
         const db = DatabaseService.getInstance();
         try {
-            const cutoff = Date.now() - 30 * 60 * 1000;
+            const cutoff = Date.now() - 48 * 60 * 60 * 1000;
             const recentRows = (db as any).query(
                 `SELECT is_sent, content FROM messages
                  WHERE owner_zalo_id = ? AND thread_id = ? AND timestamp >= ?
-                 ORDER BY timestamp DESC, id DESC LIMIT 10`,
+                 ORDER BY timestamp DESC, id DESC LIMIT 16`,
                 [zaloId, String(threadId), cutoff],
             ) as Array<{ is_sent: number; content: string }>;
-            const prevCustomer = (recentRows || []).find((r) => r.is_sent === 0 && typeof r.content === 'string' && r.content.trim().length >= 10);
+            const turns = groupMessagesIntoTurns([...(recentRows || [])].reverse());
+            const prevCustomer = [...turns].reverse().find((t) => t.is_sent === 0 && t.content.length >= 6);
             const question = String(prevCustomer?.content || '').trim();
             if (!isSubstantiveQaPair(question, staffReply)) return null;
 
-            return this.upsertLearnedQa({
+            const id = this.upsertLearnedQa({
                 owner_zalo_id: zaloId,
                 thread_id: threadId,
                 question: question.slice(0, 500),
                 answer: staffReply.slice(0, 1200),
                 source: 'staff_reply',
-                confidence: 0.78,
+                confidence: 0.82,
             });
+            if (id) {
+                const resolvedCh = db.normalizeAIChannel(undefined, zaloId);
+                AIActivityService.getInstance().record({
+                    kind: 'learning',
+                    status: 'success',
+                    title: `AI tự học realtime từ phản hồi mới (${resolvedCh.toUpperCase()})`,
+                    detail: `Khách: "${question.slice(0, 70)}" → NV: "${staffReply.slice(0, 80)}"`,
+                    channel: resolvedCh,
+                });
+            }
+            return id;
         } catch (err: any) {
             Logger.warn(`[AILearning] learnFromStaffReply: ${err?.message || err}`);
             return null;
@@ -655,6 +701,9 @@ class AILearningService {
             approved: 1,
         });
         db.save();
+        try {
+            EventBroadcaster.emit('ai:learningUpdated', { id, channel: resolvedCh, threadId: entry.thread_id || '' });
+        } catch {}
         return id;
     }
 
@@ -751,12 +800,13 @@ class AILearningService {
             Logger.warn(`[AILearning] AI distill fallback to local heuristic: ${err?.message || err}`);
         }
 
-        // Local heuristic Q&A extraction (works 100% offline / zero API cost)
+        // Local heuristic Q&A extraction (merges consecutive multi-bubble turns; works 100% offline / zero API cost)
+        const turns = groupMessagesIntoTurns(msgs);
         const extracted: Array<{ topic: string; question: string; answer: string }> = [];
-        for (let i = 0; i < msgs.length - 1; i++) {
-            if (msgs[i].is_sent === 0 && msgs[i + 1].is_sent === 1) {
-                const q = String(msgs[i].content || '').trim();
-                const a = String(msgs[i + 1].content || '').trim();
+        for (let i = 0; i < turns.length - 1; i++) {
+            if (turns[i].is_sent === 0 && turns[i + 1].is_sent === 1) {
+                const q = String(turns[i].content || '').trim();
+                const a = String(turns[i + 1].content || '').trim();
                 if (isSubstantiveQaPair(q, a)) {
                     const topic = inferTopicFromText(q);
                     this.upsertLearnedQa({

@@ -33,6 +33,7 @@ export const EMPLOYEE_PROXY_IPC_CHANNELS: ReadonlySet<string> = new Set([
   'ai:knowledge:list', 'ai:knowledge:save', 'ai:knowledge:delete', 'ai:knowledge:importFile', 'ai:copilot:suggest', 'ai:copilot:analyzeContext',
   'ai:web:listSessions', 'ai:web:detectModels', 'ai:web:setModel', 'ai:web:syncAssistant', 'ai:web:test',
   'ai:cli:listStatuses', 'ai:cli:startDeviceAuth', 'ai:cli:syncAssistant', 'ai:cli:test',
+  'ai:activity:list', 'ai:activity:clear', 'ai:healthCheckAll',
   'ai:learning:list', 'ai:learning:save', 'ai:learning:delete', 'ai:learning:setAutoLearn', 'ai:learning:trainNow', 'ai:learning:resetTraining',
   'ai:learning:distillConversation', 'ai:learning:recordFeedback', 'ai:learning:promoteToKb',
   'ai:learning:proposeActions', 'ai:learning:applyProposal', 'ai:learning:staffCoaching',

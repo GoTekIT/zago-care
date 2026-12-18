@@ -58,7 +58,7 @@ const QUICK_PROMPTS = [
 export default function GlobalAICopilotDrawer({ open = true, embedded = true, onClose }: { open?: boolean; embedded?: boolean; onClose?: () => void }) {
     const activeView = useAppStore((s) => s.view);
     const activeAccountId = useAccountStore((s) => s.activeAccountId);
-    const [tab, setTab] = useState<'chat' | 'coaching' | 'followups' | 'usage' | 'accounts'>('chat');
+    const [tab, setTab] = useState<'chat' | 'coaching' | 'followups' | 'usage' | 'monitor' | 'accounts'>('chat');
     const [assistants, setAssistants] = useState<any[]>([]);
     const [selectedAssistantId, setSelectedAssistantId] = useState<string>('');
     const [channelScope, setChannelScope] = useState<ChannelScope>('all');
@@ -89,7 +89,22 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
     const [quotaNotice, setQuotaNotice] = useState<string | null>(null);
     const [failoverBanner, setFailoverBanner] = useState<string | null>(null);
     const [systemSyncing, setSystemSyncing] = useState(false);
+    const [activityLogs, setActivityLogs] = useState<any[]>([]);
+    const [activityRuntime, setActivityRuntime] = useState<any>(null);
+    const [healthReport, setHealthReport] = useState<any>(null);
+    const [checkingHealth, setCheckingHealth] = useState(false);
+    const [trainingNowMonitor, setTrainingNowMonitor] = useState(false);
     const scrollRef = useRef<HTMLDivElement>(null);
+
+    const loadActivityMonitor = useCallback(async () => {
+        try {
+            const res = await ipc.ai?.activityList?.({ limit: 80 });
+            if (res?.success) {
+                setActivityLogs(res.entries || []);
+                if (res.runtime) setActivityRuntime(res.runtime);
+            }
+        } catch {}
+    }, []);
 
     const loadLearningStats = useCallback(async () => {
         try {
@@ -158,6 +173,19 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
         } catch {}
     }, []);
 
+    const runHealthCheckAll = useCallback(async (livePing = false) => {
+        if (!ipc.ai?.healthCheckAll) return;
+        setCheckingHealth(true);
+        try {
+            const res = await ipc.ai.healthCheckAll({ livePing });
+            if (res?.success) setHealthReport(res);
+            await loadActivityMonitor();
+            await loadAssistants();
+        } finally {
+            setCheckingHealth(false);
+        }
+    }, [loadActivityMonitor, loadAssistants]);
+
     useEffect(() => {
         if (open || embedded) {
             void loadAssistants();
@@ -188,6 +216,15 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
         const offMsg = ipc.on('event:message', () => {
             if (tab === 'followups') void loadFollowups();
         });
+        const offActivity = ipc.on('ai:activityLog', (entry: any) => {
+            if (entry?.cleared) {
+                setActivityLogs([]);
+                return;
+            }
+            if (entry?.id) {
+                setActivityLogs((prev) => [entry, ...prev.filter((p) => p.id !== entry.id)].slice(0, 100));
+            }
+        });
         return () => {
             if (typeof offLearn === 'function') offLearn();
             if (typeof offProg === 'function') offProg();
@@ -195,6 +232,7 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
             if (typeof offFailover === 'function') offFailover();
             if (typeof offFollowup === 'function') offFollowup();
             if (typeof offMsg === 'function') offMsg();
+            if (typeof offActivity === 'function') offActivity();
         };
     }, [open, embedded, tab, loadAssistants, loadLearningStats, loadUsageDashboard, loadFollowups]);
 
@@ -388,6 +426,16 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                             >
                                 <ActivityIcon className="h-3.5 w-3.5" />
                                 Token & Hạn mức
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => { setTab('monitor'); void loadActivityMonitor(); if (!healthReport) void runHealthCheckAll(false); }}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                                    tab === 'monitor' ? 'bg-teal-600 text-white' : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                                }`}
+                            >
+                                <ShieldIcon className="h-3.5 w-3.5" />
+                                Tiến trình & Kết nối
                             </button>
                             <button
                                 type="button"
@@ -1176,6 +1224,213 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                                 </div>
                                             );
                                         })}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    ) : tab === 'monitor' ? (
+                        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+                            {/* Runtime Status Cards */}
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <h4 className="font-bold text-foreground text-sm flex items-center gap-1.5">
+                                        <ShieldIcon className="h-4 w-4 text-teal-500" />
+                                        Giám sát Tiến trình AI & Kiểm tra Kết nối Model (Realtime)
+                                    </h4>
+                                    <p className="text-[11px] text-muted-foreground">
+                                        Theo dõi trực tiếp mọi luồng AI đang chạy (gọi model, chuyển backup, tự học tin nhắn, Follow-up) và kiểm tra sống toàn bộ kết nối AI.
+                                    </p>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                    <button
+                                        type="button"
+                                        disabled={trainingNowMonitor}
+                                        onClick={async () => {
+                                            setTrainingNowMonitor(true);
+                                            try {
+                                                await ipc.ai?.learningTrainNow?.({ channel: channelScope });
+                                                await loadLearningStats();
+                                                await loadActivityMonitor();
+                                            } finally { setTrainingNowMonitor(false); }
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20 text-[11px] font-semibold disabled:opacity-50"
+                                    >
+                                        <RefreshIcon className={`h-3.5 w-3.5 ${trainingNowMonitor ? 'animate-spin' : ''}`} />
+                                        {trainingNowMonitor ? 'Đang học...' : 'Học tin nhắn ngay'}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={checkingHealth}
+                                        onClick={() => void runHealthCheckAll(true)}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold disabled:opacity-50"
+                                    >
+                                        <LightningIcon className={`h-3.5 w-3.5 ${checkingHealth ? 'animate-pulse' : ''}`} />
+                                        {checkingHealth ? 'Đang Ping tất cả Model...' : 'Ping thử tất cả kết nối AI'}
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                                <div className="rounded-xl border border-border bg-background/60 p-3 space-y-1">
+                                    <p className="text-[10px] text-muted-foreground uppercase font-semibold">Tự học tin nhắn</p>
+                                    <p className="text-sm font-bold text-emerald-500">
+                                        {activityRuntime?.autoLearnEnabled !== false ? 'Đang bật (Realtime + Nền)' : 'Đang tạm tắt'}
+                                    </p>
+                                    <p className="text-[10px] text-muted-foreground">
+                                        {learningStats?.overallProgress?.scannedThreads ?? activityRuntime?.scannedThreads ?? 0}/{learningStats?.overallProgress?.totalThreads ?? activityRuntime?.totalThreads ?? 0} hội thoại · {learningStats?.totalMemories ?? activityRuntime?.totalMemories ?? 0} kiến thức
+                                    </p>
+                                </div>
+                                <div className="rounded-xl border border-border bg-background/60 p-3 space-y-1">
+                                    <p className="text-[10px] text-muted-foreground uppercase font-semibold">Model AI sẵn sàng</p>
+                                    <p className="text-sm font-bold text-foreground">
+                                        {activityRuntime?.readyModelsCount ?? assistants.length} / {activityRuntime?.assistantsCount ?? assistants.length} trợ lý
+                                    </p>
+                                    <p className="text-[10px] text-muted-foreground">
+                                        {(healthReport?.cliStatuses || []).filter((c: any) => c.installed && c.loggedIn).length} CLI chính chủ sẵn sàng trên máy
+                                    </p>
+                                </div>
+                                <div className="rounded-xl border border-border bg-background/60 p-3 space-y-1">
+                                    <p className="text-[10px] text-muted-foreground uppercase font-semibold">Follow-up 1-3-7-30</p>
+                                    <p className="text-sm font-bold text-indigo-500">
+                                        {activityRuntime?.followupsPending ?? followupItems.filter((i: any) => i.status === 'pending').length} lịch đang chạy
+                                    </p>
+                                    <p className="text-[10px] text-muted-foreground">Tự dừng ngay khi khách phản hồi</p>
+                                </div>
+                                <div className="rounded-xl border border-border bg-background/60 p-3 space-y-1">
+                                    <p className="text-[10px] text-muted-foreground uppercase font-semibold">Token hôm nay</p>
+                                    <p className="text-sm font-bold text-amber-500">
+                                        {Number(usageDashboard?.today?.totalTokens || 0).toLocaleString()} tokens
+                                    </p>
+                                    <p className="text-[10px] text-muted-foreground">
+                                        {Number(usageDashboard?.today?.requests || 0)} lượt gọi AI thành công
+                                    </p>
+                                </div>
+                            </div>
+
+                            {/* All Model Connection Health Matrix */}
+                            <div className="rounded-xl border border-border bg-background/60 p-3.5 space-y-2.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <p className="text-[11px] font-bold text-foreground flex items-center gap-1.5">
+                                        <CheckCircleIcon className="h-3.5 w-3.5 text-teal-500" />
+                                        Trạng thái kết nối từng Model AI (API Key · CLI · Web)
+                                    </p>
+                                    {healthReport?.summary && (
+                                        <span className="text-[10px] text-muted-foreground">{healthReport.summary}</span>
+                                    )}
+                                </div>
+
+                                {(healthReport?.items || []).length === 0 ? (
+                                    <p className="text-[11px] text-muted-foreground py-3 text-center">
+                                        Bấm &ldquo;Ping thử tất cả kết nối AI&rdquo; để kiểm tra kết nối thực tế của từng model.
+                                    </p>
+                                ) : (
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                        {(healthReport?.items || []).map((item: any) => (
+                                            <div key={item.id} className="rounded-lg border border-border bg-card/70 p-2.5 flex items-start justify-between gap-2">
+                                                <div className="flex items-start gap-2 min-w-0">
+                                                    <AIModelLogo platform={item.platform || item.model} className="h-4 w-4 shrink-0 mt-0.5 text-foreground/85" />
+                                                    <div className="min-w-0">
+                                                        <p className="font-semibold text-foreground truncate">
+                                                            {item.name} {item.isDefault && <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-400 ml-1">Mặc định</span>}
+                                                        </p>
+                                                        <p className="text-[10px] text-muted-foreground truncate">{item.model} · {item.kind.toUpperCase()}{item.latencyMs > 0 ? ` · ${item.latencyMs}ms` : ''}</p>
+                                                        <p className="text-[10px] text-foreground/80 mt-0.5 leading-snug">{item.detail}</p>
+                                                    </div>
+                                                </div>
+                                                <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${
+                                                    item.status === 'ok' ? 'bg-emerald-500/15 text-emerald-500'
+                                                        : item.status === 'warning' ? 'bg-amber-500/15 text-amber-500'
+                                                            : 'bg-red-500/15 text-red-500'
+                                                }`}>
+                                                    {item.status === 'ok' ? 'Hoạt động tốt' : item.status === 'warning' ? 'Cảnh báo' : item.status === 'not_logged_in' ? 'Chưa đăng nhập' : 'Lỗi'}
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+
+                                {/* Detected Local CLIs quick activation banner if available */}
+                                {(healthReport?.cliStatuses || []).some((c: any) => c.installed && c.loggedIn) && (
+                                    <div className="pt-2 border-t border-border/60 flex flex-wrap items-center justify-between gap-2">
+                                        <span className="text-[11px] text-emerald-500 font-medium">
+                                            Phát hiện CLI chính chủ đã đăng nhập sẵn trên máy (không bị Cloudflare):
+                                        </span>
+                                        <div className="flex flex-wrap gap-1.5">
+                                            {(healthReport?.cliStatuses || []).filter((c: any) => c.installed && c.loggedIn).map((c: any) => (
+                                                <button
+                                                    key={c.provider}
+                                                    type="button"
+                                                    onClick={async () => {
+                                                        await ipc.ai?.cliSyncAssistant?.({ provider: c.provider, modelId: c.defaultModel || 'auto', setAsDefault: true });
+                                                        await runHealthCheckAll(false);
+                                                    }}
+                                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                                                >
+                                                    <AIModelLogo platform={c.platformId} className="h-3.5 w-3.5" />
+                                                    Kích hoạt {c.label} làm mặc định
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Live AI Activity Stream */}
+                            <div className="rounded-xl border border-border bg-background/60 p-3.5 space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                    <p className="text-[11px] font-bold text-foreground flex items-center gap-1.5">
+                                        <ActivityIcon className="h-3.5 w-3.5 text-purple-500" />
+                                        Nhật ký Tiến trình AI đang hoạt động ({activityLogs.length})
+                                    </p>
+                                    <div className="flex items-center gap-1.5">
+                                        <button
+                                            type="button"
+                                            onClick={() => void loadActivityMonitor()}
+                                            className="px-2 py-0.5 rounded border border-border text-[10px] hover:bg-muted"
+                                        >
+                                            Làm mới
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => void ipc.ai?.activityClear?.()}
+                                            className="px-2 py-0.5 rounded border border-border text-[10px] text-muted-foreground hover:text-foreground hover:bg-muted"
+                                        >
+                                            Xoá log
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {activityLogs.length === 0 ? (
+                                    <p className="text-[11px] text-muted-foreground py-4 text-center">
+                                        Chưa có tiến trình AI nào được ghi nhận trong phiên này. Hãy bấm &ldquo;Học tin nhắn ngay&rdquo;, &ldquo;Ping thử tất cả kết nối AI&rdquo; hoặc chat thử ở tab Trợ lý AI.
+                                    </p>
+                                ) : (
+                                    <div className="max-h-72 overflow-y-auto divide-y divide-border/40">
+                                        {activityLogs.map((ev: any) => (
+                                            <div key={ev.id} className="py-2 flex items-start justify-between gap-2 text-[11px]">
+                                                <div className="flex items-start gap-2 min-w-0">
+                                                    <span className={`mt-1 w-2 h-2 rounded-full shrink-0 ${
+                                                        ev.status === 'success' ? 'bg-emerald-500'
+                                                            : ev.status === 'running' ? 'bg-blue-500 animate-pulse'
+                                                                : ev.status === 'warning' ? 'bg-amber-500'
+                                                                    : 'bg-red-500'
+                                                    }`} />
+                                                    <div className="min-w-0">
+                                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                                            {ev.channel && <ChannelPlatformLogo channel={ev.channel} className="h-3.5 w-3.5 shrink-0" />}
+                                                            {ev.platform && <AIModelLogo platform={ev.platform} className="h-3.5 w-3.5 shrink-0 text-foreground/80" />}
+                                                            <span className="font-semibold text-foreground">{ev.title}</span>
+                                                            {ev.latencyMs > 0 && <span className="text-[10px] text-muted-foreground">({ev.latencyMs}ms)</span>}
+                                                            {ev.tokens > 0 && <span className="text-[10px] font-semibold text-amber-500">{Number(ev.tokens).toLocaleString()} tok</span>}
+                                                        </div>
+                                                        {ev.detail && <p className="text-[10px] text-muted-foreground mt-0.5 break-words">{ev.detail}</p>}
+                                                    </div>
+                                                </div>
+                                                <span className="text-[10px] text-muted-foreground shrink-0">
+                                                    {ev.ts ? new Date(ev.ts).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''}
+                                                </span>
+                                            </div>
+                                        ))}
                                     </div>
                                 )}
                             </div>

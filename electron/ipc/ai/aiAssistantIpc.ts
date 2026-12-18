@@ -4,6 +4,8 @@ import * as path from 'path';
 import AIAssistantService from '../../../src/services/ai/AIAssistantService';
 import KnowledgeRagService from '../../../src/services/ai/KnowledgeRagService';
 import AIWebLoginService, { type WebAIProvider } from '../../../src/services/ai/AIWebLoginService';
+import AICliService from '../../../src/services/ai/AICliService';
+import AIActivityService from '../../../src/services/ai/AIActivityService';
 import AILearningService from '../../../src/services/ai/AILearningService';
 import AIFollowupService, { CARE_GOAL_META, DEFAULT_FOLLOWUP_DAYS, type FollowupCareGoal } from '../../../src/services/ai/AIFollowupService';
 import { AI_LOOP, AI_SHARED_USE_DISABLED, PluginAiError, getPluginAiBridge, requirePluginAiProvider } from '../../../src/services/ai/pluginAiBridge';
@@ -1030,16 +1032,15 @@ export function registerAIAssistantIpc(): void {
   // ─── Local Official AI CLI (Codex CLI / Claude Code / Gemini CLI — Device Code, zero Cloudflare) ──
   ipcMain.handle('ai:cli:listStatuses', async () => {
     try {
-      const AICliService = require('../../src/services/ai/AICliService').default;
       return { success: true, statuses: AICliService.getInstance().listCliStatuses() };
     } catch (e: any) {
+      Logger.error(`[aiAssistantIpc] ai:cli:listStatuses error: ${e?.message || e}`);
       return { success: false, statuses: [], error: e?.message || String(e) };
     }
   });
 
   ipcMain.handle('ai:cli:startDeviceAuth', async (_e, params: { provider: 'codex' | 'claude' | 'gemini' }) => {
     try {
-      const AICliService = require('../../src/services/ai/AICliService').default;
       return await AICliService.getInstance().startDeviceAuth(params.provider);
     } catch (e: any) {
       return { success: false, provider: params.provider, error: e?.message || String(e) };
@@ -1048,7 +1049,6 @@ export function registerAIAssistantIpc(): void {
 
   ipcMain.handle('ai:cli:syncAssistant', async (_e, params: { provider: 'codex' | 'claude' | 'gemini'; modelId?: string; setAsDefault?: boolean }) => {
     try {
-      const AICliService = require('../../src/services/ai/AICliService').default;
       const statuses = AICliService.getInstance().listCliStatuses();
       const st = statuses.find((s: any) => s.provider === params.provider);
       if (!st || !st.installed) {
@@ -1064,7 +1064,7 @@ export function registerAIAssistantIpc(): void {
         ...(existing || {}),
         id: existing?.id,
         name: `${st.label}`,
-        platform: st.platformId,
+        platform: st.platformId as any,
         model,
         apiKey: 'cli-local',
         enabled: true,
@@ -1073,6 +1073,14 @@ export function registerAIAssistantIpc(): void {
         temperature: existing?.temperature ?? 0.7,
       });
       aiSvc.autoConfigureSystemAI();
+      AIActivityService.getInstance().record({
+        kind: 'system',
+        status: 'success',
+        title: `Đã kích hoạt ${st.label} (${model}) làm Trợ lý AI mặc định`,
+        platform: st.platformId,
+        model,
+        channel: 'system',
+      });
       return { success: true, assistantId: saved };
     } catch (e: any) {
       return { success: false, error: e?.message || String(e) };
@@ -1082,21 +1090,85 @@ export function registerAIAssistantIpc(): void {
   ipcMain.handle('ai:cli:test', async (_e, params: { provider: 'codex' | 'claude' | 'gemini'; modelId?: string }) => {
     const start = Date.now();
     try {
-      const AICliService = require('../../src/services/ai/AICliService').default;
       const res = await AICliService.getInstance().completeViaCli(
         params.provider,
         params.modelId || 'auto',
         [{ role: 'user', content: 'Trả lời ngắn gọn 1 câu tiếng Việt: Kết nối CLI thành công!' }],
       );
+      const latencyMs = Date.now() - start;
+      AIActivityService.getInstance().record({
+        kind: 'health',
+        status: 'success',
+        title: `Kiểm tra ${params.provider.toUpperCase()} CLI thành công`,
+        detail: res.result.slice(0, 140),
+        platform: `cli_${params.provider}`,
+        model: res.model,
+        latencyMs,
+        tokens: res.totalTokens,
+        channel: 'system',
+      });
       return {
         success: true,
-        latencyMs: Date.now() - start,
+        latencyMs,
         model: res.model,
         sample: res.result.slice(0, 200),
         totalTokens: res.totalTokens,
       };
     } catch (e: any) {
-      return { success: false, latencyMs: Date.now() - start, error: e?.message || String(e) };
+      const latencyMs = Date.now() - start;
+      AIActivityService.getInstance().record({
+        kind: 'health',
+        status: 'error',
+        title: `Kiểm tra ${params.provider.toUpperCase()} CLI thất bại`,
+        detail: e?.message || String(e),
+        platform: `cli_${params.provider}`,
+        latencyMs,
+        channel: 'system',
+      });
+      return { success: false, latencyMs, error: e?.message || String(e) };
+    }
+  });
+
+  // ─── Live AI Activity Monitor & All-Model Connection Health Check ───────────
+  ipcMain.handle('ai:activity:list', async (_e, opts?: { limit?: number }) => {
+    try {
+      const learningStats = AILearningService.getInstance().getLearningStats();
+      const failover = AIAssistantService.getInstance().getFailoverStatus();
+      const followupsPending = DatabaseService.getInstance().listAIFollowupSteps({ status: 'pending', limit: 200 }).length;
+      const progList = Array.isArray(learningStats.progress) ? learningStats.progress : [];
+      const scannedThreads = progList.reduce((acc, p) => acc + (Number(p?.scannedThreads) || 0), 0);
+      const totalThreads = progList.reduce((acc, p) => acc + (Number(p?.totalThreads) || 0), 0);
+      const percent = totalThreads > 0 ? Math.min(100, Math.round((scannedThreads / totalThreads) * 100)) : 0;
+      return {
+        success: true,
+        entries: AIActivityService.getInstance().list(opts?.limit || 80),
+        runtime: {
+          autoLearnEnabled: learningStats.autoLearnEnabled,
+          trainingRunning: learningStats.silentTraining?.lastSummary || '',
+          totalMemories: learningStats.totalMemories,
+          scannedThreads,
+          totalThreads,
+          percent,
+          followupsPending,
+          assistantsCount: failover.assistants.length,
+          readyModelsCount: failover.assistants.filter((a) => !a.inCooldown).length,
+        },
+      };
+    } catch (e: any) {
+      return { success: false, entries: [], error: e?.message || String(e) };
+    }
+  });
+
+  ipcMain.handle('ai:activity:clear', async () => {
+    AIActivityService.getInstance().clear();
+    return { success: true };
+  });
+
+  ipcMain.handle('ai:healthCheckAll', async (_e, opts?: { livePing?: boolean }) => {
+    try {
+      return await AIAssistantService.getInstance().healthCheckAll(Boolean(opts?.livePing));
+    } catch (e: any) {
+      return { success: false, items: [], cliStatuses: [], webSessions: [], error: e?.message || String(e) };
     }
   });
 }

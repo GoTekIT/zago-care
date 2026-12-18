@@ -13,6 +13,9 @@ import EventBroadcaster from '../event/EventBroadcaster';
 import IntegrationRegistry from '../integrations/IntegrationRegistry';
 import Logger from '../../utils/Logger';
 import { requestAICompletion } from './AIProviderAdapter';
+import AIActivityService from './AIActivityService';
+import AICliService, { cliProviderFromPlatform } from './AICliService';
+import AIWebLoginService, { providerFromPlatform } from './AIWebLoginService';
 import { AI_LOOP, AI_SHARED_USE_DISABLED, getPluginAiBridge } from './pluginAiBridge';
 import { normalizeAIModel } from '../../shared/ai/aiModelCatalog';
 import {
@@ -445,24 +448,56 @@ VÍ DỤ ĐẦU RA ĐÚNG:
     EventBroadcaster.emit('ai:usageUpdated', { reason: 'cooldown_cleared' });
   }
 
+  /** Check synchronously whether a backup candidate is actually ready (authenticated / not in Cloudflare cooldown). */
+  private isBackupCandidateReady(a: AIAssistant): boolean {
+    const plat = String(a.platform || '');
+    if (plat.startsWith('web_')) {
+      const webProv = providerFromPlatform(plat);
+      if (!webProv) return false;
+      if (AIWebLoginService.getInstance().isProviderInCooldown(webProv)) return false;
+      // Check persisted web session login flag so we never fail over to a logged-out web_gemini/web_claude
+      try {
+        const raw = DatabaseService.getInstance().getSetting('ai_web_login_sessions_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (!parsed?.[webProv]?.loggedIn) return false;
+        } else {
+          return false;
+        }
+      } catch {
+        return false;
+      }
+      return true;
+    }
+    if (plat.startsWith('cli_')) {
+      const cliProv = cliProviderFromPlatform(plat);
+      if (!cliProv) return false;
+      const st = AICliService.getInstance().listCliStatuses().find((s) => s.provider === cliProv);
+      return Boolean(st?.installed && st?.loggedIn);
+    }
+    if (plat === PLUGIN_AI_PLATFORM) return true;
+    return Boolean(a.apiKey && a.apiKey.trim().length > 0);
+  }
+
   private buildCandidateChain(primary: AIAssistant, quota: AIUsageQuotaConfig): AIAssistant[] {
     const seen = new Set<string>();
     const chain: AIAssistant[] = [];
-    const pushIfValid = (a: AIAssistant | null | undefined) => {
+    const pushIfValid = (a: AIAssistant | null | undefined, isPrimary = false) => {
       if (!a || !a.enabled || seen.has(a.id)) return;
+      if (!isPrimary && !this.isBackupCandidateReady(a)) return;
       seen.add(a.id);
       chain.push(a);
     };
 
-    pushIfValid(primary);
+    pushIfValid(primary, true);
 
     if (primary.fallbackAssistantId && primary.fallbackAssistantId !== primary.id) {
-      pushIfValid(this.getAssistant(primary.fallbackAssistantId));
+      pushIfValid(this.getAssistant(primary.fallbackAssistantId), false);
     }
 
     if (quota.autoFailoverOnQuota !== false) {
-      const others = this.listAssistants().filter((a) => a.enabled && !seen.has(a.id));
-      // Prefer non-cooldown API models first, then other healthy assistants, then cooldown candidates last
+      const others = this.listAssistants().filter((a) => a.enabled && !seen.has(a.id) && this.isBackupCandidateReady(a));
+      // Prefer non-cooldown API & CLI models first, then other healthy assistants, then cooldown candidates last
       others.sort((a, b) => {
         const aCd = this.isAssistantInCooldown(a.id) ? 1 : 0;
         const bCd = this.isAssistantInCooldown(b.id) ? 1 : 0;
@@ -472,10 +507,10 @@ VÍ DỤ ĐẦU RA ĐÚNG:
         if (aWeb !== bWeb) return aWeb - bWeb;
         return (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0);
       });
-      for (const a of others) pushIfValid(a);
+      for (const a of others) pushIfValid(a, false);
     }
 
-    // If primary is already in cooldown or over per-assistant cap and backups exist, try healthy backups first
+    // If primary is already in cooldown or over per-assistant cap and healthy backups exist, try healthy backups first
     const primaryCooldown = this.isAssistantInCooldown(primary.id);
     if (chain.length > 1 && primaryCooldown) {
       const withoutPrimary = chain.slice(1).filter((a) => !this.isAssistantInCooldown(a.id));
@@ -497,13 +532,28 @@ VÍ DỤ ĐẦU RA ĐÚNG:
   ): Promise<{ result: string; totalTokens: number; promptTokens: number; completionTokens: number; usedAssistantName?: string; usedModel?: string; failoverFrom?: string }> {
     const quota = this.getUsageQuotaConfig();
     const candidates = this.buildCandidateChain(assistant, quota);
+    const activity = AIActivityService.getInstance();
+    const startTs = Date.now();
     let lastError: any = null;
     let firstError: any = null;
+    const attempts: Array<{ name: string; model: string; error: string }> = [];
+
+    activity.record({
+      kind: 'llm',
+      status: 'running',
+      title: `Đang gọi ${assistant.name} (${assistant.model || assistant.platform})`,
+      detail: `Tác vụ: ${origin?.feature || 'chat'} · Chuỗi khả dụng: ${candidates.length} model`,
+      channel: origin?.channel || 'system',
+      platform: assistant.platform,
+      model: assistant.model || assistant.platform,
+    });
 
     for (let i = 0; i < candidates.length; i++) {
       const candidate = candidates[i];
+      const stepStart = Date.now();
       try {
         const res = await this.callAssistantModel(candidate, messages, maxTokensOverride, temperatureOverride, origin);
+        const latencyMs = Date.now() - stepStart;
         if (candidate.id !== assistant.id) {
           const reason = String(firstError?.message || lastError?.message || 'Hết hạn mức / lỗi model chính').slice(0, 140);
           const ev: AIFailoverEvent = {
@@ -520,24 +570,168 @@ VÍ DỤ ĐẦU RA ĐÚNG:
           this.failoverHistory.unshift(ev);
           if (this.failoverHistory.length > 30) this.failoverHistory.length = 30;
           EventBroadcaster.emit('ai:modelFailover', ev);
+          activity.record({
+            kind: 'failover',
+            status: 'warning',
+            title: `Tự động chuyển ${assistant.name} → ${candidate.name}`,
+            detail: `${reason} · Phản hồi OK (${latencyMs}ms)`,
+            channel: origin?.channel || 'system',
+            platform: candidate.platform,
+            model: candidate.model || candidate.platform,
+            latencyMs,
+            tokens: res.totalTokens,
+          });
           Logger.warn(`[AIAssistant] Auto-failover "${assistant.name}" → "${candidate.name}" (${ev.toModel}) reason="${reason}"`);
           return { ...res, usedAssistantName: candidate.name, usedModel: candidate.model || candidate.platform, failoverFrom: assistant.name };
         }
+        activity.record({
+          kind: 'llm',
+          status: 'success',
+          title: `${candidate.name} phản hồi thành công`,
+          detail: `${origin?.feature || 'chat'} · ${res.totalTokens.toLocaleString()} tokens`,
+          channel: origin?.channel || 'system',
+          platform: candidate.platform,
+          model: candidate.model || candidate.platform,
+          latencyMs,
+          tokens: res.totalTokens,
+        });
         return { ...res, usedAssistantName: candidate.name, usedModel: candidate.model || candidate.platform };
       } catch (err: any) {
+        const errMsg = String(err?.response?.data?.error?.message || err?.message || err);
+        attempts.push({ name: candidate.name, model: candidate.model || candidate.platform, error: errMsg });
         if (!firstError) firstError = err;
         lastError = err;
         const canContinue = i < candidates.length - 1 && shouldUseFallback(err);
         if (canContinue) {
           this.markAssistantCooldown(candidate.id, err);
-          Logger.warn(`[AIAssistant] "${candidate.name}" (${candidate.model}) failed (${err?.code || err?.response?.status || err?.message}), switching to backup candidate...`);
+          Logger.warn(`[AIAssistant] "${candidate.name}" (${candidate.model}) failed (${err?.code || err?.response?.status || errMsg}), switching to backup candidate...`);
           continue;
         }
-        throw err;
+        break;
       }
     }
 
-    throw firstError || lastError || new Error(tr('Tất cả model AI đều không phản hồi'));
+    const totalMs = Date.now() - startTs;
+    const summaryMsg = attempts.length > 1
+      ? `${attempts[0].name}: ${attempts[0].error} (đã thử thêm ${attempts.length - 1} model dự phòng nhưng đều lỗi)`
+      : (attempts[0]?.error || firstError?.message || lastError?.message || tr('Tất cả model AI đều không phản hồi'));
+
+    activity.record({
+      kind: 'llm',
+      status: 'error',
+      title: `Gọi AI thất bại (${assistant.name})`,
+      detail: summaryMsg.slice(0, 260),
+      channel: origin?.channel || 'system',
+      platform: assistant.platform,
+      model: assistant.model || assistant.platform,
+      latencyMs: totalMs,
+    });
+    throw new Error(summaryMsg);
+  }
+
+  /** Inspect & optionally live-ping every AI model (API Keys, Local CLIs, Web Accounts). */
+  public async healthCheckAll(livePing = false): Promise<{
+    success: boolean;
+    items: Array<{
+      id: string;
+      name: string;
+      platform: string;
+      model: string;
+      kind: 'api' | 'cli' | 'web' | 'plugin';
+      isDefault: boolean;
+      status: 'ok' | 'warning' | 'error' | 'not_logged_in';
+      latencyMs: number;
+      detail: string;
+    }>;
+    cliStatuses: any[];
+    webSessions: any[];
+    summary: string;
+  }> {
+    const cliStatuses = AICliService.getInstance().listCliStatuses();
+    const webSessions = await AIWebLoginService.getInstance().listSessions();
+    const assistants = this.listAssistants().filter((a) => a.enabled);
+    const items: Array<{
+      id: string;
+      name: string;
+      platform: string;
+      model: string;
+      kind: 'api' | 'cli' | 'web' | 'plugin';
+      isDefault: boolean;
+      status: 'ok' | 'warning' | 'error' | 'not_logged_in';
+      latencyMs: number;
+      detail: string;
+    }> = [];
+
+    for (const a of assistants) {
+      const plat = String(a.platform || '');
+      const t0 = Date.now();
+      if (plat.startsWith('cli_')) {
+        const prov = cliProviderFromPlatform(plat);
+        const st = cliStatuses.find((s) => s.provider === prov);
+        if (!st?.installed) {
+          items.push({ id: a.id, name: a.name, platform: plat, model: a.model, kind: 'cli', isDefault: a.isDefault, status: 'error', latencyMs: 0, detail: `Chưa cài CLI (${st?.installCmd || ''})` });
+        } else if (!st.loggedIn) {
+          items.push({ id: a.id, name: a.name, platform: plat, model: a.model, kind: 'cli', isDefault: a.isDefault, status: 'not_logged_in', latencyMs: 0, detail: 'CLI đã cài nhưng chưa đăng nhập bằng mã thiết bị' });
+        } else if (livePing && prov) {
+          try {
+            const res = await AICliService.getInstance().completeViaCli(prov, a.model || 'auto', [{ role: 'user', content: 'Trả lời 2 từ: OK sẵn sàng' }]);
+            items.push({ id: a.id, name: a.name, platform: plat, model: res.model || a.model, kind: 'cli', isDefault: a.isDefault, status: 'ok', latencyMs: Date.now() - t0, detail: `Phản hồi thật OK (${res.totalTokens} tokens): "${res.result.slice(0, 60)}"` });
+          } catch (e: any) {
+            items.push({ id: a.id, name: a.name, platform: plat, model: a.model, kind: 'cli', isDefault: a.isDefault, status: 'error', latencyMs: Date.now() - t0, detail: e?.message || String(e) });
+          }
+        } else {
+          items.push({ id: a.id, name: a.name, platform: plat, model: a.model, kind: 'cli', isDefault: a.isDefault, status: 'ok', latencyMs: 0, detail: st.accountHint || 'CLI sẵn sàng (không Cloudflare)' });
+        }
+      } else if (plat.startsWith('web_')) {
+        const prov = providerFromPlatform(plat);
+        const ses = webSessions.find((s) => s.provider === prov);
+        const inCd = prov ? AIWebLoginService.getInstance().isProviderInCooldown(prov) : false;
+        if (!ses?.loggedIn) {
+          items.push({ id: a.id, name: a.name, platform: plat, model: a.model, kind: 'web', isDefault: a.isDefault, status: 'not_logged_in', latencyMs: 0, detail: 'Chưa đăng nhập phiên Web' });
+        } else if (inCd) {
+          items.push({ id: a.id, name: a.name, platform: plat, model: a.model, kind: 'web', isDefault: a.isDefault, status: 'warning', latencyMs: 0, detail: 'Đang tạm nghỉ do Cloudflare xác minh — nên dùng API Key hoặc CLI' });
+        } else {
+          items.push({ id: a.id, name: a.name, platform: plat, model: a.model, kind: 'web', isDefault: a.isDefault, status: 'ok', latencyMs: 0, detail: `Đã đăng nhập (${ses.accountLabel || 'Web session'})` });
+        }
+      } else if (plat === PLUGIN_AI_PLATFORM) {
+        items.push({ id: a.id, name: a.name, platform: plat, model: a.model, kind: 'plugin', isDefault: a.isDefault, status: 'ok', latencyMs: 0, detail: 'Kết nối qua Plugin AI' });
+      } else {
+        if (!a.apiKey) {
+          items.push({ id: a.id, name: a.name, platform: plat, model: a.model, kind: 'api', isDefault: a.isDefault, status: 'error', latencyMs: 0, detail: 'Thiếu API Key' });
+        } else if (livePing) {
+          try {
+            const res = await requestAICompletion({
+              platform: plat,
+              model: a.model,
+              apiKey: a.apiKey,
+              baseUrl: a.baseUrl,
+              messages: [{ role: 'user', content: 'Trả lời 1 từ: OK' }],
+              maxTokens: 16,
+              temperature: 0,
+            });
+            items.push({ id: a.id, name: a.name, platform: plat, model: res.model || a.model, kind: 'api', isDefault: a.isDefault, status: 'ok', latencyMs: Date.now() - t0, detail: `API phản hồi OK (${res.totalTokens} tokens)` });
+          } catch (e: any) {
+            const msg = String(e?.response?.data?.error?.message || e?.message || e);
+            items.push({ id: a.id, name: a.name, platform: plat, model: a.model, kind: 'api', isDefault: a.isDefault, status: 'error', latencyMs: Date.now() - t0, detail: msg.slice(0, 180) });
+          }
+        } else {
+          items.push({ id: a.id, name: a.name, platform: plat, model: a.model, kind: 'api', isDefault: a.isDefault, status: 'ok', latencyMs: 0, detail: 'API Key đã lưu (bấm "Ping thử tất cả" để kiểm tra sống)' });
+        }
+      }
+    }
+
+    const okCount = items.filter((i) => i.status === 'ok').length;
+    const readyClis = cliStatuses.filter((c) => c.installed && c.loggedIn).length;
+    const summary = `Kiểm tra xong ${items.length} trợ lý (${okCount} sẵn sàng) · ${readyClis} CLI chính chủ sẵn sàng trên máy.`;
+    AIActivityService.getInstance().record({
+      kind: 'health',
+      status: okCount > 0 ? 'success' : 'warning',
+      title: livePing ? 'Đã Ping kiểm tra toàn bộ kết nối AI' : 'Đã quét trạng thái kết nối AI',
+      detail: summary,
+      channel: 'system',
+    });
+
+    return { success: true, items, cliStatuses, webSessions, summary };
   }
 
   /** Enabled fallback assistant for this failure, or null (none set, itself, disabled, or an error any assistant would repeat). */

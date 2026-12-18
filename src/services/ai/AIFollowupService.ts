@@ -3,6 +3,7 @@ import ConnectionManager from '../../utils/connection/ConnectionManager';
 import FacebookConnectionManager from '../../utils/connection/FacebookConnectionManager';
 import EventBroadcaster from '../event/EventBroadcaster';
 import KnowledgeRagService from './KnowledgeRagService';
+import AIActivityService from './AIActivityService';
 import Logger from '../../utils/Logger';
 import { sendCampaignBlock } from '../crm/campaignBlockSender';
 import { DEFAULT_CAMPAIGN_SEND_OPTIONS } from '../../shared/crm/campaignSendPlan';
@@ -191,6 +192,13 @@ class AIFollowupService {
                         ownerZaloId: ownerId,
                         contactId: threadId,
                         reason: 'customer_replied_realtime',
+                    });
+                    AIActivityService.getInstance().record({
+                        kind: 'followup',
+                        status: 'success',
+                        title: 'Tự dừng Follow-up vì khách vừa phản hồi realtime',
+                        detail: `Hội thoại ${threadId} đã tự dừng chuỗi chăm sóc theo lịch`,
+                        channel: db.normalizeAIChannel(undefined, ownerId),
                     });
                 }
             } catch {}
