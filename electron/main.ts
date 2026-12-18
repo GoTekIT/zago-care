@@ -2038,6 +2038,9 @@ app.on('before-quit', (event) => {
   try {
     AIFollowupService.getInstance().stop();
   } catch {}
+  try {
+    AILearningService.getInstance().stop();
+  } catch {}
 });
 
 // ─── Last-resort: ensure DB is closed before process exits ──────────────────
@@ -2049,6 +2052,9 @@ app.on('will-quit', () => {
   } catch {}
   try {
     AIFollowupService.getInstance().stop();
+  } catch {}
+  try {
+    AILearningService.getInstance().stop();
   } catch {}
   try { DatabaseService.getInstance().close(); } catch {}
 });

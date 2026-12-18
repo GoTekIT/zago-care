@@ -157,6 +157,7 @@ export default function Sidebar({ onAddAccount }: SidebarProps) {
         {featureVisibility.analytics && hasPerm('analytics') && (
         <NavBtn icon="analytics"  label={tr('Báo cáo')}      active={view === 'analytics'}  onClick={() => setView('analytics')} />
         )}
+        <NavBtn icon="ai" label="Zago AI Hub" active={view === 'ai'} onClick={() => setView('ai')} />
         {/* Tools: Workflow, Integrations, Task management (ERP) and Apps are grouped into one flyout to keep the rail short. */}
         {(() => {
           const toolItems: FlyoutItem[] = [
@@ -540,6 +541,13 @@ function NavBtn({ icon, label, active, onClick, dot }: { icon: string; label: st
     erp: (
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
         <path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>
+      </svg>
+    ),
+    ai: (
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12 3l1.9 4.7L18.5 9.5l-4.6 1.8L12 16l-1.9-4.7L5.5 9.5l4.6-1.8L12 3z" />
+        <path d="M5 18l.9 2.1L8 21l-2.1.9L5 24l-.9-2.1L2 21l2.1-.9L5 18z" opacity="0.7" />
+        <path d="M19 15l.7 1.6L21.3 17l-1.6.7L19 19.3l-.7-1.6L16.7 17l1.6-.7L19 15z" opacity="0.7" />
       </svg>
     ),
   };

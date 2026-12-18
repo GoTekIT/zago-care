@@ -27,7 +27,6 @@ import { RenderErrorBoundary } from '@/components/app/RenderErrorBoundary';
 import { useInAppNotifyStore } from '@/store/chat/inAppNotifyStore';
 import { summarizeInAppNotify } from '@/lib/chat/notifications/inAppNotify';
 import FeatureLauncherPanel from './FeatureLauncherPanel';
-import GlobalAICopilotDrawer from '@/components/ai/GlobalAICopilotDrawer';
 import LanguagePicker from '@/components/common/i18n/LanguagePicker';
 import MobileSyncButton from './MobileSyncButton';
 import FacebookSyncButton from './FacebookSyncButton';
@@ -51,8 +50,8 @@ const scaleToPx = (s: number) => Math.round(16 * s);
 
 export default function TopBar() {
   const [isMaximized, setIsMaximized] = useState(false);
-  const { theme, setTheme, showNotification, fontSizeScale, setFontSizeScale } = useAppStore(useShallow(s => ({
-    theme: s.theme, setTheme: s.setTheme, showNotification: s.showNotification, fontSizeScale: s.fontSizeScale,
+  const { view, setView, theme, setTheme, showNotification, fontSizeScale, setFontSizeScale } = useAppStore(useShallow(s => ({
+    view: s.view, setView: s.setView, theme: s.theme, setTheme: s.setTheme, showNotification: s.showNotification, fontSizeScale: s.fontSizeScale,
     setFontSizeScale: s.setFontSizeScale,
   })));
   const { activeAccountId, accounts } = useAccountStore(useShallow(s => ({
@@ -60,11 +59,10 @@ export default function TopBar() {
   })));
   const [resyncing, setResyncing] = useState(false);
   const [featurePanelOpen, setFeaturePanelOpen] = useState(false);
-  const [globalAiOpen, setGlobalAiOpen] = useState(false);
   const [lockScreenEnabled, setLockScreenEnabled] = useState(false);
 
   useEffect(() => {
-    const openAi = () => setGlobalAiOpen(true);
+    const openAi = () => useAppStore.getState().setView('ai');
     window.addEventListener('zago:openAiHub', openAi);
     return () => window.removeEventListener('zago:openAiHub', openAi);
   }, []);
@@ -928,15 +926,15 @@ export default function TopBar() {
           <span className="hidden xl:inline">{tr('Hướng dẫn')}</span>
         </button>
 
-        {/* Global AI Hub button — available on every screen */}
+        {/* Integrated AI Hub view button (opens directly inside the app, no popup overlay) */}
         <button
-          onClick={() => setGlobalAiOpen((v) => !v)}
+          onClick={() => setView(view === 'ai' ? 'chat' : 'ai')}
           className={`h-7 px-2.5 mx-1 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 transition-colors border ${
-            globalAiOpen
+            view === 'ai'
               ? 'bg-purple-600 border-purple-500 text-white'
               : 'border-purple-500/35 bg-purple-500/10 text-purple-400 hover:bg-purple-500/20'
           }`}
-          title={tr('Zago AI Hub — Đăng nhập Claude / Gemini / Codex / API & Trợ lý AI toàn hệ thống')}
+          title={tr('Zago AI Hub — Đăng nhập AI / API Model, Kho tri thức & Tự động âm thầm training')}
         >
           <SparklesIcon className="h-3.5 w-3.5" />
           <span>AI Hub</span>
@@ -1172,9 +1170,6 @@ export default function TopBar() {
         )}
       </div>
       {featurePanelOpen && <FeatureLauncherPanel onClose={() => setFeaturePanelOpen(false)} />}
-      <RenderErrorBoundary name="global-ai-hub" variant="panel" onClose={() => setGlobalAiOpen(false)}>
-        <GlobalAICopilotDrawer open={globalAiOpen} onClose={() => setGlobalAiOpen(false)} />
-      </RenderErrorBoundary>
     </div>
     </>
   );

@@ -41,7 +41,7 @@ const QUICK_PROMPTS = [
     { id: 'campaign_opt', label: 'Gợi ý tối ưu tỷ lệ gửi chiến dịch', prompt: 'Đề xuất chiến lược chia lịch giãn cách, warm-up nick Zalo và luân phiên nhiều tài khoản để đạt tỷ lệ gửi cao nhất.' },
 ];
 
-export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
+export default function GlobalAICopilotDrawer({ open = true, embedded = true, onClose }: { open?: boolean; embedded?: boolean; onClose?: () => void }) {
     const activeView = useAppStore((s) => s.view);
     const activeAccountId = useAccountStore((s) => s.activeAccountId);
     const [tab, setTab] = useState<'chat' | 'coaching' | 'followups' | 'accounts'>('chat');
@@ -58,7 +58,15 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
     const [followupItems, setFollowupItems] = useState<any[]>([]);
     const [loadingFollowups, setLoadingFollowups] = useState(false);
     const [busyFollowupId, setBusyFollowupId] = useState<number | null>(null);
+    const [learningStats, setLearningStats] = useState<any>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
+
+    const loadLearningStats = useCallback(async () => {
+        try {
+            const res = await ipc.ai?.learningList?.({ limit: 1 });
+            if (res?.success && res.stats) setLearningStats(res.stats);
+        } catch {}
+    }, []);
 
     const loadFollowups = useCallback(async () => {
         if (!ipc.ai?.followupList) return;
@@ -97,14 +105,23 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
     }, [selectedAssistantId]);
 
     useEffect(() => {
-        if (open) void loadAssistants();
-    }, [open, loadAssistants]);
+        if (open || embedded) {
+            void loadAssistants();
+            void loadLearningStats();
+        }
+        if (!ipc.on) return;
+        const off = ipc.on('ai:learningUpdated', (data: any) => {
+            if (data?.stats) setLearningStats(data.stats);
+            else void loadLearningStats();
+        });
+        return () => { if (typeof off === 'function') off(); };
+    }, [open, embedded, loadAssistants, loadLearningStats]);
 
     useEffect(() => {
         scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
     }, [messages, sending]);
 
-    if (!open) return null;
+    if (!embedded && !open) return null;
 
     const handleSend = async (overridePrompt?: string) => {
         const text = (overridePrompt ?? input).trim();
@@ -156,20 +173,28 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
 
     return (
         <>
-            <div className="fixed inset-0 z-[9980] bg-black/35 flex justify-end" onClick={onClose}>
+            <div className={embedded ? 'h-full w-full flex flex-col bg-background overflow-hidden' : 'fixed inset-0 z-[9980] bg-black/35 flex justify-end'} onClick={embedded ? undefined : onClose}>
                 <div
-                    className="w-full max-w-[680px] h-full bg-card border-l border-border shadow-2xl flex flex-col overflow-hidden"
-                    onClick={(e) => e.stopPropagation()}
+                    className={embedded ? 'flex-1 h-full w-full bg-background flex flex-col overflow-hidden' : 'w-full max-w-[680px] h-full bg-card border-l border-border shadow-2xl flex flex-col overflow-hidden'}
+                    onClick={(e) => { if (!embedded) e.stopPropagation(); }}
                 >
                     {/* Header */}
-                    <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-2 bg-muted/20 flex-shrink-0">
+                    <div className="px-5 py-3.5 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-card flex-shrink-0">
                         <div className="min-w-0">
-                            <h3 className="text-sm font-bold text-foreground flex items-center gap-1.5">
-                                <SparklesIcon className="h-4 w-4 text-purple-400 shrink-0" />
-                                Zago AI Hub — Ứng dụng Toàn hệ thống
-                            </h3>
-                            <p className="text-[11px] text-muted-foreground truncate">
-                                Dùng trực tiếp Claude / Gemini / Codex / ChatGPT (Login) hoặc API Model từ mọi màn hình
+                            <div className="flex items-center gap-2 flex-wrap">
+                                <h3 className="text-sm font-bold text-foreground flex items-center gap-1.5">
+                                    <SparklesIcon className="h-4 w-4 text-purple-400 shrink-0" />
+                                    Zago AI Hub — Tích hợp Toàn hệ thống
+                                </h3>
+                                {learningStats?.autoLearnEnabled !== false && (
+                                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-medium text-emerald-400">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                                        Đang âm thầm training ngầm ({learningStats?.totalMemories || 0} kiến thức)
+                                    </span>
+                                )}
+                            </div>
+                            <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+                                Kết nối API Model hoặc Cookie AI · Tự động âm thầm học từ lịch sử chat & Follow-up 1-3-7-30 ngày (không popup)
                             </p>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -181,13 +206,15 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
                                 <BookOpenIcon className="h-3.5 w-3.5" />
                                 Kho tri thức
                             </button>
-                            <button
-                                type="button"
-                                onClick={onClose}
-                                className="w-7 h-7 rounded-lg flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground"
-                            >
-                                <CloseIcon className="h-4 w-4" />
-                            </button>
+                            {!embedded && onClose && (
+                                <button
+                                    type="button"
+                                    onClick={onClose}
+                                    className="w-7 h-7 rounded-lg flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground"
+                                >
+                                    <CloseIcon className="h-4 w-4" />
+                                </button>
+                            )}
                         </div>
                     </div>
 

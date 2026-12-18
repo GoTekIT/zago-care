@@ -1,4 +1,4 @@
-import { BrowserWindow, session } from 'electron';
+import { BrowserWindow, session, shell } from 'electron';
 import DatabaseService from '../database/DatabaseService';
 import EventBroadcaster from '../event/EventBroadcaster';
 import Logger from '../../utils/Logger';
@@ -27,10 +27,13 @@ export interface WebAISessionInfo {
 
 const SETTING_KEY = 'ai_web_login_sessions_v1';
 
+// Match Electron's bundled Chromium version exactly so Sec-CH-UA / TLS / navigator.userAgent
+// never mismatch and trigger Cloudflare "Just a moment... Stuck looping?"
+const CHROME_VERSION = (typeof process !== 'undefined' && process.versions?.chrome) ? process.versions.chrome : '138.0.0.0';
 const CHROME_DESKTOP_UA =
     process.platform === 'darwin'
-        ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
-        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+        ? `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_VERSION} Safari/537.36`
+        : `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_VERSION} Safari/537.36`;
 
 export const WEB_AI_PROVIDERS: Record<
     WebAIProvider,
@@ -117,6 +120,14 @@ class AIWebLoginService {
     private runnerWindows: Map<WebAIProvider, BrowserWindow> = new Map();
     private runnerIdleTimers: Map<WebAIProvider, ReturnType<typeof setTimeout>> = new Map();
     private busyProviders: Set<WebAIProvider> = new Set();
+    private cloudflareCooldownUntil: Map<WebAIProvider, number> = new Map();
+
+    public isProviderInCooldown(provider: WebAIProvider): boolean {
+        const until = this.cloudflareCooldownUntil.get(provider) || 0;
+        if (until > Date.now()) return true;
+        if (until > 0) this.cloudflareCooldownUntil.delete(provider);
+        return false;
+    }
 
     public static getInstance(): AIWebLoginService {
         if (!AIWebLoginService.instance) {
@@ -331,7 +342,8 @@ class AIWebLoginService {
 
         win.on('closed', () => {
             this.loginWindows.delete(provider);
-            void this.refreshSessionStatus(provider);
+            // Update login state from cookies only — do NOT spawn another hidden BrowserWindow on close
+            void this.refreshSessionStatus(provider, { allowHiddenProbe: false });
         });
 
         try {
@@ -342,7 +354,86 @@ class AIWebLoginService {
         return { success: true };
     }
 
-    public async refreshSessionStatus(provider: WebAIProvider): Promise<WebAISessionInfo> {
+    public async openExternalBrowserLogin(provider: WebAIProvider): Promise<{ success: boolean; error?: string }> {
+        const cfg = WEB_AI_PROVIDERS[provider];
+        if (!cfg) return { success: false, error: 'Nhà cung cấp AI không hợp lệ' };
+        await shell.openExternal(cfg.url);
+        return { success: true };
+    }
+
+    /**
+     * Import browser cookies (JSON array from Cookie-Editor / DevTools / string) directly into the provider partition
+     * without triggering Cloudflare BrowserWindow challenges.
+     */
+    public async importSessionCookies(provider: WebAIProvider, rawCookies: string): Promise<{ success: boolean; importedCount: number; session?: WebAISessionInfo; error?: string }> {
+        const cfg = WEB_AI_PROVIDERS[provider];
+        if (!cfg) return { success: false, importedCount: 0, error: 'Nhà cung cấp AI không hợp lệ' };
+        const text = String(rawCookies || '').trim();
+        if (!text) return { success: false, importedCount: 0, error: 'Vui lòng dán chuỗi Cookie JSON hoặc Cookie header.' };
+
+        const ses = session.fromPartition(cfg.partition);
+        const targetOrigin = new URL(cfg.url).origin;
+        let imported = 0;
+
+        try {
+            if (text.startsWith('[') || text.startsWith('{')) {
+                const parsed = JSON.parse(text);
+                const list: any[] = Array.isArray(parsed)
+                    ? parsed
+                    : (Array.isArray(parsed?.cookies) ? parsed.cookies : [parsed]);
+                for (const c of list) {
+                    const name = String(c?.name || '').trim();
+                    const value = String(c?.value ?? '');
+                    if (!name || !value) continue;
+                    const domain = String(c?.domain || cfg.cookieDomains[0] || '').trim();
+                    const url = `https://${(domain.replace(/^\./, '') || new URL(cfg.url).hostname)}`;
+                    await ses.cookies.set({
+                        url,
+                        name,
+                        value,
+                        domain: domain || undefined,
+                        path: String(c?.path || '/'),
+                        secure: c?.secure !== false,
+                        httpOnly: Boolean(c?.httpOnly),
+                        expirationDate: Number(c?.expirationDate) > 0 ? Number(c.expirationDate) : Math.floor(Date.now() / 1000) + 30 * 86400,
+                    }).catch(() => {});
+                    imported++;
+                }
+            } else {
+                // Parse "name=value; name2=value2" cookie header string
+                for (const part of text.split(';')) {
+                    const idx = part.indexOf('=');
+                    if (idx <= 0) continue;
+                    const name = part.slice(0, idx).trim();
+                    const value = part.slice(idx + 1).trim();
+                    if (!name || !value) continue;
+                    await ses.cookies.set({
+                        url: targetOrigin,
+                        name,
+                        value,
+                        path: '/',
+                        secure: true,
+                        expirationDate: Math.floor(Date.now() / 1000) + 30 * 86400,
+                    }).catch(() => {});
+                    imported++;
+                }
+            }
+        } catch (err: any) {
+            return { success: false, importedCount: 0, error: `Định dạng Cookie chưa đúng: ${err?.message || err}` };
+        }
+
+        this.cloudflareCooldownUntil.delete(provider);
+        const loggedIn = await this.hasAuthCookies(provider);
+        const nextSession = this.savePersistedState(provider, {
+            loggedIn: loggedIn || imported > 0,
+            accountLabel: loggedIn ? 'Đã nhập Cookie' : `Đã nhập ${imported} cookie`,
+            models: cfg.defaultModels,
+            lastCheckedAt: Date.now(),
+        });
+        return { success: true, importedCount: imported, session: nextSession };
+    }
+
+    public async refreshSessionStatus(provider: WebAIProvider, opts?: { allowHiddenProbe?: boolean }): Promise<WebAISessionInfo> {
         const cfg = WEB_AI_PROVIDERS[provider];
         const loggedIn = await this.hasAuthCookies(provider);
         if (!loggedIn) {
@@ -355,8 +446,20 @@ class AIWebLoginService {
             });
         }
 
-        // If login window is open, inspect it directly; otherwise briefly load in hidden window to read models
+        const allowHiddenProbe = opts?.allowHiddenProbe !== false;
         let win = this.loginWindows.get(provider);
+        if ((!win || win.isDestroyed()) && !allowHiddenProbe) {
+            const prev = this.readPersistedState()[provider] || {};
+            return this.savePersistedState(provider, {
+                loggedIn: true,
+                accountLabel: prev.accountLabel || 'Đã đăng nhập',
+                planLabel: prev.planLabel || '',
+                models: (Array.isArray(prev.models) && prev.models.length > 0) ? prev.models : cfg.defaultModels,
+                lastCheckedAt: Date.now(),
+            });
+        }
+
+        // If login window is open, inspect it directly; otherwise only probe if explicitly requested
         let tempWin: BrowserWindow | null = null;
         try {
             if (!win || win.isDestroyed()) {
@@ -605,7 +708,10 @@ class AIWebLoginService {
         const cfg = WEB_AI_PROVIDERS[provider];
         const loggedIn = await this.hasAuthCookies(provider);
         if (!loggedIn) {
-            throw new Error(`Chưa đăng nhập tài khoản ${cfg.label}. Hãy vào Trợ lý AI → Đăng nhập tài khoản AI trước.`);
+            throw new Error(`Chưa đăng nhập tài khoản ${cfg.label}. Hãy vào AI Hub → Tài khoản AI để kết nối.`);
+        }
+        if (this.isProviderInCooldown(provider)) {
+            throw new Error(`${cfg.label} đang tạm nghỉ do Cloudflare xác minh. Khuyến nghị dùng API Model hoặc đăng nhập lại.`);
         }
         if (this.busyProviders.has(provider)) {
             throw new Error(`Tài khoản ${cfg.label} đang xử lý câu hỏi khác, vui lòng thử lại sau vài giây.`);
@@ -656,7 +762,7 @@ class AIWebLoginService {
                 await new Promise((r) => setTimeout(r, 2400));
             }
 
-            // Check if the page redirected to login or human verification; if so, ask user directly
+            // Check if the page redirected to login or Cloudflare challenge — NEVER pop up a window in background!
             const pageState = await this.safeExecuteJs(win, `
                 (() => {
                     const url = location.href;
@@ -665,14 +771,23 @@ class AIWebLoginService {
                     const needsAuth = /accounts\\.google\\.com|auth0|login|signin/i.test(url)
                         || title.includes('just a moment')
                         || text.includes('verify you are human')
+                        || text.includes('stuck looping')
                         || text.includes('sign in to continue');
-                    return { url, needsAuth };
+                    return { url, needsAuth, isCloudflare: title.includes('just a moment') || text.includes('stuck looping') || text.includes('verify you are human') };
                 })();
             `, 15_000);
             if (pageState?.needsAuth) {
-                win.show();
-                win.focus();
-                throw new Error(`${cfg.label} yêu cầu xác minh hoặc đăng nhập lại trên cửa sổ vừa mở. Hoàn tất xong hãy thử lại.`);
+                // Tear down hidden runner silently so no broken "Just a moment..." window EVER pops up
+                this.runnerWindows.delete(provider);
+                try { if (!win.isDestroyed()) win.destroy(); } catch {}
+                if (pageState?.isCloudflare) {
+                    this.cloudflareCooldownUntil.set(provider, Date.now() + 10 * 60 * 1000);
+                }
+                throw new Error(
+                    pageState?.isCloudflare
+                        ? `${cfg.label} đang gặp chặn Cloudflare ("Just a moment"). Khuyến nghị dùng API Model ổn định hơn hoặc nhập Cookie trong AI Hub.`
+                        : `Phiên đăng nhập ${cfg.label} đã hết hạn — vui lòng kết nối lại hoặc dùng API Model trong AI Hub.`,
+                );
             }
 
             const combinedPrompt = messages

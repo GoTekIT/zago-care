@@ -1067,11 +1067,14 @@ declare global {
         webLogout:               (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => Promise<{ success: boolean; session?: any; error?: string }>;
         webSyncAssistant:        (params: { provider: 'claude' | 'gemini' | 'codex' | 'chatgpt'; modelId?: string; setAsDefault?: boolean }) => Promise<{ success: boolean; assistantId?: string; error?: string }>;
         webTestSession:          (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => Promise<{ success: boolean; latencyMs: number; model: string; sample?: string; error?: string }>;
+        webImportCookies:        (params: { provider: 'claude' | 'gemini' | 'codex' | 'chatgpt'; rawCookies: string }) => Promise<{ success: boolean; importedCount: number; session?: any; error?: string }>;
+        webOpenExternal:         (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => Promise<{ success: boolean; error?: string }>;
         // Continuous Operational AI Learning
         learningList:            (opts?: { approvedOnly?: boolean; limit?: number }) => Promise<{ success: boolean; memories: any[]; stats?: any; error?: string }>;
         learningSave:            (mem: any) => Promise<{ success: boolean; id?: number; error?: string }>;
         learningDelete:          (params: { id: number }) => Promise<{ success: boolean; error?: string }>;
         learningSetAutoLearn:    (enabled: boolean) => Promise<{ success: boolean; enabled?: boolean; error?: string }>;
+        learningTrainNow:        () => Promise<{ success: boolean; scannedThreads: number; learnedCount: number; state?: any; error?: string }>;
         learningDistillThread:   (params: { zaloId: string; threadId: string; assistantId?: string }) => Promise<{ success: boolean; learnedCount: number; items: any[]; usedAi: boolean; error?: string }>;
         learningRecordFeedback:  (params: { zaloId: string; threadId: string; customerQuestion: string; finalAnswer: string; edited?: boolean; memoryId?: number }) => Promise<{ success: boolean; id?: number }>;
         learningPromoteToKb:     (params: { id: number }) => Promise<{ success: boolean; docId?: number }>;

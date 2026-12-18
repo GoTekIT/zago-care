@@ -13,7 +13,7 @@ import {
 import { tr } from '../../../shared/i18n';
 import { normalizeFontName } from '@/lib/app/appFont';
 
-type AppView = 'chat' | 'friends' | 'settings' | 'dashboard' | 'crm' | 'workflow' | 'integration' | 'analytics' | 'erp' | 'plugin';
+type AppView = 'chat' | 'friends' | 'settings' | 'dashboard' | 'crm' | 'workflow' | 'integration' | 'analytics' | 'erp' | 'plugin' | 'ai';
 /** The theme in use (what the CSS sees as html[data-theme]). */
 export type AppTheme = 'dark' | 'light';
 /** The theme chosen in Cài đặt → Giao diện: 'system' follows Windows / macOS (light or dark, live). */

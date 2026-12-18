@@ -2,6 +2,7 @@ import DatabaseService from '../database/DatabaseService';
 import EventBroadcaster from '../event/EventBroadcaster';
 import Logger from '../../utils/Logger';
 import { tokenizeVi } from './KnowledgeRagService';
+import { automationsPausedAfterRestore } from '../cloudflare/restoreGate';
 
 export interface LearnedMemoryItem {
     id: number;
@@ -19,6 +20,15 @@ export interface LearnedMemoryItem {
 }
 
 const AUTO_LEARN_SETTING_KEY = 'ai_auto_learn_enabled';
+const SILENT_TRAINING_STATE_KEY = 'ai_silent_training_state_v1';
+
+interface SilentTrainingState {
+    lastTrainedAt: number;
+    lastMsgTimestamp: number;
+    trainedThreadsCount: number;
+    totalLearnedFromScan: number;
+    lastSummary: string;
+}
 
 const QUESTION_CUES = [
     '?', 'bao nhieu', 'gia', 'bao gia', 'nhu the nao', 'the nao', 'la gi', 'co khong',
@@ -67,12 +77,46 @@ export function inferTopicFromText(text: string): string {
 class AILearningService {
     private static instance: AILearningService;
     private started = false;
+    private trainingTimer: ReturnType<typeof setInterval> | null = null;
+    private trainingRunning = false;
 
     public static getInstance(): AILearningService {
         if (!AILearningService.instance) {
             AILearningService.instance = new AILearningService();
         }
         return AILearningService.instance;
+    }
+
+    public getSilentTrainingState(): SilentTrainingState {
+        try {
+            const raw = DatabaseService.getInstance().getSetting(SILENT_TRAINING_STATE_KEY);
+            if (raw) {
+                const p = JSON.parse(raw);
+                return {
+                    lastTrainedAt: Number(p.lastTrainedAt) || 0,
+                    lastMsgTimestamp: Number(p.lastMsgTimestamp) || 0,
+                    trainedThreadsCount: Number(p.trainedThreadsCount) || 0,
+                    totalLearnedFromScan: Number(p.totalLearnedFromScan) || 0,
+                    lastSummary: String(p.lastSummary || ''),
+                };
+            }
+        } catch {}
+        return { lastTrainedAt: 0, lastMsgTimestamp: 0, trainedThreadsCount: 0, totalLearnedFromScan: 0, lastSummary: '' };
+    }
+
+    private saveSilentTrainingState(state: SilentTrainingState): void {
+        try {
+            const db = DatabaseService.getInstance();
+            db.setSetting(SILENT_TRAINING_STATE_KEY, JSON.stringify(state));
+            db.save();
+        } catch {}
+    }
+
+    public stop(): void {
+        if (this.trainingTimer) {
+            clearInterval(this.trainingTimer);
+            this.trainingTimer = null;
+        }
     }
 
     public isAutoLearnEnabled(): boolean {
@@ -124,7 +168,127 @@ class AILearningService {
             } catch {}
         });
 
-        Logger.log('[AILearning] Started continuous multi-channel operational learning engine');
+        // Silent background auto-training loop: scans historical/recent conversations & reply outcomes
+        // without opening ANY popup or headless browser window (API model or fast local NLP only).
+        if (!this.trainingTimer) {
+            this.trainingTimer = setInterval(() => {
+                void this.runSilentTrainingCycle(false);
+            }, 10 * 60 * 1000);
+            (this.trainingTimer as any)?.unref?.();
+            const initTimer = setTimeout(() => {
+                void this.runSilentTrainingCycle(false);
+            }, 35_000);
+            (initTimer as any)?.unref?.();
+        }
+
+        Logger.log('[AILearning] Started continuous multi-channel silent training engine');
+    }
+
+    /**
+     * Silently scan recent multi-channel conversations + follow-up outcomes in SQLite
+     * to train AI memory in the background — strictly ZERO browser popups and ZERO web-AI windows.
+     */
+    public async runSilentTrainingCycle(force = false): Promise<{
+        success: boolean;
+        scannedThreads: number;
+        learnedCount: number;
+        state: SilentTrainingState;
+    }> {
+        const state = this.getSilentTrainingState();
+        if (this.trainingRunning) {
+            return { success: true, scannedThreads: 0, learnedCount: 0, state };
+        }
+        if (!force && (automationsPausedAfterRestore() || !this.isAutoLearnEnabled())) {
+            return { success: true, scannedThreads: 0, learnedCount: 0, state };
+        }
+
+        this.trainingRunning = true;
+        let scannedThreads = 0;
+        let learnedCount = 0;
+        try {
+            const db = DatabaseService.getInstance();
+            // On first run, scan the last 30 days; afterward incremental since last cursor (with 1h overlap)
+            const sinceMs = force
+                ? Date.now() - 30 * 24 * 60 * 60 * 1000
+                : (state.lastMsgTimestamp > 0
+                    ? Math.max(0, state.lastMsgTimestamp - 60 * 60 * 1000)
+                    : Date.now() - 30 * 24 * 60 * 60 * 1000);
+
+            const threads = (db as any).query(
+                `SELECT owner_zalo_id, CAST(thread_id AS TEXT) AS thread_id, MAX(timestamp) AS max_ts, COUNT(*) AS cnt
+                 FROM messages
+                 WHERE timestamp >= ? AND LENGTH(TRIM(COALESCE(content, ''))) >= 10
+                 GROUP BY owner_zalo_id, CAST(thread_id AS TEXT)
+                 HAVING cnt >= 2
+                 ORDER BY max_ts DESC
+                 LIMIT 25`,
+                [sinceMs],
+            ) as Array<{ owner_zalo_id: string; thread_id: string; max_ts: number; cnt: number }>;
+
+            let maxTs = state.lastMsgTimestamp;
+            for (const t of threads || []) {
+                if (Number(t.max_ts) > maxTs) maxTs = Number(t.max_ts);
+                scannedThreads++;
+                try {
+                    const res = await this.distillConversation({
+                        zaloId: t.owner_zalo_id,
+                        threadId: t.thread_id,
+                        silentOnly: true, // Never open Web-AI browser windows during silent training
+                    });
+                    if (res?.learnedCount > 0) {
+                        learnedCount += res.learnedCount;
+                    }
+                } catch {}
+            }
+
+            // Reinforce templates/follow-ups that actually earned customer replies
+            try {
+                const winningFollowups = (db as any).query(
+                    `SELECT owner_zalo_id, contact_id, step_label, generated_message, template_message
+                     FROM ai_followup_sequences
+                     WHERE status = 'skipped_replied'
+                       AND LENGTH(TRIM(COALESCE(generated_message, template_message, ''))) >= 20
+                     ORDER BY scheduled_at DESC LIMIT 10`,
+                    [],
+                ) as any[];
+                for (const wf of winningFollowups || []) {
+                    const ans = String(wf.generated_message || wf.template_message || '').trim();
+                    const q = `Chăm sóc & mở lời hiệu quả (${wf.step_label || 'Follow-up'})`;
+                    if (ans.length >= 20) {
+                        this.upsertLearnedQa({
+                            owner_zalo_id: String(wf.owner_zalo_id || ''),
+                            thread_id: String(wf.contact_id || ''),
+                            topic: 'Vận hành CSKH',
+                            question: q,
+                            answer: ans.slice(0, 1200),
+                            source: 'followup_reply_win',
+                            confidence: 0.86,
+                        });
+                    }
+                }
+            } catch {}
+
+            const nextState: SilentTrainingState = {
+                lastTrainedAt: Date.now(),
+                lastMsgTimestamp: maxTs || Date.now(),
+                trainedThreadsCount: state.trainedThreadsCount + scannedThreads,
+                totalLearnedFromScan: state.totalLearnedFromScan + learnedCount,
+                lastSummary: scannedThreads > 0
+                    ? `Đã quét ${scannedThreads} hội thoại, cập nhật ${learnedCount} tình huống mới`
+                    : 'Đã đồng bộ xong lịch sử hội thoại gần nhất',
+            };
+            this.saveSilentTrainingState(nextState);
+            EventBroadcaster.emit('ai:learningUpdated', { stats: this.getLearningStats() });
+            if (scannedThreads > 0 || learnedCount > 0) {
+                Logger.log(`[AILearning] Silent training cycle: scanned ${scannedThreads} threads, learned ${learnedCount} Q&A pairs`);
+            }
+            return { success: true, scannedThreads, learnedCount, state: nextState };
+        } catch (err: any) {
+            Logger.warn(`[AILearning] runSilentTrainingCycle: ${err?.message || err}`);
+            return { success: false, scannedThreads, learnedCount, state };
+        } finally {
+            this.trainingRunning = false;
+        }
     }
 
     /** Learn a Q&A pair when a human staff member replies to a recent customer question. */
@@ -230,6 +394,7 @@ class AILearningService {
         zaloId: string;
         threadId: string;
         assistantId?: string;
+        silentOnly?: boolean;
     }): Promise<{ success: boolean; learnedCount: number; items: Array<{ topic: string; question: string; answer: string }>; usedAi: boolean; error?: string }> {
         const db = DatabaseService.getInstance();
         const rows = (db as any).query(
@@ -244,14 +409,18 @@ class AILearningService {
             return { success: false, learnedCount: 0, items: [], usedAi: false, error: 'Hội thoại quá ngắn để rút trích tri thức' };
         }
 
-        // Try AI distillation first if any assistant (Web Login or API) is enabled
+        // Try AI distillation first: in silentOnly mode only use fast API models (never web_* BrowserWindows)
         try {
             const AIAssistantService = require('./AIAssistantService').default;
             const aiSvc = AIAssistantService.getInstance();
-            const assistant =
+            const candidates = aiSvc.listAssistants().filter((a: any) => a.enabled);
+            let assistant =
                 (params.assistantId && aiSvc.getAssistant(params.assistantId)) ||
                 aiSvc.getDefaultAssistant() ||
-                aiSvc.listAssistants().find((a: any) => a.enabled);
+                candidates[0];
+            if (params.silentOnly && assistant?.platform && String(assistant.platform).startsWith('web_')) {
+                assistant = candidates.find((a: any) => !String(a.platform || '').startsWith('web_')) || null;
+            }
 
             if (assistant?.enabled) {
                 const transcript = msgs
@@ -358,6 +527,7 @@ class AILearningService {
         approvedMemories: number;
         totalReuses: number;
         topTopics: Array<{ topic: string; count: number }>;
+        silentTraining: SilentTrainingState;
     } {
         const list = DatabaseService.getInstance().listAILearnedMemories({ limit: 500 });
         const topicMap = new Map<string, number>();
@@ -379,6 +549,7 @@ class AILearningService {
             approvedMemories: approved,
             totalReuses,
             topTopics,
+            silentTraining: this.getSilentTrainingState(),
         };
     }
 
@@ -752,15 +923,15 @@ class AILearningService {
         }
         if (campaignFailed7d > 0) {
             bottlenecks.push(`Có ${campaignFailed7d} lượt gửi chiến dịch lỗi${topErrors[0] ? ` (phổ biến nhất: "${topErrors[0].error}")` : ''}.`);
-            priorityActions.push('Dùng nút "🔍 Lọc & Kiểm tra Zalo" trước khi chạy chiến dịch và nút "🔁 Gửi lại lỗi" cho các liên hệ lỗi tạm thời.');
+            priorityActions.push('Dùng nút "Lọc & Kiểm tra Zalo" trước khi chạy chiến dịch và nút "Gửi lại lỗi" cho các liên hệ lỗi tạm thời.');
         }
         if (stats.topTopics.length > 0) {
             coachingTips.push(`Chủ đề khách hỏi nhiều nhất là "${stats.topTopics[0].topic}" (${stats.topTopics[0].count} tình huống) — nên chuẩn hóa thành Tin nhắn nhanh & SOP trong Kho tri thức.`);
         }
-        coachingTips.push('Khuyến khích nhân sự dùng thanh "✨ Phân tích ngữ cảnh AI" ngay trên ô chat để nắm nhanh ý định khách & giữ giọng điệu tư vấn đồng nhất.');
+        coachingTips.push('Khuyến khích nhân sự dùng thanh "AI Ngữ cảnh" ngay trên ô chat để nắm nhanh ý định khách & giữ giọng điệu tư vấn đồng nhất.');
         coachingTips.push('Bật Luân phiên nhiều nick Zalo + Warm-up tăng dần cho chiến dịch lớn để tránh chạm giới hạn nền tảng.');
         if (priorityActions.length === 0) {
-            priorityActions.push('Bấm "✨ AI Tự đề xuất & Tự tạo tính năng" để biến tri thức đã học thành Tin nhắn nhanh & Mẫu chiến dịch.');
+            priorityActions.push('Bấm "AI Tự đề xuất & Tự tạo tính năng" để biến tri thức đã học thành Tin nhắn nhanh & Mẫu chiến dịch.');
         }
 
         return {

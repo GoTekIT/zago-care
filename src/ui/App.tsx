@@ -84,6 +84,7 @@ const WorkflowPage = React.lazy(() => import('./components/workflow/WorkflowPage
 const IntegrationPage = React.lazy(() => import('./components/integration/IntegrationPage'));
 const AnalyticsPage = React.lazy(() => import('./components/analytics/AnalyticsPage'));
 const ErpPage = React.lazy(() => import('./components/erp/ErpPage'));
+const AIHubPage = React.lazy(() => import('./components/ai/GlobalAICopilotDrawer'));
 
 const HEALTH_CHECK_INTERVAL_MS = 60 * 1000; // 1 minute
 const NETWORK_RECONNECT_COOLDOWN_MS = 15 * 1000; // 15 seconds
@@ -1952,6 +1953,7 @@ export default function App() {
               {view === 'integration' && <div className="flex-1 h-full overflow-hidden"><IntegrationPage /></div>}
               {view === 'analytics' && <div className="flex-1 h-full overflow-hidden"><AnalyticsPage /></div>}
               {view === 'erp' && <div className="flex-1 h-full overflow-hidden"><ErpPage /></div>}
+              {view === 'ai' && <div className="flex-1 h-full overflow-hidden"><AIHubPage open embedded onClose={() => setView('chat')} /></div>}
               {view === 'dashboard' && <Dashboard />}
               {/* Plugin page: keep the opened iframe when switching views (hidden with CSS) */}
               <PluginPagesHost />

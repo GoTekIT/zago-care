@@ -7,6 +7,7 @@ import {
     BrainIcon,
     CheckIcon,
     CloseIcon,
+    CookieIcon,
     CpuIcon,
     ExternalLinkIcon,
     FlaskIcon,
@@ -92,6 +93,12 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
     const [apiBaseUrl, setApiBaseUrl] = useState('');
     const [savingApi, setSavingApi] = useState(false);
 
+    // Inline cookie import (prevents external Cloudflare BrowserWindow loops)
+    const [cookieProvider, setCookieProvider] = useState<'claude' | 'gemini' | 'codex' | 'chatgpt' | null>(null);
+    const [cookieText, setCookieText] = useState('');
+    const [importingCookie, setImportingCookie] = useState(false);
+    const [trainingNow, setTrainingNow] = useState(false);
+
     const flash = (msg: string) => {
         setNotice(msg);
         setTimeout(() => setNotice((cur) => (cur === msg ? null : cur)), 4500);
@@ -118,6 +125,40 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
         void loadSessions();
         void loadLearning();
     }, [loadSessions, loadLearning]);
+
+    const handleRunSilentTrainingNow = async () => {
+        if (trainingNow || !ipc.ai?.learningTrainNow) return;
+        setTrainingNow(true);
+        try {
+            const res = await ipc.ai.learningTrainNow();
+            await loadLearning();
+            if (res?.success) {
+                flash(`Đã training ngầm xong (${res.scannedThreads} hội thoại · học thêm ${res.learnedCount} tình huống mới)`);
+            } else {
+                flash(res?.error || 'Không thể chạy quét training');
+            }
+        } finally {
+            setTrainingNow(false);
+        }
+    };
+
+    const handleImportCookies = async () => {
+        if (!cookieProvider || !cookieText.trim() || importingCookie || !ipc.ai?.webImportCookies) return;
+        setImportingCookie(true);
+        try {
+            const res = await ipc.ai.webImportCookies({ provider: cookieProvider, rawCookies: cookieText });
+            if (res?.success) {
+                setCookieText('');
+                setCookieProvider(null);
+                await loadSessions();
+                flash(`Đã nạp ${res.importedCount} cookie cho ${PROVIDER_STYLE[cookieProvider].title} (không cần mở popup trình duyệt)`);
+            } else {
+                flash(res?.error || 'Không nạp được cookie');
+            }
+        } finally {
+            setImportingCookie(false);
+        }
+    };
 
     useEffect(() => {
         if (!ipc.on) return;
@@ -371,15 +412,37 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
 
                                     <div className="flex flex-wrap items-center gap-1.5 mt-auto pt-1">
                                         {!s.loggedIn ? (
-                                            <button
-                                                type="button"
-                                                disabled={isBusy}
-                                                onClick={() => handleOpenLogin(s.provider)}
-                                                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium disabled:opacity-50"
-                                            >
-                                                <KeyIcon className="h-3.5 w-3.5" />
-                                                {isBusy ? 'Đang mở...' : 'Đăng nhập tài khoản'}
-                                            </button>
+                                            <>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setCookieProvider(cookieProvider === s.provider ? null : s.provider);
+                                                        setCookieText('');
+                                                    }}
+                                                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium"
+                                                    title="Dán Cookie phiên từ Chrome/Safari (khuyên dùng — tránh bị Cloudflare kẹt vòng lặp)"
+                                                >
+                                                    <CookieIcon className="h-3.5 w-3.5" />
+                                                    Dán Cookie
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => void ipc.ai?.webOpenExternal?.(s.provider)}
+                                                    title="Mở trang AI trên trình duyệt Chrome/Safari hệ thống"
+                                                    className="inline-flex items-center justify-center p-1.5 rounded-lg border border-input text-muted-foreground hover:text-foreground hover:bg-muted"
+                                                >
+                                                    <ExternalLinkIcon className="h-3.5 w-3.5" />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={isBusy}
+                                                    onClick={() => handleOpenLogin(s.provider)}
+                                                    title="Mở cửa sổ đăng nhập nội bộ"
+                                                    className="px-2 py-1.5 rounded-lg border border-input text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50"
+                                                >
+                                                    {isBusy ? '...' : 'Login'}
+                                                </button>
+                                            </>
                                         ) : (
                                             <>
                                                 <button
@@ -403,21 +466,14 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                                 </button>
                                                 <button
                                                     type="button"
-                                                    disabled={isBusy}
-                                                    onClick={() => handleDetectModels(s.provider)}
-                                                    title="Quét lại danh sách model khả dụng"
-                                                    className="inline-flex items-center justify-center p-1.5 rounded-lg border border-input text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50"
+                                                    onClick={() => {
+                                                        setCookieProvider(cookieProvider === s.provider ? null : s.provider);
+                                                        setCookieText('');
+                                                    }}
+                                                    title="Cập nhật lại Cookie phiên cho tài khoản này"
+                                                    className="inline-flex items-center justify-center p-1.5 rounded-lg border border-input text-muted-foreground hover:text-foreground hover:bg-muted"
                                                 >
-                                                    <RefreshIcon className={`h-3.5 w-3.5 ${isBusy ? 'animate-spin' : ''}`} />
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    disabled={isBusy}
-                                                    onClick={() => handleOpenLogin(s.provider)}
-                                                    title="Mở cửa sổ trình duyệt tài khoản AI"
-                                                    className="inline-flex items-center justify-center p-1.5 rounded-lg border border-input text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50"
-                                                >
-                                                    <ExternalLinkIcon className="h-3.5 w-3.5" />
+                                                    <CookieIcon className="h-3.5 w-3.5" />
                                                 </button>
                                                 <button
                                                     type="button"
@@ -431,6 +487,37 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                             </>
                                         )}
                                     </div>
+                                    {cookieProvider === s.provider && (
+                                        <div className="pt-2 border-t border-border/60 space-y-1.5">
+                                            <p className="text-[10px] text-muted-foreground leading-snug">
+                                                Mở <strong>{st.title}</strong> trên trình duyệt thường → copy Cookie (JSON hoặc chuỗi header) dán vào đây để dùng trực tiếp mà không mở popup Cloudflare:
+                                            </p>
+                                            <textarea
+                                                rows={2}
+                                                value={cookieText}
+                                                onChange={(e) => setCookieText(e.target.value)}
+                                                placeholder="Dán Cookie JSON hoặc sessionKey=..."
+                                                className="w-full bg-card border border-input rounded-lg px-2 py-1 text-[10px] font-mono text-foreground outline-none focus:border-blue-500 resize-none"
+                                            />
+                                            <div className="flex justify-end gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => { setCookieProvider(null); setCookieText(''); }}
+                                                    className="px-2 py-1 rounded text-[10px] text-muted-foreground hover:text-foreground"
+                                                >
+                                                    Đóng
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={importingCookie || !cookieText.trim()}
+                                                    onClick={() => void handleImportCookies()}
+                                                    className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-semibold disabled:opacity-40"
+                                                >
+                                                    {importingCookie ? 'Đang nạp...' : 'Lưu Cookie'}
+                                                </button>
+                                            </div>
+                                        </div>
+                                    )}
                                 </div>
                             );
                         })}
@@ -489,6 +576,30 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                 </div>
             ) : (
                 <div className="p-4 space-y-4">
+                    {/* Silent background training status banner */}
+                    <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="space-y-0.5 min-w-0">
+                            <p className="font-semibold text-emerald-400 flex items-center gap-1.5">
+                                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                                Tự động âm thầm training ngầm toàn hệ thống (không popup)
+                            </p>
+                            <p className="text-[11px] text-muted-foreground">
+                                {learningStats?.silentTraining?.lastSummary
+                                    ? `${learningStats.silentTraining.lastSummary}${learningStats.silentTraining.lastTrainedAt ? ` · Cập nhật lúc ${new Date(learningStats.silentTraining.lastTrainedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}` : ''}`
+                                    : 'Tự động quét lịch sử chat Zalo/Facebook/Telegram & phản hồi Follow-up mỗi 10 phút trong nền.'}
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            disabled={trainingNow}
+                            onClick={() => void handleRunSilentTrainingNow()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 text-[11px] font-semibold disabled:opacity-50 shrink-0"
+                        >
+                            <RefreshIcon className={`h-3.5 w-3.5 ${trainingNow ? 'animate-spin' : ''}`} />
+                            {trainingNow ? 'Đang training ngầm...' : 'Quét training ngay'}
+                        </button>
+                    </div>
+
                     {/* Top controls + stats */}
                     <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex flex-wrap items-center gap-3">
@@ -499,7 +610,7 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                     onChange={(e) => handleToggleAutoLearn(e.target.checked)}
                                     className="accent-purple-500 w-4 h-4"
                                 />
-                                Tự động học ngầm từ cách nhân sự trả lời khách
+                                Tự động âm thầm học từ lịch sử hội thoại & nhân sự
                             </label>
                             <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-purple-500/15 text-purple-300">
                                 <BookOpenIcon className="h-3 w-3" /> {learningStats?.totalMemories || 0} tri thức đã học

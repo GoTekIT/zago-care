@@ -599,6 +599,23 @@ export function registerAIAssistantIpc(): void {
     }
   });
 
+  ipcMain.handle('ai:web:importCookies', async (_e, { provider, rawCookies }: { provider: WebAIProvider; rawCookies: string }) => {
+    try {
+      if (isEmployeeMode()) return { success: false, importedCount: 0, error: tr('Nhập cookie tài khoản AI chỉ thực hiện trên máy chủ') };
+      return await AIWebLoginService.getInstance().importSessionCookies(provider, rawCookies);
+    } catch (e: any) {
+      return { success: false, importedCount: 0, error: e?.message || String(e) };
+    }
+  });
+
+  ipcMain.handle('ai:web:openExternal', async (_e, { provider }: { provider: WebAIProvider }) => {
+    try {
+      return await AIWebLoginService.getInstance().openExternalBrowserLogin(provider);
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  });
+
   // ─── Continuous Operational AI Learning ───────────────────────────────────
   ipcMain.handle('ai:learning:list', async (_e, opts?: { approvedOnly?: boolean; limit?: number }) => {
     try {
@@ -641,6 +658,15 @@ export function registerAIAssistantIpc(): void {
       return { success: true, enabled: AILearningService.getInstance().setAutoLearnEnabled(Boolean(enabled)) };
     } catch (e: any) {
       return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('ai:learning:trainNow', async () => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:learning:trainNow', {}, { timeoutMs: 45_000 });
+      return await AILearningService.getInstance().runSilentTrainingCycle(true);
+    } catch (e: any) {
+      return { success: false, scannedThreads: 0, learnedCount: 0, error: e?.message || String(e) };
     }
   });
 

@@ -20,6 +20,33 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.1.5',
+    date: '12/2026',
+    type: 'minor',
+    highlights: [
+      tr('Tích hợp Zago AI Hub thành màn hình chính ngay trong ứng dụng (cạnh nút Chat/CRM/Báo cáo trên thanh bên & thanh tiêu đề) — KHÔNG còn mở popup/cửa sổ nổi đè màn hình.'),
+      tr('Chấm dứt hoàn toàn lỗi bật cửa sổ "Just a moment... / Stuck looping?" từ ChatGPT/Claude: tắt vĩnh viễn việc tự bật `BrowserWindow` khi chạy nền, đồng bộ đúng phiên bản User-Agent Chromium thực tế, thêm chế độ dán Cookie phiên & mở trình duyệt ngoài + tự động chuyển fallback mượt mà.'),
+      tr('Tự động âm thầm training AI trong nền (mỗi 10 phút): tự quét lịch sử hội thoại đa kênh + các mẫu Follow-up 1-3-7-30 ngày có khách phản hồi để làm giàu Kho tri thức mà không làm phiền hay hiện popup.'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('Màn hình `Zago AI Hub` tích hợp cố định (`view === "ai"`): chuyển trực tiếp từ thanh điều hướng bên trái hoặc nút `AI Hub` trên thanh tiêu đề.'),
+          tr('Engine tự động âm thầm training nền (`runSilentTrainingCycle`): chạy định kỳ mỗi 10 phút hoàn toàn ngầm (chỉ dùng NLP cục bộ / API Model, tuyệt đối không mở cửa sổ web ẩn), tự học thêm từ lịch sử chat và tin nhắn Follow-up đạt phản hồi cao.'),
+          tr('Nút "Dán Cookie" và "Mở trình duyệt ngoài" ngay trên từng thẻ Claude / Gemini / Codex / ChatGPT giúp nạp phiên nhanh mà không bị kẹt vòng lặp Cloudflare trong Electron.'),
+        ],
+      },
+      {
+        category: 'fixed',
+        items: [
+          tr('Gỡ bỏ `win.show()` khi `completeViaWebSession` gặp Cloudflare hoặc hết phiên, thêm cooldown 10 phút khi gặp Cloudflare và không tự mở cửa sổ ẩn khi đóng cửa sổ đăng nhập.'),
+          tr('Đồng bộ `CHROME_DESKTOP_UA` theo đúng `process.versions.chrome` đang chạy để tránh lệch fingerprint gây kẹt Cloudflare.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.1.4',
     date: '12/2026',
     type: 'minor',
