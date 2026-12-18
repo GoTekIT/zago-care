@@ -168,7 +168,7 @@ export async function requestAICompletion(request: AICompletionRequest): Promise
   const maxTokens = Math.max(1, Math.floor(Number(request.maxTokens) || 500));
   const temperature = Number.isFinite(Number(request.temperature)) ? Number(request.temperature) : 0.7;
   if (platform === PLUGIN_AI_PLATFORM) return requestPluginCompletion(request, model, maxTokens, temperature);
-  if (platform === 'web_chatgpt' || platform === 'web_claude' || platform === 'web_gemini') {
+  if (platform === 'web_chatgpt' || platform === 'web_claude' || platform === 'web_gemini' || platform === 'web_codex') {
     const { default: AIWebLoginService, providerFromPlatform } = require('./AIWebLoginService');
     const provider = providerFromPlatform(platform);
     if (!provider) throw new Error(`Unsupported web AI platform: ${platform}`);

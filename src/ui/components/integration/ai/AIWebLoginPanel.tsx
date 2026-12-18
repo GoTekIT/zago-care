@@ -3,7 +3,7 @@ import ipc from '@/lib/ipc';
 import { useAccountStore } from '@/store/accounts/accountStore';
 
 interface WebSession {
-    provider: 'chatgpt' | 'claude' | 'gemini';
+    provider: 'claude' | 'gemini' | 'codex' | 'chatgpt';
     platformId: string;
     label: string;
     url: string;
@@ -15,11 +15,20 @@ interface WebSession {
     lastCheckedAt: number;
 }
 
-const PROVIDER_STYLE: Record<string, { badgeBg: string; title: string; subtitle: string }> = {
-    chatgpt: { badgeBg: 'bg-emerald-600', title: 'ChatGPT (OpenAI)', subtitle: 'chatgpt.com · Hỗ trợ Free / Plus / Pro' },
-    claude: { badgeBg: 'bg-amber-600', title: 'Claude (Anthropic)', subtitle: 'claude.ai · Hỗ trợ Free / Pro / Max' },
-    gemini: { badgeBg: 'bg-blue-600', title: 'Google Gemini', subtitle: 'gemini.google.com · Hỗ trợ Free / Pro' },
+const PROVIDER_STYLE: Record<string, { badgeBg: string; title: string; subtitle: string; glyph: string }> = {
+    claude:  { badgeBg: 'bg-amber-600',   title: 'Claude (Anthropic)',      subtitle: 'claude.ai · Free / Pro / Max',         glyph: 'C' },
+    gemini:  { badgeBg: 'bg-blue-600',    title: 'Google Gemini',           subtitle: 'gemini.google.com · Free / Pro',       glyph: '✦' },
+    codex:   { badgeBg: 'bg-slate-700',   title: 'Codex (OpenAI)',          subtitle: 'chatgpt.com/codex · Plus / Pro / Team', glyph: '⚡' },
+    chatgpt: { badgeBg: 'bg-emerald-600', title: 'ChatGPT (OpenAI)',        subtitle: 'chatgpt.com · Free / Plus / Pro',      glyph: 'G' },
 };
+
+const QUICK_API_PLATFORMS = [
+    { id: 'openai',     label: 'OpenAI / Codex API', defaultModel: 'gpt-5.4-mini' },
+    { id: 'claude',     label: 'Anthropic Claude API', defaultModel: 'claude-4.6-sonnet-20260301' },
+    { id: 'gemini',     label: 'Google Gemini API', defaultModel: 'gemini-3.5-flash' },
+    { id: 'deepseek',   label: 'DeepSeek API', defaultModel: 'deepseek-flash' },
+    { id: 'openrouter', label: 'OpenRouter API', defaultModel: 'openrouter/auto' },
+];
 
 const PROPOSAL_KIND_LABEL: Record<string, { icon: string; label: string; tone: string }> = {
     quick_reply: { icon: '⚡', label: 'Tin nhắn nhanh', tone: 'bg-emerald-500/15 text-emerald-400' },
@@ -41,6 +50,13 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
     const [proposals, setProposals] = useState<any[]>([]);
     const [proposing, setProposing] = useState(false);
     const [appliedIds, setAppliedIds] = useState<Set<string>>(new Set());
+
+    // Quick API model connect state
+    const [apiPlatform, setApiPlatform] = useState('openai');
+    const [apiModel, setApiModel] = useState('gpt-5.4-mini');
+    const [apiKey, setApiKey] = useState('');
+    const [apiBaseUrl, setApiBaseUrl] = useState('');
+    const [savingApi, setSavingApi] = useState(false);
 
     const flash = (msg: string) => {
         setNotice(msg);
@@ -77,7 +93,7 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
         return () => { if (typeof off === 'function') off(); };
     }, [loadSessions]);
 
-    const handleOpenLogin = async (provider: 'chatgpt' | 'claude' | 'gemini') => {
+    const handleOpenLogin = async (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => {
         setBusyProvider(provider);
         try {
             const res = await ipc.ai?.webOpenLogin?.(provider);
@@ -88,7 +104,7 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
         }
     };
 
-    const handleDetectModels = async (provider: 'chatgpt' | 'claude' | 'gemini') => {
+    const handleDetectModels = async (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => {
         setBusyProvider(provider);
         try {
             const res = await ipc.ai?.webDetectModels?.(provider);
@@ -103,7 +119,7 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
         }
     };
 
-    const handleSelectModel = async (provider: 'chatgpt' | 'claude' | 'gemini', modelId: string) => {
+    const handleSelectModel = async (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt', modelId: string) => {
         await ipc.ai?.webSetModel?.(provider, modelId);
         await loadSessions();
     };
@@ -127,7 +143,7 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
         }
     };
 
-    const handleLogout = async (provider: 'chatgpt' | 'claude' | 'gemini') => {
+    const handleLogout = async (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => {
         setBusyProvider(provider);
         try {
             await ipc.ai?.webLogout?.(provider);
@@ -135,6 +151,36 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
             flash(`Đã đăng xuất ${PROVIDER_STYLE[provider].title}`);
         } finally {
             setBusyProvider(null);
+        }
+    };
+
+    const handleQuickSaveApiModel = async () => {
+        if (!apiKey.trim() || savingApi) return;
+        setSavingApi(true);
+        try {
+            const meta = QUICK_API_PLATFORMS.find((p) => p.id === apiPlatform);
+            const res = await ipc.ai?.saveAssistant?.({
+                name: `${meta?.label || apiPlatform} (${apiModel.trim() || meta?.defaultModel || 'auto'})`,
+                platform: apiPlatform,
+                model: apiModel.trim() || meta?.defaultModel || 'gpt-5.4-mini',
+                apiKey: apiKey.trim(),
+                baseUrl: apiBaseUrl.trim() || undefined,
+                enabled: true,
+                isDefault: true,
+                systemPrompt: 'Bạn là trợ lý AI vận hành CSKH & CRM chuyên nghiệp, trả lời ngắn gọn bằng tiếng Việt.',
+                temperature: 0.5,
+                maxTokens: 1400,
+                contextMessageCount: 20,
+            });
+            if (res?.success) {
+                setApiKey('');
+                flash(`✓ Đã kết nối API Model ${apiModel} làm Trợ lý AI mặc định toàn hệ thống`);
+                onAssistantSynced?.();
+            } else {
+                flash(res?.error || 'Không lưu được API Model');
+            }
+        } finally {
+            setSavingApi(false);
         }
     };
 
@@ -217,20 +263,20 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
             </div>
 
             {tab === 'login' ? (
-                <div className="p-4 space-y-3">
+                <div className="p-4 space-y-4">
                     <p className="text-xs text-muted-foreground">
-                        Đăng nhập trực tiếp tài khoản <strong className="text-foreground">Claude</strong>, <strong className="text-foreground">ChatGPT</strong> hoặc <strong className="text-foreground">Google Gemini</strong> bằng phiên trình duyệt riêng — không cần mua API key. Hệ thống sẽ tự động nhận diện các model có sẵn theo gói tài khoản của bạn.
+                        Đăng nhập trực tiếp tài khoản <strong className="text-foreground">Claude</strong>, <strong className="text-foreground">Google Gemini</strong>, <strong className="text-foreground">OpenAI Codex</strong>, <strong className="text-foreground">ChatGPT</strong> (không cần API key) <em>hoặc</em> nhập <strong className="text-foreground">API Model</strong> bên dưới để dùng AI xuyên suốt toàn hệ thống (Chat, Chiến dịch CRM, Báo cáo, AI Hub).
                     </p>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
                         {sessions.map((s) => {
-                            const st = PROVIDER_STYLE[s.provider];
+                            const st = PROVIDER_STYLE[s.provider] || PROVIDER_STYLE.chatgpt;
                             const isBusy = busyProvider === s.provider;
                             return (
                                 <div key={s.provider} className="rounded-xl border border-border bg-background/60 p-3.5 flex flex-col gap-2.5">
                                     <div className="flex items-start justify-between gap-2">
                                         <div className="flex items-center gap-2.5 min-w-0">
                                             <div className={`w-9 h-9 rounded-lg ${st.badgeBg} text-white flex items-center justify-center font-bold text-sm flex-shrink-0`}>
-                                                {s.provider === 'chatgpt' ? 'G' : s.provider === 'claude' ? 'C' : '✦'}
+                                                {st.glyph}
                                             </div>
                                             <div className="min-w-0">
                                                 <p className="text-xs font-semibold text-foreground truncate">{st.title}</p>
@@ -321,6 +367,54 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                 </div>
                             );
                         })}
+                    </div>
+
+                    {/* Quick API Model connector */}
+                    <div className="rounded-xl border border-border bg-muted/20 p-3.5 space-y-2">
+                        <p className="text-[11px] font-semibold text-foreground">🔑 Hoặc kết nối nhanh qua API Model (OpenAI / Codex / Claude / Gemini / OpenRouter)</p>
+                        <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                            <select
+                                value={apiPlatform}
+                                onChange={(e) => {
+                                    const next = e.target.value;
+                                    setApiPlatform(next);
+                                    const m = QUICK_API_PLATFORMS.find((p) => p.id === next);
+                                    if (m) setApiModel(m.defaultModel);
+                                }}
+                                className="bg-card border border-input rounded-lg px-2.5 py-1.5 text-xs text-foreground outline-none"
+                            >
+                                {QUICK_API_PLATFORMS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                            </select>
+                            <input
+                                value={apiModel}
+                                onChange={(e) => setApiModel(e.target.value)}
+                                placeholder="Tên model (VD: gpt-5.4-mini)"
+                                className="bg-card border border-input rounded-lg px-2.5 py-1.5 text-xs text-foreground outline-none"
+                            />
+                            <input
+                                type="password"
+                                value={apiKey}
+                                onChange={(e) => setApiKey(e.target.value)}
+                                placeholder="Dán API Key (sk-... / AIza...)"
+                                className="bg-card border border-input rounded-lg px-2.5 py-1.5 text-xs text-foreground outline-none"
+                            />
+                            <div className="flex gap-1.5">
+                                <input
+                                    value={apiBaseUrl}
+                                    onChange={(e) => setApiBaseUrl(e.target.value)}
+                                    placeholder="Base URL (tuỳ chọn)"
+                                    className="flex-1 min-w-0 bg-card border border-input rounded-lg px-2 py-1.5 text-xs text-foreground outline-none"
+                                />
+                                <button
+                                    type="button"
+                                    disabled={savingApi || !apiKey.trim()}
+                                    onClick={() => void handleQuickSaveApiModel()}
+                                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold disabled:opacity-40 shrink-0"
+                                >
+                                    {savingApi ? '...' : 'Kết nối'}
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 </div>
             ) : (

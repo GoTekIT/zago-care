@@ -1431,6 +1431,14 @@ export class DataAccessor {
     return window.electronAPI.crm.clearRateLimits(params);
   }
 
+  static async resetRateLimit(params: { zaloId: string; limitId?: number; campaignId?: number; resumeCampaigns?: boolean }) {
+    return window.electronAPI.crm.resetRateLimit(params);
+  }
+
+  static async retryFailedContacts(params: { zaloId: string; campaignId: number; contactIds?: string[]; autoStart?: boolean }) {
+    return window.electronAPI.crm.retryFailedContacts(params);
+  }
+
   static async getCampaignStats(params: { zaloId: string; limit?: number }) {
     if (isEmployee()) {
       const res = await rest().get('/api/query/crm/campaigns/stats', params);

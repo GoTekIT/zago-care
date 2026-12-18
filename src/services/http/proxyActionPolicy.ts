@@ -34,10 +34,11 @@ export const EMPLOYEE_PROXY_IPC_CHANNELS: ReadonlySet<string> = new Set([
   'ai:learning:list', 'ai:learning:save', 'ai:learning:delete', 'ai:learning:setAutoLearn',
   'ai:learning:distillConversation', 'ai:learning:recordFeedback', 'ai:learning:promoteToKb',
   'ai:learning:proposeActions', 'ai:learning:applyProposal',
+  'ai:system:ask', 'ai:system:generateCampaignVariants',
   // CRM (module crm)
   'crm:saveNote', 'crm:deleteNote', 'crm:saveCampaign', 'crm:deleteCampaign', 'crm:cloneCampaign',
   'crm:updateCampaignStatus', 'crm:addCampaignContacts', 'crm:deleteCampaignContacts', 'crm:deleteAllCampaignContacts',
-  'crm:getRateLimits', 'crm:clearRateLimits',
+  'crm:getRateLimits', 'crm:clearRateLimits', 'crm:resetRateLimit', 'crm:retryFailedContacts',
   'crm:precheckPhones', 'crm:cancelPrecheck', 'crm:getFollowupCounts',
   'crm:templates:list', 'crm:templates:save', 'crm:templates:delete', 'crm:templates:importBatch',
   // Team collaboration (presence & conversation assignment across 10 shared devices / employees)

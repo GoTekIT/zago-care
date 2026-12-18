@@ -778,6 +778,8 @@ declare global {
         getQueueStatus: (params: { zaloId: string }) => Promise<{ success: boolean; status: any }>;
         getRateLimits: (params: { zaloId: string; opts?: { limit?: number; activeOnly?: boolean } }) => Promise<{ success: boolean; items: any[]; error?: string }>;
         clearRateLimits: (params: { zaloId: string }) => Promise<{ success: boolean; error?: string }>;
+        resetRateLimit: (params: { zaloId: string; limitId?: number; campaignId?: number; resumeCampaigns?: boolean }) => Promise<{ success: boolean; resolvedCount?: number; resumedCampaigns?: number; tokens?: number; error?: string }>;
+        retryFailedContacts: (params: { zaloId: string; campaignId: number; contactIds?: string[]; autoStart?: boolean }) => Promise<{ success: boolean; retried: number; started: boolean; error?: string }>;
         precheckPhones: (params: { zaloId: string; phones: string[]; dedupeDays?: number; useCache?: boolean }) => Promise<{
           success: boolean; cancelled: boolean; rateLimited: boolean; rateLimitMessage?: string;
           total: number; checked: number; valid: number; notFound: number; recentlyMessaged: number;
@@ -1051,13 +1053,13 @@ declare global {
           sources: Array<{ id: string; title: string; category: string; score: number; excerpt: string }>;
           usedAi: boolean; assistantName?: string; error?: string;
         }>;
-        // Web Account Login AI (Claude / ChatGPT / Gemini)
+        // Web Account Login AI (Claude / Gemini / Codex / ChatGPT)
         webListSessions:         () => Promise<{ success: boolean; sessions: any[]; error?: string }>;
-        webOpenLogin:            (provider: 'chatgpt' | 'claude' | 'gemini') => Promise<{ success: boolean; session?: any; error?: string }>;
-        webDetectModels:         (provider: 'chatgpt' | 'claude' | 'gemini') => Promise<{ success: boolean; session?: any; error?: string }>;
-        webSetModel:             (provider: 'chatgpt' | 'claude' | 'gemini', modelId: string) => Promise<{ success: boolean; session?: any; error?: string }>;
-        webLogout:               (provider: 'chatgpt' | 'claude' | 'gemini') => Promise<{ success: boolean; session?: any; error?: string }>;
-        webSyncAssistant:        (params: { provider: 'chatgpt' | 'claude' | 'gemini'; modelId?: string; setAsDefault?: boolean }) => Promise<{ success: boolean; assistantId?: string; error?: string }>;
+        webOpenLogin:            (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => Promise<{ success: boolean; session?: any; error?: string }>;
+        webDetectModels:         (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => Promise<{ success: boolean; session?: any; error?: string }>;
+        webSetModel:             (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt', modelId: string) => Promise<{ success: boolean; session?: any; error?: string }>;
+        webLogout:               (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => Promise<{ success: boolean; session?: any; error?: string }>;
+        webSyncAssistant:        (params: { provider: 'claude' | 'gemini' | 'codex' | 'chatgpt'; modelId?: string; setAsDefault?: boolean }) => Promise<{ success: boolean; assistantId?: string; error?: string }>;
         // Continuous Operational AI Learning
         learningList:            (opts?: { approvedOnly?: boolean; limit?: number }) => Promise<{ success: boolean; memories: any[]; stats?: any; error?: string }>;
         learningSave:            (mem: any) => Promise<{ success: boolean; id?: number; error?: string }>;
@@ -1068,6 +1070,8 @@ declare global {
         learningPromoteToKb:     (params: { id: number }) => Promise<{ success: boolean; docId?: number }>;
         learningProposeActions:  (params?: { zaloId?: string }) => Promise<{ success: boolean; usedAi: boolean; proposals: Array<{ id: string; kind: 'quick_reply' | 'knowledge_doc' | 'campaign_template' | 'label'; title: string; reason: string; payload: Record<string, any> }>; error?: string }>;
         learningApplyProposal:   (params: { kind: 'quick_reply' | 'knowledge_doc' | 'campaign_template' | 'label'; payload: Record<string, any>; zaloId?: string }) => Promise<{ success: boolean; message: string; createdId?: number | string }>;
+        systemAsk:               (params: { prompt: string; assistantId?: string; context?: string; useRag?: boolean; history?: Array<{ role: 'user' | 'assistant'; content: string }> }) => Promise<{ success: boolean; result?: string; assistantName?: string; platform?: string; model?: string; sources?: any[]; error?: string }>;
+        generateCampaignVariants:(params: { goal: string; currentText?: string; count?: number; assistantId?: string }) => Promise<{ success: boolean; variants: string[]; followup: string; assistantName?: string; error?: string }>;
       };
       collab: {
         setPresence: (params: { zaloId: string; threadId: string; state: 'viewing' | 'typing' | 'leave'; agentId?: string; agentName?: string }) => Promise<{ success: boolean; agents: any[] }>;

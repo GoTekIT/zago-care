@@ -284,6 +284,22 @@ export function registerCRMIpc(): void {
         } catch (e: any) { return { success: false, error: e.message }; }
     });
 
+    ipcMain.handle('crm:resetRateLimit', async (_e, params: { zaloId: string; limitId?: number; campaignId?: number; resumeCampaigns?: boolean }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:resetRateLimit', params);
+            const res = CRMQueueService.getInstance().resetLimitsAndResume(params);
+            return { success: true, ...res };
+        } catch (e: any) { return { success: false, error: e.message }; }
+    });
+
+    ipcMain.handle('crm:retryFailedContacts', async (_e, params: { zaloId: string; campaignId: number; contactIds?: string[]; autoStart?: boolean }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:retryFailedContacts', params);
+            const res = CRMQueueService.getInstance().retryFailedContacts(params);
+            return { success: true, ...res };
+        } catch (e: any) { return { success: false, error: e.message, retried: 0, started: false }; }
+    });
+
     // ─── Phone Pre-check, Auto-Dedupe & Follow-up Counts ──────────────────────
     ipcMain.handle('crm:precheckPhones', async (_e, params: { zaloId: string; phones: string[]; dedupeDays?: number; useCache?: boolean }) => {
         try {

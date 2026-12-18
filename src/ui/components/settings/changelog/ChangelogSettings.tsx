@@ -20,6 +20,34 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.1.2',
+    date: '12/2026',
+    type: 'minor',
+    highlights: [
+      tr('⚡ Reset giới hạn & Tiếp tục ngay (không cần chờ hết giờ / hết ngày): bổ sung nút "⚡ Reset giới hạn & Tiếp tục ngay", "⏭ Bỏ qua & Tiếp tục" và "🔁 Gửi lại lỗi" ngay tại bảng Giới hạn, thanh Queue và chi tiết Chiến dịch.'),
+      tr('🛡️ Sửa nhận nhầm lỗi riêng tư người nhận ("người này chặn không nhận tin từ người lạ") thành giới hạn toàn tài khoản đến 00:00 — nay không còn khóa nhầm cả tài khoản.'),
+      tr('✨ Zago AI Hub toàn hệ thống (Claude / Gemini / Codex / ChatGPT Login + API Model): nút "✨ AI Hub" luôn hiển thị trên thanh tiêu đề ở mọi màn hình, bổ sung đăng nhập OpenAI Codex & kết nối nhanh API Model, cùng nút "✨ AI Viết 3 biến thể" ngay trong trình soạn Chiến dịch CRM.'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('Nút "⚡ Reset giới hạn & Tiếp tục ngay" tại tab Giới hạn, thanh Queue và Chiến dịch: hồi đầy ngay 60/60 lượt/giờ, xoá cooldown tài khoản/nick luân phiên, bỏ qua giới hạn ngày hôm nay và chạy tiếp chiến dịch lập tức không cần chờ.'),
+          tr('Nút "⏭ Bỏ qua / Reset" cho từng dòng giới hạn và nút "🔁 Gửi lại lỗi" (cả chiến dịch hoặc từng liên hệ lỗi riêng lẻ) để đưa khách bị lỗi vào hàng chờ gửi lại ngay.'),
+          tr('Bổ sung đăng nhập tài khoản OpenAI Codex (chatgpt.com/codex) bên cạnh Claude, Google Gemini, ChatGPT và form kết nối nhanh API Model (OpenAI / Codex / Claude / Gemini / DeepSeek / OpenRouter).'),
+          tr('Bổ sung nút "✨ AI Hub" ngay trên thanh tiêu đề (TopBar) để dùng AI đa năng + RAG Kho tri thức + AI Tự học từ mọi màn hình (Dashboard, Chat, CRM, Báo cáo, ERP, Cài đặt), không còn chỉ gói gọn trong Cài đặt.'),
+          tr('Tích hợp nút "✨ AI Viết 3 biến thể" trực tiếp trong hộp thoại Tạo/Sửa Chiến dịch CRM để AI tự viết 3 mẫu tin Zalo chống spam và gợi ý tin nhắn Follow-up 24h.'),
+        ],
+      },
+      {
+        category: 'fixed',
+        items: [
+          tr('Phân biệt rõ lỗi người nhận chặn người lạ riêng lẻ ("người này chặn không nhận tin từ người lạ" / "User không hợp lệ") với giới hạn gửi tin người lạ toàn tài khoản của Zalo, tránh khóa nhầm hạn mức đến nửa đêm.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.1.1',
     date: '12/2026',
     type: 'patch',

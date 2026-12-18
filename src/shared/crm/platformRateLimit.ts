@@ -216,11 +216,23 @@ export function classifyPlatformRateLimit(input: {
     };
   }
 
+  // Single-recipient privacy block ("người này chặn không nhận tin từ người lạ" / "User không hợp lệ"):
+  // That is the recipient's privacy setting, NOT an account-wide Zalo daily stranger rate limit!
+  const isSingleRecipientPrivacyBlock =
+    lower.includes('người này chặn') ||
+    lower.includes('chặn không nhận tin từ người lạ') ||
+    lower.includes('user không hợp lệ') ||
+    lower.includes('không nhận tin nhắn từ người lạ');
+  if (isSingleRecipientPrivacyBlock) {
+    return null;
+  }
+
   const isStrangerLimit =
-    [214, 216, 576, 579].includes(codeNum) ||
-    lower.includes('người lạ') ||
-    lower.includes('stranger') ||
-    lower.includes('giới hạn gửi tin');
+    [214, 576, 579].includes(codeNum) ||
+    lower.includes('giới hạn nhắn người lạ') ||
+    lower.includes('giới hạn gửi tin') ||
+    lower.includes('stranger limit') ||
+    (lower.includes('người lạ') && (lower.includes('giới hạn') || lower.includes('quá nhiều') || lower.includes('vượt')));
   if (isStrangerLimit) {
     const isExact = waitSec != null && waitSec > 0;
     return {

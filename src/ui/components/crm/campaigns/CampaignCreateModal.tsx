@@ -769,7 +769,45 @@ export default function CampaignCreateModal({
   const [templates, setTemplates] = useState<any[]>([]);
   const [showTemplateMenu, setShowTemplateMenu] = useState(false);
   const [templateNotice, setTemplateNotice] = useState<string | null>(null);
+  const [aiGeneratingCopy, setAiGeneratingCopy] = useState(false);
   const templateImportRef = useRef<HTMLInputElement>(null);
+
+  const handleAiGenerateVariants = async () => {
+    if (aiGeneratingCopy || !ipc.ai?.generateCampaignVariants) return;
+    setAiGeneratingCopy(true);
+    try {
+      const currentText = contentConfig.blocks[activeBlock]?.text || contentConfig.blocks[0]?.text || '';
+      const res = await ipc.ai.generateCampaignVariants({
+        goal: name.trim() || 'Chăm sóc & giới thiệu dịch vụ khách hàng qua Zalo',
+        currentText,
+        count: 3,
+      });
+      if (res?.success && res.variants?.length > 0) {
+        const currentImgs = contentConfig.blocks[0]?.images || [];
+        const currentVids = contentConfig.blocks[0]?.videos || [];
+        const currentFiles = contentConfig.blocks[0]?.files || [];
+        const newBlocks: ContentBlock[] = res.variants.map((txt: string) => ({
+          id: genId(),
+          text: txt,
+          images: [...currentImgs],
+          videos: [...currentVids],
+          files: [...currentFiles],
+        }));
+        setContentConfig((prev) => ({ ...prev, mode: 'random', blocks: newBlocks }));
+        setActiveBlock(0);
+        if (res.followup && !followupMessage.trim()) {
+          setFollowupMessage(res.followup);
+        }
+        flashTemplateNotice(`✨ AI (${res.assistantName || 'Trợ lý AI'}) đã tạo ${newBlocks.length} biến thể chống spam!`);
+      } else {
+        flashTemplateNotice(res?.error || 'Chưa cấu hình AI — bấm ✨ AI Hub trên thanh tiêu đề để đăng nhập Claude/Gemini/Codex');
+      }
+    } catch (err: any) {
+      flashTemplateNotice(err?.message || 'Lỗi tạo nội dung AI');
+    } finally {
+      setAiGeneratingCopy(false);
+    }
+  };
 
   const loadTemplates = async () => {
     try {
@@ -1622,6 +1660,15 @@ export default function CampaignCreateModal({
                       title={tr('Thêm biến thể nội dung')}
                       className="flex-shrink-0 w-7 h-7 rounded-lg border border-dashed border-input text-muted-foreground hover:text-blue-400 hover:border-blue-500/50 flex items-center justify-center transition-colors text-lg leading-none">
                       +
+                    </button>
+                    <button
+                      type="button"
+                      disabled={aiGeneratingCopy}
+                      onClick={() => void handleAiGenerateVariants()}
+                      title="Dùng AI (Claude / Gemini / Codex / API) tự viết 3 biến thể nội dung tự nhiên chống spam & gợi ý Follow-up"
+                      className="flex-shrink-0 ml-1 px-2.5 h-7 rounded-lg border border-purple-500/40 bg-purple-500/15 text-purple-300 hover:bg-purple-500/25 text-[11px] font-semibold disabled:opacity-50 transition-colors"
+                    >
+                      {aiGeneratingCopy ? '⏳ AI đang viết...' : '✨ AI Viết 3 biến thể'}
                     </button>
                   </div>
                   {/* Mode toggle (only when multiple blocks) */}

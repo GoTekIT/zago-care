@@ -3,8 +3,8 @@ import DatabaseService from '../database/DatabaseService';
 import EventBroadcaster from '../event/EventBroadcaster';
 import Logger from '../../utils/Logger';
 
-export type WebAIProvider = 'chatgpt' | 'claude' | 'gemini';
-export type WebAIPlatformId = 'web_chatgpt' | 'web_claude' | 'web_gemini';
+export type WebAIProvider = 'claude' | 'gemini' | 'codex' | 'chatgpt';
+export type WebAIPlatformId = 'web_claude' | 'web_gemini' | 'web_codex' | 'web_chatgpt';
 
 export interface DetectedWebModel {
     id: string;
@@ -44,6 +44,21 @@ export const WEB_AI_PROVIDERS: Record<
         defaultModels: DetectedWebModel[];
     }
 > = {
+    codex: {
+        platformId: 'web_codex',
+        label: 'Codex (OpenAI / ChatGPT Codex)',
+        url: 'https://chatgpt.com/codex',
+        partition: 'persist:ai-web-codex',
+        cookieDomains: ['chatgpt.com', '.chatgpt.com', 'openai.com', '.openai.com'],
+        authCookieNames: ['__Secure-next-auth.session-token', '__Secure-next-auth.session-token.0'],
+        defaultModels: [
+            { id: 'auto', label: 'Codex Auto (theo gói tài khoản)', badge: 'Mặc định' },
+            { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex', badge: 'Mới nhất' },
+            { id: 'gpt-5.2-codex', label: 'GPT-5.2 Codex', badge: 'Khuyên dùng' },
+            { id: 'o3', label: 'OpenAI o3 (Lý luận)', badge: 'Pro/Plus' },
+            { id: 'gpt-4o', label: 'GPT-4o', badge: 'Phổ biến' },
+        ],
+    },
     chatgpt: {
         platformId: 'web_chatgpt',
         label: 'ChatGPT (Đăng nhập tài khoản)',
@@ -89,6 +104,7 @@ export const WEB_AI_PROVIDERS: Record<
 
 export function providerFromPlatform(platform: string): WebAIProvider | null {
     const p = String(platform || '').toLowerCase();
+    if (p === 'web_codex' || p === 'codex') return 'codex';
     if (p === 'web_chatgpt' || p === 'chatgpt') return 'chatgpt';
     if (p === 'web_claude' || p === 'claude') return 'claude';
     if (p === 'web_gemini' || p === 'gemini') return 'gemini';
@@ -167,7 +183,7 @@ class AIWebLoginService {
 
     public async listSessions(): Promise<WebAISessionInfo[]> {
         const persisted = this.readPersistedState();
-        const providers: WebAIProvider[] = ['chatgpt', 'claude', 'gemini'];
+        const providers: WebAIProvider[] = ['claude', 'gemini', 'codex', 'chatgpt'];
         const out: WebAISessionInfo[] = [];
         for (const p of providers) {
             const cfg = WEB_AI_PROVIDERS[p];
@@ -389,7 +405,7 @@ class AIWebLoginService {
         const cfg = WEB_AI_PROVIDERS[provider];
         if (win.isDestroyed()) return { accountLabel: '', planLabel: '', models: cfg.defaultModels };
 
-        if (provider === 'chatgpt') {
+        if (provider === 'chatgpt' || provider === 'codex') {
             const data = await win.webContents.executeJavaScript(`
                 (async () => {
                     const out = { accountLabel: '', planLabel: '', models: [] };
@@ -555,7 +571,7 @@ class AIWebLoginService {
                 this.runnerWindows.set(provider, win);
             }
 
-            await win.loadURL(cfg.url, { userAgent: CHROME_DESKTOP_UA });
+            await win.loadURL(provider === 'codex' ? 'https://chatgpt.com/' : cfg.url, { userAgent: CHROME_DESKTOP_UA });
             await new Promise((r) => setTimeout(r, 2600));
 
             // Check if the page redirected to login or human verification; if so, ask user directly
@@ -608,6 +624,51 @@ class AIWebLoginService {
     private async submitPromptInWindow(provider: WebAIProvider, win: BrowserWindow, prompt: string): Promise<string> {
         const serializedPrompt = JSON.stringify(prompt);
         const scriptByProvider: Record<WebAIProvider, string> = {
+            codex: `
+                (async () => {
+                    const promptText = ${serializedPrompt};
+                    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+                    let input = null;
+                    for (let i = 0; i < 20; i++) {
+                        input = document.querySelector('#prompt-textarea, textarea[data-id], div[contenteditable="true"][id="prompt-textarea"]');
+                        if (input) break;
+                        await wait(400);
+                    }
+                    if (!input) throw new Error('Không tìm thấy ô nhập liệu Codex/ChatGPT');
+                    const beforeCount = document.querySelectorAll('[data-message-author-role="assistant"]').length;
+                    input.focus();
+                    if (input.tagName === 'TEXTAREA') {
+                        input.value = promptText;
+                        input.dispatchEvent(new Event('input', { bubbles: true }));
+                    } else {
+                        input.innerText = promptText;
+                        input.dispatchEvent(new InputEvent('input', { bubbles: true, data: promptText }));
+                    }
+                    await wait(350);
+                    const sendBtn = document.querySelector('button[data-testid="send-button"], button[aria-label*="Send"]');
+                    if (sendBtn && !sendBtn.disabled) sendBtn.click();
+                    else input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+
+                    let lastText = '';
+                    let stableTicks = 0;
+                    for (let i = 0; i < 90; i++) {
+                        await wait(700);
+                        const nodes = document.querySelectorAll('[data-message-author-role="assistant"]');
+                        const stopBtn = document.querySelector('button[data-testid="stop-button"], button[aria-label*="Stop"]');
+                        if (nodes.length > beforeCount) {
+                            const txt = (nodes[nodes.length - 1].innerText || '').trim();
+                            if (txt && txt === lastText && !stopBtn) {
+                                stableTicks++;
+                                if (stableTicks >= 2) return txt;
+                            } else {
+                                lastText = txt;
+                                stableTicks = 0;
+                            }
+                        }
+                    }
+                    return lastText;
+                })();
+            `,
             chatgpt: `
                 (async () => {
                     const promptText = ${serializedPrompt};

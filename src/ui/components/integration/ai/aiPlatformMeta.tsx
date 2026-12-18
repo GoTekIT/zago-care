@@ -25,6 +25,7 @@ export const AI_PLATFORM_META: Record<string, AIPlatformMeta> = {
   '9router':  { label: '9Router',    color: 'bg-cyan-600',   icon: <ShuffleIcon className="w-4 h-4" /> },
   openrouter:  { label: 'OpenRouter',    color: 'bg-indigo-600', icon: <ShuffleIcon className="w-4 h-4" /> },
   web_chatgpt: { label: 'ChatGPT (Login)', color: 'bg-emerald-600', icon: <BotIcon className="w-4 h-4" /> },
+  web_codex:   { label: 'Codex (Login)',   color: 'bg-slate-700',   icon: <LightningIcon className="w-4 h-4" /> },
   web_claude:  { label: 'Claude (Login)',  color: 'bg-amber-600',   icon: <SparklesIcon className="w-4 h-4" /> },
   web_gemini:  { label: 'Gemini (Login)',  color: 'bg-blue-600',    icon: <SparklesIcon className="w-4 h-4" /> },
   // The label is the generic one; aiAssistantSubtitle swaps in the provider's own label when it is known.

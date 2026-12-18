@@ -26,6 +26,7 @@ import { AlertIcon, BellOffIcon, KeyIcon, MonitorIcon, PluginIcon, RefreshIcon, 
 import { useInAppNotifyStore } from '@/store/chat/inAppNotifyStore';
 import { summarizeInAppNotify } from '@/lib/chat/notifications/inAppNotify';
 import FeatureLauncherPanel from './FeatureLauncherPanel';
+import GlobalAICopilotDrawer from '@/components/ai/GlobalAICopilotDrawer';
 import LanguagePicker from '@/components/common/i18n/LanguagePicker';
 import MobileSyncButton from './MobileSyncButton';
 import FacebookSyncButton from './FacebookSyncButton';
@@ -58,6 +59,7 @@ export default function TopBar() {
   })));
   const [resyncing, setResyncing] = useState(false);
   const [featurePanelOpen, setFeaturePanelOpen] = useState(false);
+  const [globalAiOpen, setGlobalAiOpen] = useState(false);
   const [lockScreenEnabled, setLockScreenEnabled] = useState(false);
 
   // More dropdown (guide + bug report + font size)
@@ -909,6 +911,19 @@ export default function TopBar() {
           )}
         </div>
 
+        {/* Global AI Hub button — available on every screen */}
+        <button
+          onClick={() => setGlobalAiOpen((v) => !v)}
+          className={`h-7 px-2.5 mx-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition-colors border ${
+            globalAiOpen
+              ? 'bg-purple-600 border-purple-500 text-white'
+              : 'border-purple-500/35 bg-purple-500/10 text-purple-400 hover:bg-purple-500/20'
+          }`}
+          title={tr('Zago AI Hub — Đăng nhập Claude / Gemini / Codex / API & Trợ lý AI toàn hệ thống')}
+        >
+          ✨ AI Hub
+        </button>
+
         {/* Theme toggle */}
         <button
           onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
@@ -1139,6 +1154,7 @@ export default function TopBar() {
         )}
       </div>
       {featurePanelOpen && <FeatureLauncherPanel onClose={() => setFeaturePanelOpen(false)} />}
+      <GlobalAICopilotDrawer open={globalAiOpen} onClose={() => setGlobalAiOpen(false)} />
     </div>
     </>
   );

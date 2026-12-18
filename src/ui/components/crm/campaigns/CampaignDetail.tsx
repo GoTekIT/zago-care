@@ -167,16 +167,18 @@ function EngagementTile({ label, percent, count, base, barClass }: {
   );
 }
 
-const ContactRow = React.memo(function ContactRow({ contact, engagementLevel, removable, disabled, onRemove }: {
+const ContactRow = React.memo(function ContactRow({ contact, engagementLevel, removable, disabled, onRemove, onRetry }: {
   contact: any;
   /** Sent contacts: the highest effectiveness level (replied / seen / received) instead of the "Đã gửi" (Sent) label. */
   engagementLevel?: EngagementLevel | null;
   removable: boolean;
   disabled: boolean;
   onRemove: (contactId: string) => void;
+  onRetry?: (contactId: string) => void;
 }) {
   const status = contactStatusOf(contact.status);
   const partialError = partialFailureOf(contact);
+  const canRetry = (status === 'failed' || Boolean(partialError)) && Boolean(onRetry);
   const meta = status === 'sent' && engagementLevel
     ? ENGAGEMENT_LEVEL_META[engagementLevel]
     : partialError ? CONTACT_PARTIAL_META : CONTACT_STATUS_META[status];
@@ -199,9 +201,20 @@ const ContactRow = React.memo(function ContactRow({ contact, engagementLevel, re
         <Badge size="sm" variant={meta.tone} dot className={status === 'sending' ? 'animate-pulse' : undefined}>{meta.label}</Badge>
         {contact.sent_at > 0 && <span className="text-[11px] tabular-nums text-subtle-foreground">{formatSentAt(contact.sent_at)}</span>}
       </div>
+      {canRetry && (
+        <button
+          type="button"
+          onClick={() => onRetry?.(contact.contact_id)}
+          disabled={disabled}
+          title={tr('Đưa liên hệ này vào hàng chờ và gửi lại ngay')}
+          className="shrink-0 rounded-md border border-blue-500/35 bg-blue-500/10 px-2 py-1 text-[11px] font-medium text-blue-400 hover:bg-blue-500/20 disabled:pointer-events-none disabled:opacity-40"
+        >
+          🔁 {tr('Gửi lại')}
+        </button>
+      )}
       {removable && (
         <button type="button" onClick={() => onRemove(contact.contact_id)} disabled={disabled}
-          aria-label={tr('Xoá khỏi chiến dịch')} title={tr('Xoá khỏi chiến dịch')}
+          aria-label={tr('Bỏ qua / Xoá khỏi chiến dịch')} title={tr('Bỏ qua / Xoá khỏi chiến dịch')}
           className="shrink-0 rounded-md p-1.5 text-subtle-foreground opacity-0 transition hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100 disabled:pointer-events-none">
           <TrashIcon className="h-3.5 w-3.5" />
         </button>
@@ -219,6 +232,8 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
   const [showTargetSelector, setShowTargetSelector] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [resettingLimit, setResettingLimit] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<ContactFilter>('all');
   const [visibleCount, setVisibleCount] = useState(CONTACT_PAGE);
@@ -498,6 +513,40 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
     await loadContacts();
   };
 
+  const handleRetryContacts = useCallback(async (contactIds?: string[]) => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      await DataAccessor.retryFailedContacts({
+        zaloId,
+        campaignId: campaign.id,
+        contactIds,
+        autoStart: true,
+      });
+      await loadContacts();
+    } finally {
+      setRetrying(false);
+    }
+  }, [zaloId, campaign.id, retrying, loadContacts]);
+
+  const handleResetLimitAndContinue = useCallback(async () => {
+    if (resettingLimit) return;
+    setResettingLimit(true);
+    try {
+      await DataAccessor.resetRateLimit({
+        zaloId,
+        campaignId: campaign.id,
+        resumeCampaigns: true,
+      });
+      if (status !== 'active') {
+        onStatusChange(campaign.id, 'active');
+      }
+      await loadContacts();
+    } finally {
+      setResettingLimit(false);
+    }
+  }, [zaloId, campaign.id, resettingLimit, status, onStatusChange, loadContacts]);
+
   // ── Render ────────────────────────────────────────────────────────────────
   const renderContactList = () => {
     if (!contactsReady) {
@@ -536,7 +585,8 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
       <>
         <ul className="divide-y divide-border/60">
           {visible.map(c => (
-            <ContactRow key={c.id ?? c.contact_id} contact={c} removable={editable} disabled={deleting} onRemove={handleDeleteContact}
+            <ContactRow key={c.id ?? c.contact_id} contact={c} removable={editable} disabled={deleting || retrying} onRemove={handleDeleteContact}
+              onRetry={(cid) => { void handleRetryContacts([cid]); }}
               engagementLevel={engagementView ? engagementLevelOf(engagementView.byContact.get(String(c.contact_id))) : null} />
           ))}
         </ul>
@@ -598,7 +648,19 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
               {campaign.created_at > 0 && <span className="text-subtle-foreground">{trx('Tạo {{v1}}', { v1: formatDay(campaign.created_at) })}</span>}
             </div>
           </div>
-          <div className="flex flex-shrink-0 items-center gap-2">
+          <div className="flex flex-shrink-0 flex-wrap items-center gap-2">
+            {(autoStopped || dailyLimitReached || status === 'paused') && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={resettingLimit}
+                onClick={() => void handleResetLimitAndContinue()}
+                className="border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/15"
+                title="Reset toàn bộ giới hạn ngày/giờ/cooldown của chiến dịch này và chạy tiếp ngay"
+              >
+                {resettingLimit ? '...' : '⚡ Reset giới hạn & Tiếp tục'}
+              </Button>
+            )}
             {editable && onUpdate && (
               <Button variant="outline" size="sm" leftIcon={<EditIcon className="h-4 w-4" />} onClick={() => setShowEdit(true)}>{tr('Sửa')}</Button>
             )}
@@ -717,7 +779,19 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
           <header className="flex items-center gap-2 border-b border-border px-4 py-2.5">
             <h4 className="truncate text-sm font-semibold text-foreground">{tr('Danh sách liên hệ')}</h4>
             <Badge size="sm" className="shrink-0">{(contactsReady ? contacts.length : stats.total).toLocaleString(appLocale())}</Badge>
-            <div className="flex flex-1 items-center justify-end gap-1">
+            <div className="flex flex-1 items-center justify-end gap-1.5">
+              {contactsReady && (stats.failed > 0 || stats.partial > 0) && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={retrying}
+                  onClick={() => void handleRetryContacts(undefined)}
+                  className="h-8 border-blue-500/40 bg-blue-500/10 text-blue-400 hover:bg-blue-500/20 text-xs shrink-0"
+                  title="Đưa tất cả liên hệ lỗi về hàng chờ, reset giới hạn và gửi lại ngay"
+                >
+                  {retrying ? '⏳ Đang gửi lại...' : `🔁 Gửi lại lỗi (${stats.failed + stats.partial})`}
+                </Button>
+              )}
               {contactsReady && contacts.length > 0 && (
                 <Tooltip content={tr('Xuất danh sách ra file CSV')}>
                   <Button variant="ghost" size="icon" aria-label={tr('Xuất danh sách ra file CSV')} onClick={handleExport}

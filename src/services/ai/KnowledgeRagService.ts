@@ -400,11 +400,12 @@ class KnowledgeRagService {
                     });
                 }
 
-                const resp = await aiSvc.chatWithMessages(assistant.id, chatMessages, {
-                    maxTokens: 900,
-                    temperature: 0.4,
-                    origin: { feature: 'suggestions', accountId: zaloId, threadId },
-                });
+                const resp = await aiSvc.chatRaw(
+                    assistant.id,
+                    chatMessages,
+                    { maxTokens: 900, temperature: 0.4 },
+                    { feature: 'suggestions', accountId: zaloId, threadId },
+                );
                 const drafts = parseDraftsFromLlm(resp?.result || '');
                 if (drafts.length > 0) {
                     return {

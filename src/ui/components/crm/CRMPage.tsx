@@ -980,7 +980,29 @@ export default function CRMPage() {
 
         </div>
 
-        <QueueStatusBar status={queueStatus} onOpenLimits={() => store.setTab('limits')} />
+        <QueueStatusBar
+          status={queueStatus}
+          onOpenLimits={() => store.setTab('limits')}
+          onResetLimits={activeAccountId ? () => {
+            void DataAccessor.resetRateLimit({ zaloId: activeAccountId, resumeCampaigns: true })
+              .then(() => DataAccessor.getQueueStatus({ zaloId: activeAccountId }))
+              .then((res: any) => {
+                if (res?.success && res.status) {
+                  store.updateQueueStatus(activeAccountId, {
+                    running: res.status.running,
+                    tokens: res.status.tokens,
+                    maxTokens: res.status.maxTokens ?? 60,
+                    lastSentAt: res.status.lastSentAt,
+                    dailyPaused: res.status.dailyPaused,
+                    activeThreads: res.status.activeThreads,
+                    activeCampaigns: res.status.activeCampaigns,
+                  });
+                }
+                showNotification(tr('⚡ Đã reset giới hạn & tiếp tục chạy chiến dịch ngay!'), 'success');
+              })
+              .catch(() => {});
+          } : undefined}
+        />
       </div>
 
       {/* Bulk action bar */}

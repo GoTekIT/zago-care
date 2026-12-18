@@ -655,5 +655,128 @@ export function registerAIAssistantIpc(): void {
       return { success: false, message: e.message };
     }
   });
+
+  // ─── System-wide AI Assistant (used across Dashboard, CRM Campaigns, Analytics, Chat, ERP) ─
+  ipcMain.handle('ai:system:ask', async (_e, params: {
+    prompt: string;
+    assistantId?: string;
+    context?: string;
+    useRag?: boolean;
+    history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:system:ask', params, { timeoutMs: 60_000 });
+      const aiSvc = AIAssistantService.getInstance();
+      const assistant =
+        (params.assistantId && aiSvc.getAssistant(params.assistantId)) ||
+        aiSvc.getDefaultAssistant() ||
+        aiSvc.listAssistants().find((a: any) => a.enabled);
+      if (!assistant || !assistant.enabled) {
+        return {
+          success: false,
+          error: tr('Chưa có Trợ lý AI nào đang bật. Hãy đăng nhập Claude / Gemini / Codex hoặc thêm API Model trong tab "Tài khoản AI".'),
+        };
+      }
+
+      const ragSnippets = params.useRag !== false
+        ? KnowledgeRagService.getInstance().retrieveForQuery(params.prompt || '', { topK: 3, maxChars: 2400, assistantId: assistant.id })
+        : [];
+      const ragBlock = ragSnippets.length > 0
+        ? '\n\nKHO TRI THỨC & TRÍ NHỚ AI ĐÃ HỌC:\n' + ragSnippets.map((s, i) => `[${i + 1}] ${s.title}: ${s.excerpt}`).join('\n')
+        : '';
+
+      const systemPrompt =
+        `Bạn là Trợ lý AI vận hành toàn hệ thống Zago Care (Zalo / Facebook / Telegram CRM, chiến dịch, CSKH, phân tích số liệu).\n` +
+        `Trả lời ngắn gọn, thực chiến, bằng tiếng Việt.` +
+        (params.context ? `\nBối cảnh trang hiện tại: ${params.context}` : '') +
+        ragBlock;
+
+      const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+        { role: 'system', content: systemPrompt },
+        ...((params.history || []).slice(-10).map((m) => ({ role: m.role, content: String(m.content || '').slice(0, 2000) }))),
+        { role: 'user', content: String(params.prompt || '').trim() },
+      ];
+
+      const resp = await aiSvc.chatRaw(assistant.id, messages, {
+        maxTokens: 1400,
+        temperature: 0.5,
+      });
+      return {
+        success: true,
+        result: resp.result,
+        assistantName: assistant.name,
+        platform: assistant.platform,
+        model: assistant.model,
+        sources: ragSnippets,
+      };
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  });
+
+  ipcMain.handle('ai:system:generateCampaignVariants', async (_e, params: {
+    goal: string;
+    currentText?: string;
+    count?: number;
+    assistantId?: string;
+  }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:system:generateCampaignVariants', params, { timeoutMs: 60_000 });
+      const aiSvc = AIAssistantService.getInstance();
+      const assistant =
+        (params.assistantId && aiSvc.getAssistant(params.assistantId)) ||
+        aiSvc.getDefaultAssistant() ||
+        aiSvc.listAssistants().find((a: any) => a.enabled);
+      if (!assistant || !assistant.enabled) {
+        return {
+          success: false,
+          variants: [],
+          followup: '',
+          error: tr('Chưa có Trợ lý AI nào đang bật. Hãy bấm nút "✨ AI Hub" trên thanh tiêu đề để đăng nhập Claude / Gemini / Codex hoặc nhập API key.'),
+        };
+      }
+
+      const count = Math.max(1, Math.min(5, Number(params.count) || 3));
+      const ragSnippets = KnowledgeRagService.getInstance().retrieveForQuery(
+        `${params.goal || ''} ${params.currentText || ''}`,
+        { topK: 3, maxChars: 2000, assistantId: assistant.id },
+      );
+      const kbText = ragSnippets.length > 0
+        ? `\nThông tin nội bộ liên quan:\n${ragSnippets.map((s) => `- ${s.title}: ${s.excerpt}`).join('\n')}`
+        : '';
+
+      const prompt =
+        `Viết ${count} biến thể tin nhắn Zalo CSKH/bán hàng tự nhiên, thân thiện, tránh từ ngữ bị đánh spam, có chèn biến {name} để cá nhân hóa, cộng thêm 1 tin nhắn Follow-up nhắc lại sau 24 giờ.\n` +
+        `Mục tiêu chiến dịch: ${params.goal || 'Giới thiệu dịch vụ / chăm sóc khách hàng'}\n` +
+        (params.currentText?.trim() ? `Nội dung gốc cần viết lại đa dạng:\n${params.currentText.trim()}\n` : '') +
+        kbText +
+        `\n\nCHỈ trả về JSON hợp lệ theo cấu trúc: {"variants":["biến thể 1","biến thể 2",...],"followup":"tin nhắn follow-up sau 24h"}`;
+
+      const resp = await aiSvc.chatRaw(
+        assistant.id,
+        [
+          { role: 'system', content: 'Bạn là chuyên gia copywriting Zalo CRM chống spam. Chỉ trả về JSON hợp lệ.' },
+          { role: 'user', content: prompt },
+        ],
+        { maxTokens: 1400, temperature: 0.7 },
+      );
+      const raw = String(resp.result || '').trim();
+      const s = raw.indexOf('{');
+      const e = raw.lastIndexOf('}');
+      if (s !== -1 && e > s) {
+        try {
+          const parsed = JSON.parse(raw.slice(s, e + 1));
+          const variants = Array.isArray(parsed.variants) ? parsed.variants.map((v: any) => String(v || '').trim()).filter(Boolean) : [];
+          const followup = String(parsed.followup || '').trim();
+          if (variants.length > 0) {
+            return { success: true, variants, followup, assistantName: assistant.name };
+          }
+        } catch {}
+      }
+      return { success: true, variants: [raw], followup: '', assistantName: assistant.name };
+    } catch (e: any) {
+      return { success: false, variants: [], followup: '', error: e?.message || String(e) };
+    }
+  });
 }
 

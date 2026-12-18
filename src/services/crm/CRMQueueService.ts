@@ -57,6 +57,8 @@ class CRMQueueService {
     private lastRefillAt: Map<string, number> = new Map();
     // Daily limit tracking: campaignId → paused due to daily limit
     private dailyPausedCampaigns: Map<number, boolean> = new Map();
+    // Manual override: campaignId → timestamp until which daily limit & daily start time are bypassed ("Reset giới hạn & Tiếp tục ngay")
+    private dailyLimitBypassUntil: Map<number, number> = new Map();
     // Auto-stop "Mai gửi tiếp" (Resume tomorrow): one timer for the campaign that needs to run again soonest (all accounts)
     private autoResumeTimer: ReturnType<typeof setTimeout> | null = null;
     // Multi-account rotation & failover state
@@ -419,7 +421,120 @@ class CRMQueueService {
         this.busySlotsByCampaign.delete(campaignId);
         this.inFlightByCampaign.delete(campaignId);
         this.dailyPausedCampaigns.delete(campaignId);
+        this.dailyLimitBypassUntil.delete(campaignId);
         this.rotationCursorByCampaign.delete(campaignId);
+    }
+
+    /**
+     * Immediately reset rate limits / cooldowns / hourly tokens / daily pauses for an account (or specific campaign)
+     * and resume execution right away without waiting for hourly or midnight reset.
+     */
+    public resetLimitsAndResume(params: {
+        zaloId: string;
+        limitId?: number;
+        campaignId?: number;
+        resumeCampaigns?: boolean;
+    }): { resolvedCount: number; resumedCampaigns: number; tokens: number } {
+        const { zaloId, limitId, campaignId, resumeCampaigns = true } = params;
+        const db = DatabaseService.getInstance();
+        const now = Date.now();
+
+        // 1. Refill hourly token bucket to full capacity & clear account cooldown
+        this.tokens.set(zaloId, this.MAX_TOKENS);
+        this.lastRefillAt.set(zaloId, now);
+        this.accountCooldownUntil.delete(zaloId);
+        this.dailyPausedByAccount.set(zaloId, false);
+
+        // End of local day for manual daily-limit bypass
+        const endOfDay = new Date(now);
+        endOfDay.setHours(23, 59, 59, 999);
+        const bypassUntil = endOfDay.getTime();
+
+        // 2. Resolve DB platform_rate_limits records
+        const resolvedCount = db.resolvePlatformRateLimits(zaloId, { limitId, campaignId });
+
+        // 3. Clear campaign cooldowns, bypass today's daily limit, and resume paused/auto-stopped campaigns if requested
+        let resumedCampaigns = 0;
+        const allCampaigns = db.getCRMCampaigns(zaloId) || [];
+        const targetCampaigns = campaignId
+            ? allCampaigns.filter((c) => c.id === campaignId)
+            : allCampaigns;
+
+        for (const c of targetCampaigns) {
+            if (!c.id) continue;
+            // Clear rotation pool cooldowns
+            for (const accId of this.getRotationPool(c)) {
+                this.accountCooldownUntil.delete(accId);
+            }
+            this.dailyPausedCampaigns.delete(c.id);
+            this.dailyLimitBypassUntil.set(c.id, bypassUntil);
+            // Zero out thread wait slots so next dispatch fires immediately
+            const slots = this.campaignSlotReadyAt.get(c.id);
+            if (slots) slots.fill(0);
+
+            if (resumeCampaigns) {
+                const hasPending = (Number(c.pending_count) || 0) > 0;
+                const isAutoStopped = Boolean(c.auto_stop_reason) || (Number(c.auto_resume_at) || 0) > 0;
+                if (c.status === 'active') {
+                    db.clearCampaignAutoStop(c.id);
+                } else if (hasPending && (c.status === 'paused' && (isAutoStopped || Boolean(campaignId)))) {
+                    db.clearCampaignAutoStop(c.id);
+                    db.updateCRMCampaignStatus(c.id, 'active');
+                    resumedCampaigns++;
+                    EventBroadcaster.emit('crm:campaignChanged', { action: 'status', ownerZaloId: zaloId, campaignId: c.id, status: 'active' });
+                }
+            }
+        }
+        db.save();
+
+        // 4. Wake dispatcher immediately if any active campaign exists
+        const hasActive = db.hasActiveCampaigns(zaloId);
+        if (hasActive) {
+            this.startForAccount(zaloId);
+        }
+        this.broadcastStatus(zaloId, hasActive ? 'running' : 'reset');
+        EventBroadcaster.emit('crm:rateLimitHit', { zaloId, resolved: true, limitId: limitId ?? null, campaignId: campaignId ?? null });
+        Logger.log(`[CRMQueue] ⚡ Manual limit reset for ${zaloId} (resolved=${resolvedCount}, resumedCampaigns=${resumedCampaigns}, tokens=${this.MAX_TOKENS})`);
+        return { resolvedCount, resumedCampaigns, tokens: this.MAX_TOKENS };
+    }
+
+    /**
+     * Re-queue failed (or specific) contacts of a campaign back to 'pending', reset any blocking limits,
+     * and optionally start/resume the campaign immediately.
+     */
+    public retryFailedContacts(params: {
+        zaloId: string;
+        campaignId: number;
+        contactIds?: string[];
+        autoStart?: boolean;
+    }): { retried: number; started: boolean } {
+        const { zaloId, campaignId, contactIds, autoStart = true } = params;
+        const db = DatabaseService.getInstance();
+        const campaign = db.getCRMCampaign(campaignId);
+        if (!campaign) return { retried: 0, started: false };
+
+        const retried = db.retryFailedCampaignContacts(campaignId, contactIds);
+        if (retried === 0) return { retried: 0, started: false };
+
+        db.clearCampaignAutoStop(campaignId);
+        // Clear any cooldowns & bypass daily limit so retry starts immediately
+        this.resetLimitsAndResume({ zaloId, campaignId, resumeCampaigns: false });
+
+        let started = false;
+        if (autoStart) {
+            if (campaign.status !== 'active') {
+                db.updateCRMCampaignStatus(campaignId, 'active');
+                db.save();
+            }
+            this.startForAccount(zaloId);
+            started = true;
+            EventBroadcaster.emit('crm:campaignChanged', { action: 'status', ownerZaloId: zaloId, campaignId, status: 'active' });
+        } else {
+            EventBroadcaster.emit('crm:campaignChanged', { action: 'contactsRetried', ownerZaloId: zaloId, campaignId });
+        }
+
+        Logger.log(`[CRMQueue] 🔁 Retried ${retried} failed contact(s) in campaign #${campaignId} (started=${started})`);
+        return { retried, started };
     }
 
     private recordRateLimitHit(params: {
@@ -466,6 +581,13 @@ class CRMQueueService {
     /** Check whether a campaign is currently eligible to launch a contact (daily start time + daily limit). */
     private checkCampaignWindow(campaign: CRMCampaign, db: DatabaseService): 'ok' | 'waiting_for_start_time' | 'daily_limit_reached' {
         const campaignId = campaign.id!;
+
+        // Manual override: user clicked "Reset giới hạn & Tiếp tục ngay" → bypass daily start time & daily limit for today
+        const bypassUntil = this.dailyLimitBypassUntil.get(campaignId) || 0;
+        if (bypassUntil > Date.now()) {
+            this.dailyPausedCampaigns.delete(campaignId);
+            return 'ok';
+        }
 
         // ── Daily start time (independent per campaign) ──
         if (campaign.daily_start_time) {

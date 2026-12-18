@@ -466,6 +466,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getQueueStatus: (params: any) => ipcRenderer.invoke('crm:getQueueStatus', params),
     getRateLimits: (params: any) => ipcRenderer.invoke('crm:getRateLimits', params),
     clearRateLimits: (params: any) => ipcRenderer.invoke('crm:clearRateLimits', params),
+    resetRateLimit: (params: any) => ipcRenderer.invoke('crm:resetRateLimit', params),
+    retryFailedContacts: (params: any) => ipcRenderer.invoke('crm:retryFailedContacts', params),
     precheckPhones: (params: any) => ipcRenderer.invoke('crm:precheckPhones', params),
     cancelPrecheck: (params: any) => ipcRenderer.invoke('crm:cancelPrecheck', params),
     getFollowupCounts: (params: any) => ipcRenderer.invoke('crm:getFollowupCounts', params),
@@ -670,6 +672,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     learningPromoteToKb:     (params: any) => ipcRenderer.invoke('ai:learning:promoteToKb', params),
     learningProposeActions:  (params?: any) => ipcRenderer.invoke('ai:learning:proposeActions', params || {}),
     learningApplyProposal:   (params: any) => ipcRenderer.invoke('ai:learning:applyProposal', params),
+    systemAsk:               (params: any) => ipcRenderer.invoke('ai:system:ask', params),
+    generateCampaignVariants:(params: any) => ipcRenderer.invoke('ai:system:generateCampaignVariants', params),
   },
 
   // ─── Team Collaboration & Lark SLA/KPI Alerts ─────────────────────

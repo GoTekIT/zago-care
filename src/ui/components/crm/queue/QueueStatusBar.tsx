@@ -17,9 +17,10 @@ interface QueueStatusBarProps {
   status: QueueStatus | undefined;
   maxTokens?: number;
   onOpenLimits?: () => void;
+  onResetLimits?: () => void;
 }
 
-export default function QueueStatusBar({ status, maxTokens: maxTokensProp = 60, onOpenLimits }: QueueStatusBarProps) {
+export default function QueueStatusBar({ status, maxTokens: maxTokensProp = 60, onOpenLimits, onResetLimits }: QueueStatusBarProps) {
   const [elapsedSec, setElapsedSec] = useState(0);
 
   // Count up seconds since last send
@@ -93,8 +94,18 @@ export default function QueueStatusBar({ status, maxTokens: maxTokensProp = 60, 
         </span>
       )}
 
-      {/* Last sent timestamp + quick link to Platform Limits history */}
-      <div className="ml-auto flex items-center gap-3 flex-shrink-0">
+      {/* Last sent timestamp + quick reset + link to Platform Limits history */}
+      <div className="ml-auto flex items-center gap-2 flex-shrink-0">
+        {onResetLimits && (status.dailyPaused || status.tokens < maxTokens) && (
+          <button
+            type="button"
+            onClick={onResetLimits}
+            className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-400 hover:bg-emerald-500/25 transition-colors"
+            title={tr('Reset hạn mức/giờ (60/60) & giới hạn ngày để tiếp tục chạy ngay không cần chờ')}
+          >
+            ⚡ {tr('Reset & Chạy tiếp')}
+          </button>
+        )}
         {onOpenLimits && (
           <button
             type="button"

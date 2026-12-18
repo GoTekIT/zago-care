@@ -9297,6 +9297,80 @@ class DatabaseService {
         }
     }
 
+    /** Mark one or all active rate limit records as resolved/reset immediately so the user doesn't wait. */
+    public resolvePlatformRateLimits(ownerZaloId: string, opts?: { limitId?: number; campaignId?: number }): number {
+        if (!this.initialized) return 0;
+        try {
+            const now = Date.now();
+            if (opts?.limitId) {
+                const changes = this.runChanges(
+                    `UPDATE platform_rate_limits SET resolved = 1, reset_at = CASE WHEN reset_at > ? THEN ? ELSE reset_at END WHERE id = ? AND owner_zalo_id = ?`,
+                    [now, now, opts.limitId, ownerZaloId],
+                );
+                this.save();
+                return changes;
+            }
+            if (opts?.campaignId) {
+                const changes = this.runChanges(
+                    `UPDATE platform_rate_limits SET resolved = 1, reset_at = CASE WHEN reset_at > ? THEN ? ELSE reset_at END WHERE owner_zalo_id = ? AND campaign_id = ? AND resolved = 0`,
+                    [now, now, ownerZaloId, opts.campaignId],
+                );
+                this.save();
+                return changes;
+            }
+            const changes = this.runChanges(
+                `UPDATE platform_rate_limits SET resolved = 1, reset_at = CASE WHEN reset_at > ? THEN ? ELSE reset_at END WHERE owner_zalo_id = ? AND resolved = 0`,
+                [now, now, ownerZaloId],
+            );
+            this.save();
+            return changes;
+        } catch (err: any) {
+            Logger.error(`[DB] resolvePlatformRateLimits failed: ${err.message}`);
+            return 0;
+        }
+    }
+
+    /** Reset failed (or specific) campaign contacts back to 'pending' so they can be retried immediately. */
+    public retryFailedCampaignContacts(campaignId: number, contactIds?: string[]): number {
+        if (!this.initialized) return 0;
+        try {
+            let changes = 0;
+            if (Array.isArray(contactIds) && contactIds.length > 0) {
+                const clean = Array.from(new Set(contactIds.map(String).filter(Boolean)));
+                if (clean.length === 0) return 0;
+                const placeholders = clean.map(() => '?').join(',');
+                changes = this.runChanges(
+                    `UPDATE crm_campaign_contacts SET status = 'pending', error = '' WHERE campaign_id = ? AND contact_id IN (${placeholders}) AND status != 'sending'`,
+                    [campaignId, ...clean],
+                );
+            } else {
+                changes = this.runChanges(
+                    `UPDATE crm_campaign_contacts SET status = 'pending', error = '' WHERE campaign_id = ? AND (status = 'failed' OR (status = 'sent' AND LENGTH(TRIM(COALESCE(error, ''))) > 0))`,
+                    [campaignId],
+                );
+            }
+            if (changes > 0) this.save();
+            return changes;
+        } catch (err: any) {
+            Logger.error(`[DB] retryFailedCampaignContacts failed: ${err.message}`);
+            return 0;
+        }
+    }
+
+    /** Clear auto-stop flags & consecutive failure streak so a paused/auto-stopped campaign resumes cleanly. */
+    public clearCampaignAutoStop(campaignId: number): void {
+        if (!this.initialized) return;
+        try {
+            this.run(
+                `UPDATE crm_campaigns SET consecutive_failures = 0, auto_stop_reason = '', auto_stopped_at = 0, auto_resume_at = 0, updated_at = ? WHERE id = ?`,
+                [Date.now(), campaignId],
+            );
+            this.save();
+        } catch (err: any) {
+            Logger.error(`[DB] clearCampaignAutoStop failed: ${err.message}`);
+        }
+    }
+
     public getSendLog(ownerZaloId: string, opts: { contactId?: string; campaignId?: number; limit?: number } = {}): CRMSendLog[] {
         if (!this.initialized) return [];
         try {

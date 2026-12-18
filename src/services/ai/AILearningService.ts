@@ -248,7 +248,7 @@ class AILearningService {
                     `CHỈ trả về mảng JSON theo định dạng: [{"topic":"Báo giá|Hỗ trợ kỹ thuật|Tư vấn sản phẩm|Xử lý từ chối|Vận hành CSKH","question":"...","answer":"..."}].\n\n` +
                     transcript;
 
-                const resp = await aiSvc.chatWithMessages(
+                const resp = await aiSvc.chatRaw(
                     assistant.id,
                     [
                         { role: 'system', content: 'Bạn là chuyên gia đào tạo đội ngũ CSKH & Sale. Chỉ trả về JSON hợp lệ.' },
@@ -414,7 +414,7 @@ class AILearningService {
                     `Các loại hỗ trợ: "quick_reply" (payload: {shortcut, message}), "knowledge_doc" (payload: {title, category, content}), "campaign_template" (payload: {name, text, followup_message}), "label" (payload: {name, color, emoji}).\n` +
                     `CHỈ trả về mảng JSON: [{"kind":"...","title":"...","reason":"...","payload":{...}}].\n\n` +
                     summary;
-                const resp = await aiSvc.chatWithMessages(
+                const resp = await aiSvc.chatRaw(
                     assistant.id,
                     [
                         { role: 'system', content: 'Bạn là AI Giám đốc Vận hành CSKH/CRM. Chỉ trả về JSON hợp lệ tiếng Việt.' },
