@@ -20,6 +20,32 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.1.6',
+    date: '12/2026',
+    type: 'patch',
+    highlights: [
+      tr('Sửa lỗi không thể đăng nhập tài khoản AI Google Gemini, Claude, ChatGPT, Codex trong khung nhúng (gỡ bỏ chuỗi `Electron/` khỏi User-Agent và bật popup Google OAuth).'),
+      tr('Thêm nút 1-click "Lấy Key Gemini miễn phí (15s)" mở thẳng Google AI Studio + mặc định model `gemini-2.5-flash` giúp kết nối AI chỉ trong 15 giây.'),
+      tr('Tự động bảo vệ nick Zalo khi dính giới hạn mềm tin nhắn người lạ (3 liên hệ liên tiếp báo "Không thể nhận tin nhắn từ bạn.") → tự tạm dừng 30 phút & tự chuyển sang gửi lời mời kết bạn ở chế độ Hỗn hợp.'),
+    ],
+    changes: [
+      {
+        category: 'fixed',
+        items: [
+          tr('Cấu hình chuẩn Chrome User-Agent & `allowpopups` cho tất cả partition `persist:ai-web-*` (Gemini / Claude / ChatGPT / Codex) để Google OAuth không còn chặn đăng nhập.'),
+          tr('Cập nhật model mặc định API sang `gemini-2.5-flash`, `gpt-4o-mini`, `claude-sonnet-4-20250514`, `deepseek-chat` kèm nút mở trang lấy Key 1-click.'),
+        ],
+      },
+      {
+        category: 'improved',
+        items: [
+          tr('Bổ sung cơ chế phát hiện sớm giới hạn mềm người lạ Zalo (`Không thể nhận tin nhắn từ bạn.` × 3 liên tiếp) giúp dừng chiến dịch kịp thời thay vì bắn lỗi hàng loạt.'),
+          tr('Mở rộng fallback chế độ Hỗn hợp (`isMixedFallbackError`) để tự động gửi lời mời kết bạn khi khách không nhận tin từ người lạ.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.1.5',
     date: '12/2026',
     type: 'minor',

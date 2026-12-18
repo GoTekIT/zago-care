@@ -69,12 +69,17 @@ function ProviderGlyph({ provider }: { provider: string }) {
 }
 
 const QUICK_API_PLATFORMS = [
-    { id: 'openai',     label: 'OpenAI / Codex API', defaultModel: 'gpt-5.4-mini' },
-    { id: 'claude',     label: 'Anthropic Claude API', defaultModel: 'claude-4.6-sonnet-20260301' },
-    { id: 'gemini',     label: 'Google Gemini API', defaultModel: 'gemini-3.5-flash' },
-    { id: 'deepseek',   label: 'DeepSeek API', defaultModel: 'deepseek-flash' },
-    { id: 'openrouter', label: 'OpenRouter API', defaultModel: 'openrouter/auto' },
+    { id: 'gemini',     label: 'Google Gemini API (Miễn phí)', defaultModel: 'gemini-2.5-flash', keyUrl: 'https://aistudio.google.com/apikey' },
+    { id: 'openai',     label: 'OpenAI / Codex API',           defaultModel: 'gpt-4o-mini',      keyUrl: 'https://platform.openai.com/api-keys' },
+    { id: 'claude',     label: 'Anthropic Claude API',         defaultModel: 'claude-sonnet-4-20250514', keyUrl: 'https://console.anthropic.com/settings/keys' },
+    { id: 'deepseek',   label: 'DeepSeek API',                 defaultModel: 'deepseek-chat',    keyUrl: 'https://platform.deepseek.com/api_keys' },
+    { id: 'openrouter', label: 'OpenRouter API',               defaultModel: 'openrouter/auto',  keyUrl: 'https://openrouter.ai/keys' },
 ];
+
+const CLEAN_WEBVIEW_UA = (typeof navigator !== 'undefined' ? navigator.userAgent : '')
+    .replace(/\s*Electron\/[^\s]+/gi, '')
+    .replace(/\s*ZagoCare\/[^\s]+/gi, '')
+    .trim() || 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36';
 
 const PROPOSAL_KIND_LABEL: Record<string, { label: string; tone: string }> = {
     quick_reply: { label: 'Tin nhắn nhanh', tone: 'bg-emerald-500/15 text-emerald-400' },
@@ -104,9 +109,9 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
     const [proposing, setProposing] = useState(false);
     const [appliedIds, setAppliedIds] = useState<Set<string>>(new Set());
 
-    // Quick API model connect state
-    const [apiPlatform, setApiPlatform] = useState('openai');
-    const [apiModel, setApiModel] = useState('gpt-5.4-mini');
+    // Quick API model connect state (default to Gemini Free for fastest 15s onboarding)
+    const [apiPlatform, setApiPlatform] = useState('gemini');
+    const [apiModel, setApiModel] = useState('gemini-2.5-flash');
     const [apiKey, setApiKey] = useState('');
     const [apiBaseUrl, setApiBaseUrl] = useState('');
     const [savingApi, setSavingApi] = useState(false);
@@ -566,6 +571,23 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                     </button>
                                 );
                             })}
+                            {(() => {
+                                const cur = QUICK_API_PLATFORMS.find((p) => p.id === apiPlatform) || QUICK_API_PLATFORMS[0];
+                                return (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const ext = (window as any).electronAPI?.openExternal;
+                                            if (typeof ext === 'function') void ext(cur.keyUrl);
+                                            else window.open(cur.keyUrl, '_blank', 'noopener');
+                                        }}
+                                        className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-blue-500/40 bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 text-[11px] font-semibold"
+                                    >
+                                        <ExternalLinkIcon className="h-3 w-3" />
+                                        Lấy Key {cur.id === 'gemini' ? 'Gemini miễn phí (15s)' : cur.id.toUpperCase()}
+                                    </button>
+                                );
+                            })()}
                         </div>
                         <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
                             <input
@@ -581,10 +603,10 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                     const val = e.target.value;
                                     setApiKey(val);
                                     const t = val.trim();
-                                    if (t.startsWith('sk-ant-')) { setApiPlatform('claude'); setApiModel('claude-4.6-sonnet-20260301'); }
-                                    else if (t.startsWith('AIza')) { setApiPlatform('gemini'); setApiModel('gemini-3.5-flash'); }
+                                    if (t.startsWith('sk-ant-')) { setApiPlatform('claude'); setApiModel('claude-sonnet-4-20250514'); }
+                                    else if (t.startsWith('AIza')) { setApiPlatform('gemini'); setApiModel('gemini-2.5-flash'); }
                                     else if (t.startsWith('sk-or-')) { setApiPlatform('openrouter'); setApiModel('openrouter/auto'); }
-                                    else if (t.startsWith('sk-')) { setApiPlatform('openai'); setApiModel('gpt-5.4-mini'); }
+                                    else if (t.startsWith('sk-')) { setApiPlatform('openai'); setApiModel('gpt-4o-mini'); }
                                 }}
                                 placeholder="Dán API Key (sk-... / sk-ant-... / AIza...)"
                                 className="md:col-span-2 bg-card border border-input rounded-lg px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-blue-500"
@@ -953,11 +975,20 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                     <div className="flex items-center gap-1.5">
                                         <button
                                             type="button"
+                                            onClick={() => void ipc.ai?.webOpenLogin?.(embeddedProvider)}
+                                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-input text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted"
+                                            title="Mở cửa sổ đăng nhập lớn (khuyên dùng nếu cần đăng nhập Google OAuth)"
+                                        >
+                                            <ExternalLinkIcon className="h-3 w-3" />
+                                            Cửa sổ lớn
+                                        </button>
+                                        <button
+                                            type="button"
                                             onClick={() => void ipc.ai?.webOpenExternal?.(embeddedProvider)}
                                             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-input text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted"
                                         >
-                                            <ExternalLinkIcon className="h-3 w-3" />
-                                            Mở trình duyệt máy
+                                            <GlobeIcon className="h-3 w-3" />
+                                            Trình duyệt máy
                                         </button>
                                         <button
                                             type="button"
@@ -979,7 +1010,9 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                 {React.createElement('webview', {
                                     src: targetSession.url,
                                     partition: WEB_PARTITIONS[embeddedProvider] || 'persist:ai-web-chatgpt',
-                                    style: { width: '100%', height: '420px', background: '#fff' },
+                                    useragent: CLEAN_WEBVIEW_UA,
+                                    allowpopups: 'true',
+                                    style: { width: '100%', height: '480px', background: '#fff' },
                                 })}
                             </div>
                         );

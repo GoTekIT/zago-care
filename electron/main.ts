@@ -1857,6 +1857,39 @@ app.whenReady().then(async () => {
     LarkAlertService.getInstance().start();
     AILearningService.getInstance().start();
     AIFollowupService.getInstance().start();
+    try {
+      const AIWebLoginService = require('../src/services/ai/AIWebLoginService').default;
+      const webSvc = AIWebLoginService.getInstance();
+      webSvc.configureWebPartitions();
+      const cleanUA = webSvc.getChromeDesktopUA();
+      app.on('web-contents-created', (_ev, contents) => {
+        if (contents.getType() !== 'webview') return;
+        const ses = contents.session;
+        const storagePath = (ses as any)?.storagePath || '';
+        const isAiWeb = storagePath.includes('ai-web-');
+        if (!isAiWeb) return;
+        contents.setUserAgent(cleanUA);
+        contents.setWindowOpenHandler(({ url }) => {
+          if (/^https?:\/\//i.test(url)) {
+            return {
+              action: 'allow',
+              overrideBrowserWindowOptions: {
+                width: 560,
+                height: 680,
+                autoHideMenuBar: true,
+                webPreferences: {
+                  session: ses,
+                  contextIsolation: true,
+                  nodeIntegration: false,
+                  sandbox: true,
+                },
+              },
+            };
+          }
+          return { action: 'deny' };
+        });
+      });
+    } catch {}
   }, 3000);
   // Initialize ERP Calendar reminders scheduler
   setTimeout(() => {

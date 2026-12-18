@@ -65,6 +65,8 @@ class CRMQueueService {
     private accountCooldownUntil: Map<string, number> = new Map();
     private rotationCursorByCampaign: Map<number, number> = new Map();
     private failoverAttemptsByContact: Map<number, number> = new Map();
+    /** Tracks consecutive "Không thể nhận tin nhắn từ bạn." errors per (zaloId:campaignId) to detect Zalo soft-throttle early. */
+    private strangerSoftBlockStreak: Map<string, number> = new Map();
     // Auto follow-up drip scheduler
     private followupTimer: ReturnType<typeof setInterval> | null = null;
     private followupRunning = false;
@@ -486,6 +488,11 @@ class CRMQueueService {
             }
         }
         db.save();
+
+        // Clear any consecutive stranger soft-throttle streak for this account
+        for (const k of Array.from(this.strangerSoftBlockStreak.keys())) {
+            if (k.startsWith(`${zaloId}:`)) this.strangerSoftBlockStreak.delete(k);
+        }
 
         // 4. Wake dispatcher immediately if any active campaign exists
         const hasActive = db.hasActiveCampaigns(zaloId);
@@ -1475,6 +1482,50 @@ class CRMQueueService {
      * Consecutive send-error streak of contacts (shared/crm/campaignAutoStop): error +1, a successful send resets it to 0.
      */
     private trackFailureStreak(zaloId: string, campaignId: number, campaign: CRMCampaign | null, outcome: StreakOutcome): void {
+        // Early protection against Zalo stranger soft-throttle ("Không thể nhận tin nhắn từ bạn." x3 in a row):
+        // Prevents burning through 10+ contacts when Zalo temporarily throttles stranger messages on a single account.
+        const softKey = `${zaloId}:${campaignId}`;
+        if (!outcome.failed) {
+            this.strangerSoftBlockStreak.delete(softKey);
+        } else if (isZaloStrangerSoftThrottle(outcome.error)) {
+            const nextSoft = (this.strangerSoftBlockStreak.get(softKey) || 0) + 1;
+            this.strangerSoftBlockStreak.set(softKey, nextSoft);
+            if (nextSoft >= 3) {
+                this.strangerSoftBlockStreak.delete(softKey);
+                try {
+                    const db = DatabaseService.getInstance();
+                    const reason = tr('Zalo đang giới hạn mềm tin nhắn tới người lạ (3 liên hệ liên tiếp báo "Không thể nhận tin nhắn từ bạn."). Đã tự tạm dừng để bảo vệ nick — hãy chờ ~30 phút, chuyển sang chế độ Hỗn hợp (Nhắn tin + Kết bạn), hoặc bật Luân phiên nhiều nick Zalo.');
+                    const resumeAt = Date.now() + 30 * 60 * 1000;
+                    if (db.autoStopCRMCampaign(campaignId, reason, resumeAt)) {
+                        db.save();
+                        Logger.warn(`[CRMQueue] 🛡️ Campaign ${campaignId} auto-paused on Zalo stranger soft-throttle (3 consecutive "Không thể nhận tin nhắn từ bạn.")`);
+                        EventBroadcaster.emit('crm:campaignChanged', { action: 'status', ownerZaloId: zaloId, campaignId, status: 'paused' });
+                        EventBroadcaster.emit('crm:campaignAutoStopped', {
+                            zaloId, campaignId, name: campaign?.name || '', failures: nextSoft, reason, strangersOnly: true, resumeAt,
+                        });
+                        this.recordRateLimitHit({
+                            zaloId,
+                            channel: (campaign as any)?.channel || db.getAccountChannel(zaloId) || 'zalo',
+                            limit_type: 'zalo_stranger_limit',
+                            scope: 'campaign',
+                            campaign_id: campaignId,
+                            campaign_name: campaign?.name || '',
+                            message: reason,
+                            reset_at: resumeAt,
+                            reset_exact: 0,
+                        });
+                        this.checkAndStopIfIdle(zaloId);
+                        this.scheduleAutoResume();
+                        return;
+                    }
+                } catch (err: any) {
+                    Logger.warn(`[CRMQueue] strangerSoftBlockStreak auto-stop error: ${err?.message || err}`);
+                }
+            }
+        } else {
+            this.strangerSoftBlockStreak.delete(softKey);
+        }
+
         if (!outcome.counted) return;
         try {
             const db = DatabaseService.getInstance();
@@ -1626,6 +1677,12 @@ type StreakOutcome = { failed: boolean; error?: string; counted: boolean; strang
 
 export default CRMQueueService;
 
+/** Detects Zalo's account-level soft throttle error for stranger messages. */
+function isZaloStrangerSoftThrottle(errMsg?: string): boolean {
+    const lower = String(errMsg || '').toLowerCase();
+    return lower.includes('không thể nhận tin nhắn từ bạn');
+}
+
 /**
  * Check whether a message send error is because the user blocks strangers.
  * If so → the mixed mode falls back to sending a friend request.
@@ -1639,6 +1696,7 @@ function isMixedFallbackError(err: any): boolean {
         msg.includes('chặn') ||
         msg.includes('bạn bè') ||
         msg.includes('không thể gửi') ||
+        msg.includes('không thể nhận tin nhắn') ||
         msg.includes('không hợp lệ') ||
         msg.includes('stranger') ||
         msg.includes('not friend') ||

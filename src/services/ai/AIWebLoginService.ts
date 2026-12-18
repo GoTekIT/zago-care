@@ -121,6 +121,41 @@ class AIWebLoginService {
     private runnerIdleTimers: Map<WebAIProvider, ReturnType<typeof setTimeout>> = new Map();
     private busyProviders: Set<WebAIProvider> = new Set();
     private cloudflareCooldownUntil: Map<WebAIProvider, number> = new Map();
+    private partitionsConfigured = false;
+
+    /**
+     * Configure all persist:ai-web-* Electron partitions with a genuine Chrome Desktop User-Agent
+     * (no Electron/ or ZagoCare/ token) so Google OAuth (Gemini), Claude, ChatGPT, and Codex
+     * do not reject embedded <webview> or login windows.
+     */
+    public configureWebPartitions(): void {
+        if (this.partitionsConfigured) return;
+        this.partitionsConfigured = true;
+        try {
+            const major = CHROME_VERSION.split('.')[0] || '138';
+            const cleanSecChUa = `"Google Chrome";v="${major}", "Chromium";v="${major}", "Not/A)Brand";v="24"`;
+            for (const cfg of Object.values(WEB_AI_PROVIDERS)) {
+                const ses = session.fromPartition(cfg.partition);
+                ses.setUserAgent(CHROME_DESKTOP_UA);
+                ses.webRequest.onBeforeSendHeaders((details, callback) => {
+                    const headers = { ...details.requestHeaders };
+                    headers['User-Agent'] = CHROME_DESKTOP_UA;
+                    if (headers['sec-ch-ua'] || headers['Sec-CH-UA']) {
+                        headers['sec-ch-ua'] = cleanSecChUa;
+                        delete headers['Sec-CH-UA'];
+                    }
+                    callback({ requestHeaders: headers });
+                });
+            }
+            Logger.log(`[AIWebLogin] Configured ${Object.keys(WEB_AI_PROVIDERS).length} AI web partitions with Chrome/${CHROME_VERSION} UA`);
+        } catch (err: any) {
+            Logger.warn(`[AIWebLogin] configureWebPartitions error: ${err?.message || err}`);
+        }
+    }
+
+    public getChromeDesktopUA(): string {
+        return CHROME_DESKTOP_UA;
+    }
 
     public isProviderInCooldown(provider: WebAIProvider): boolean {
         const until = this.cloudflareCooldownUntil.get(provider) || 0;
@@ -285,6 +320,7 @@ class AIWebLoginService {
             return { success: true };
         }
 
+        this.configureWebPartitions();
         const ses = session.fromPartition(cfg.partition);
         ses.setUserAgent(CHROME_DESKTOP_UA);
 
@@ -303,6 +339,26 @@ class AIWebLoginService {
 
         this.loginWindows.set(provider, win);
         win.webContents.setUserAgent(CHROME_DESKTOP_UA);
+        // Allow Google / Apple / Microsoft / OpenAI OAuth popups inside the same partition with clean Chrome UA
+        win.webContents.setWindowOpenHandler(({ url }) => {
+            if (/^https?:\/\//i.test(url)) {
+                return {
+                    action: 'allow',
+                    overrideBrowserWindowOptions: {
+                        width: 560,
+                        height: 680,
+                        autoHideMenuBar: true,
+                        webPreferences: {
+                            partition: cfg.partition,
+                            contextIsolation: true,
+                            nodeIntegration: false,
+                            sandbox: true,
+                        },
+                    },
+                };
+            }
+            return { action: 'deny' };
+        });
 
         const tryDetect = async () => {
             if (win.isDestroyed()) return;
