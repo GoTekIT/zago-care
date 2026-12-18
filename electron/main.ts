@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, protocol, net, Notification, safeStorage, powerMonitor, webContents } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell, Tray, Menu, nativeImage, protocol, net, Notification, safeStorage, powerMonitor, webContents } from 'electron';
 // Public API v1: record every IPC handler so the API/plugins call the same logic as the UI (must come before the IPC imports).
 import { ipcHandlerRegistry } from './ipc/handlerRegistry';
 import * as path from 'path';
