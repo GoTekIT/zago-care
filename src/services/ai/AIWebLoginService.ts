@@ -571,8 +571,21 @@ class AIWebLoginService {
                 this.runnerWindows.set(provider, win);
             }
 
-            await win.loadURL(provider === 'codex' ? 'https://chatgpt.com/' : cfg.url, { userAgent: CHROME_DESKTOP_UA });
-            await new Promise((r) => setTimeout(r, 2600));
+            const targetUrl =
+                (provider === 'chatgpt' || provider === 'codex')
+                    ? (model && model !== 'auto' ? `https://chatgpt.com/?model=${encodeURIComponent(model)}` : 'https://chatgpt.com/')
+                    : cfg.url;
+
+            const currentUrl = win.webContents.getURL() || '';
+            const alreadyOnHost =
+                (provider === 'claude' && currentUrl.startsWith('https://claude.ai')) ||
+                (provider === 'gemini' && currentUrl.startsWith('https://gemini.google.com')) ||
+                ((provider === 'chatgpt' || provider === 'codex') && currentUrl.startsWith('https://chatgpt.com') && (!model || model === 'auto' || currentUrl.includes(`model=${encodeURIComponent(model)}`)));
+
+            if (!alreadyOnHost || provider === 'claude' || provider === 'chatgpt' || provider === 'codex') {
+                await win.loadURL(targetUrl, { userAgent: CHROME_DESKTOP_UA });
+                await new Promise((r) => setTimeout(r, 2400));
+            }
 
             // Check if the page redirected to login or human verification; if so, ask user directly
             const pageState = await win.webContents.executeJavaScript(`
@@ -602,7 +615,7 @@ class AIWebLoginService {
                 .join('\n\n')
                 .slice(0, 12_000);
 
-            const replyText = await this.submitPromptInWindow(provider, win, combinedPrompt);
+            const replyText = await this.submitPromptInWindow(provider, win, combinedPrompt, model);
             if (!replyText.trim()) {
                 throw new Error(`${cfg.label} không trả về nội dung. Hãy mở cửa sổ đăng nhập để kiểm tra hạn mức tài khoản.`);
             }
@@ -621,123 +634,197 @@ class AIWebLoginService {
         }
     }
 
-    private async submitPromptInWindow(provider: WebAIProvider, win: BrowserWindow, prompt: string): Promise<string> {
+    /** 1-click live test to verify that a logged-in Claude / Gemini / Codex / ChatGPT account responds. */
+    public async testWebSession(provider: WebAIProvider): Promise<{
+        success: boolean;
+        latencyMs: number;
+        model: string;
+        sample?: string;
+        error?: string;
+    }> {
+        const started = Date.now();
+        const persisted = this.readPersistedState()[provider];
+        const model = persisted?.selectedModel || WEB_AI_PROVIDERS[provider]?.defaultModels[0]?.id || 'auto';
+        try {
+            const resp = await this.completeViaWebSession(provider, model, [
+                { role: 'user', content: 'Trả lời ngắn gọn bằng tiếng Việt đúng 1 câu: "Kết nối AI Zago Care thành công!"' },
+            ]);
+            return {
+                success: true,
+                latencyMs: Date.now() - started,
+                model: resp.model || model,
+                sample: resp.result.slice(0, 160),
+            };
+        } catch (err: any) {
+            return {
+                success: false,
+                latencyMs: Date.now() - started,
+                model,
+                error: err?.message || String(err),
+            };
+        }
+    }
+
+    private async submitPromptInWindow(provider: WebAIProvider, win: BrowserWindow, prompt: string, model?: string): Promise<string> {
         const serializedPrompt = JSON.stringify(prompt);
+        const serializedModel = JSON.stringify(model || 'auto');
+        // Helper snippet injected into all providers so ProseMirror / Quill / Angular editors reliably register input
+        const insertHelper = `
+            const setEditorText = (el, text) => {
+                el.focus();
+                if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+                    const proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+                    if (proto && proto.set) proto.set.call(el, text);
+                    else el.value = text;
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    return;
+                }
+                try {
+                    const sel = window.getSelection();
+                    const range = document.createRange();
+                    range.selectNodeContents(el);
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                    const ok = document.execCommand('insertText', false, text);
+                    if (!ok || !(el.innerText || '').trim()) {
+                        el.textContent = text;
+                        el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+                    }
+                } catch {
+                    el.textContent = text;
+                    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+                }
+            };
+        `;
+
+        const chatgptLikeScript = `
+            (async () => {
+                ${insertHelper}
+                const promptText = ${serializedPrompt};
+                const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+                let input = null;
+                for (let i = 0; i < 25; i++) {
+                    input = document.querySelector('#prompt-textarea, div.ProseMirror[contenteditable="true"], textarea[data-id], div[contenteditable="true"][id="prompt-textarea"]');
+                    if (input) break;
+                    await wait(400);
+                }
+                if (!input) throw new Error('Không tìm thấy ô nhập liệu ChatGPT/Codex (hãy mở cửa sổ đăng nhập để kiểm tra)');
+                const beforeCount = document.querySelectorAll('[data-message-author-role="assistant"]').length;
+                setEditorText(input, promptText);
+                await wait(450);
+                const sendBtn = document.querySelector('button[data-testid="send-button"], button[aria-label*="Send"], button[aria-label*="Gửi"]');
+                if (sendBtn && !sendBtn.disabled) sendBtn.click();
+                else input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+
+                let lastText = '';
+                let stableTicks = 0;
+                for (let i = 0; i < 100; i++) {
+                    await wait(700);
+                    const nodes = document.querySelectorAll('[data-message-author-role="assistant"]');
+                    const stopBtn = document.querySelector('button[data-testid="stop-button"], button[aria-label*="Stop"]');
+                    if (nodes.length > beforeCount) {
+                        const target = nodes[nodes.length - 1];
+                        const md = target.querySelector('.markdown') || target;
+                        const txt = (md.innerText || '').trim();
+                        if (txt && txt === lastText && !stopBtn) {
+                            stableTicks++;
+                            if (stableTicks >= 2) return txt;
+                        } else {
+                            lastText = txt;
+                            stableTicks = 0;
+                        }
+                    }
+                }
+                return lastText;
+            })();
+        `;
+
         const scriptByProvider: Record<WebAIProvider, string> = {
-            codex: `
-                (async () => {
-                    const promptText = ${serializedPrompt};
-                    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-                    let input = null;
-                    for (let i = 0; i < 20; i++) {
-                        input = document.querySelector('#prompt-textarea, textarea[data-id], div[contenteditable="true"][id="prompt-textarea"]');
-                        if (input) break;
-                        await wait(400);
-                    }
-                    if (!input) throw new Error('Không tìm thấy ô nhập liệu Codex/ChatGPT');
-                    const beforeCount = document.querySelectorAll('[data-message-author-role="assistant"]').length;
-                    input.focus();
-                    if (input.tagName === 'TEXTAREA') {
-                        input.value = promptText;
-                        input.dispatchEvent(new Event('input', { bubbles: true }));
-                    } else {
-                        input.innerText = promptText;
-                        input.dispatchEvent(new InputEvent('input', { bubbles: true, data: promptText }));
-                    }
-                    await wait(350);
-                    const sendBtn = document.querySelector('button[data-testid="send-button"], button[aria-label*="Send"]');
-                    if (sendBtn && !sendBtn.disabled) sendBtn.click();
-                    else input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
-
-                    let lastText = '';
-                    let stableTicks = 0;
-                    for (let i = 0; i < 90; i++) {
-                        await wait(700);
-                        const nodes = document.querySelectorAll('[data-message-author-role="assistant"]');
-                        const stopBtn = document.querySelector('button[data-testid="stop-button"], button[aria-label*="Stop"]');
-                        if (nodes.length > beforeCount) {
-                            const txt = (nodes[nodes.length - 1].innerText || '').trim();
-                            if (txt && txt === lastText && !stopBtn) {
-                                stableTicks++;
-                                if (stableTicks >= 2) return txt;
-                            } else {
-                                lastText = txt;
-                                stableTicks = 0;
-                            }
-                        }
-                    }
-                    return lastText;
-                })();
-            `,
-            chatgpt: `
-                (async () => {
-                    const promptText = ${serializedPrompt};
-                    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-                    let input = null;
-                    for (let i = 0; i < 20; i++) {
-                        input = document.querySelector('#prompt-textarea, textarea[data-id], div[contenteditable="true"][id="prompt-textarea"]');
-                        if (input) break;
-                        await wait(400);
-                    }
-                    if (!input) throw new Error('Không tìm thấy ô nhập liệu ChatGPT');
-                    const beforeCount = document.querySelectorAll('[data-message-author-role="assistant"]').length;
-                    input.focus();
-                    if (input.tagName === 'TEXTAREA') {
-                        input.value = promptText;
-                        input.dispatchEvent(new Event('input', { bubbles: true }));
-                    } else {
-                        input.innerText = promptText;
-                        input.dispatchEvent(new InputEvent('input', { bubbles: true, data: promptText }));
-                    }
-                    await wait(350);
-                    const sendBtn = document.querySelector('button[data-testid="send-button"], button[aria-label*="Send"]');
-                    if (sendBtn && !sendBtn.disabled) sendBtn.click();
-                    else input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
-
-                    let lastText = '';
-                    let stableTicks = 0;
-                    for (let i = 0; i < 90; i++) {
-                        await wait(700);
-                        const nodes = document.querySelectorAll('[data-message-author-role="assistant"]');
-                        const stopBtn = document.querySelector('button[data-testid="stop-button"], button[aria-label*="Stop"]');
-                        if (nodes.length > beforeCount) {
-                            const txt = (nodes[nodes.length - 1].innerText || '').trim();
-                            if (txt && txt === lastText && !stopBtn) {
-                                stableTicks++;
-                                if (stableTicks >= 2) return txt;
-                            } else {
-                                lastText = txt;
-                                stableTicks = 0;
-                            }
-                        }
-                    }
-                    return lastText;
-                })();
-            `,
+            codex: chatgptLikeScript,
+            chatgpt: chatgptLikeScript,
             claude: `
                 (async () => {
+                    ${insertHelper}
                     const promptText = ${serializedPrompt};
+                    const chosenModel = ${serializedModel};
                     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+                    // Fast-path: same-origin authenticated Claude conversation API inside logged-in session
+                    try {
+                        const orgRes = await fetch('/api/organizations', { credentials: 'include' });
+                        if (orgRes.ok) {
+                            const orgs = await orgRes.json();
+                            const orgId = Array.isArray(orgs) && orgs[0]?.uuid ? orgs[0].uuid : '';
+                            if (orgId) {
+                                const convUuid = (crypto.randomUUID ? crypto.randomUUID() : ('zago-' + Date.now()));
+                                const createRes = await fetch('/api/organizations/' + orgId + '/chat_conversations', {
+                                    method: 'POST',
+                                    credentials: 'include',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ uuid: convUuid, name: '' }),
+                                });
+                                if (createRes.ok) {
+                                    const bodyObj = { prompt: promptText, timezone: 'Asia/Ho_Chi_Minh', attachments: [], files: [] };
+                                    if (chosenModel && chosenModel !== 'auto' && /^claude-/i.test(chosenModel)) {
+                                        bodyObj.model = chosenModel;
+                                    }
+                                    const compRes = await fetch('/api/organizations/' + orgId + '/chat_conversations/' + convUuid + '/completion', {
+                                        method: 'POST',
+                                        credentials: 'include',
+                                        headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+                                        body: JSON.stringify(bodyObj),
+                                    });
+                                    if (compRes.ok && compRes.body) {
+                                        const reader = compRes.body.getReader();
+                                        const decoder = new TextDecoder();
+                                        let buf = '';
+                                        let out = '';
+                                        while (true) {
+                                            const { done, value } = await reader.read();
+                                            if (done) break;
+                                            buf += decoder.decode(value, { stream: true });
+                                            const lines = buf.split('\\n');
+                                            buf = lines.pop() || '';
+                                            for (const line of lines) {
+                                                const trimmed = line.trim();
+                                                if (!trimmed.startsWith('data:')) continue;
+                                                const jsonStr = trimmed.slice(5).trim();
+                                                if (!jsonStr || jsonStr === '[DONE]') continue;
+                                                try {
+                                                    const ev = JSON.parse(jsonStr);
+                                                    if (typeof ev.completion === 'string') out += ev.completion;
+                                                    else if (ev.delta?.text) out += ev.delta.text;
+                                                } catch {}
+                                            }
+                                        }
+                                        // Clean up temporary conversation in background
+                                        fetch('/api/organizations/' + orgId + '/chat_conversations/' + convUuid, { method: 'DELETE', credentials: 'include' }).catch(() => {});
+                                        if (out.trim()) return out.trim();
+                                    }
+                                }
+                            }
+                        }
+                    } catch {}
+
+                    // DOM fallback
                     let input = null;
-                    for (let i = 0; i < 20; i++) {
+                    for (let i = 0; i < 25; i++) {
                         input = document.querySelector('div.ProseMirror[contenteditable="true"], div[contenteditable="true"]');
                         if (input) break;
                         await wait(400);
                     }
-                    if (!input) throw new Error('Không tìm thấy ô nhập liệu Claude');
+                    if (!input) throw new Error('Không tìm thấy ô nhập liệu Claude (hãy mở cửa sổ đăng nhập để kiểm tra)');
                     const getReplies = () => Array.from(document.querySelectorAll('[data-is-streaming], .font-claude-message, .font-claude-response'));
                     const beforeCount = getReplies().length;
-                    input.focus();
-                    input.innerText = promptText;
-                    input.dispatchEvent(new InputEvent('input', { bubbles: true, data: promptText }));
-                    await wait(350);
+                    setEditorText(input, promptText);
+                    await wait(450);
                     const sendBtn = document.querySelector('button[aria-label*="Send"], button[type="submit"]');
                     if (sendBtn && !sendBtn.disabled) sendBtn.click();
                     else input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
 
                     let lastText = '';
                     let stableTicks = 0;
-                    for (let i = 0; i < 90; i++) {
+                    for (let i = 0; i < 100; i++) {
                         await wait(700);
                         const nodes = getReplies();
                         const streaming = document.querySelector('[data-is-streaming="true"], button[aria-label*="Stop"]');
@@ -757,28 +844,27 @@ class AIWebLoginService {
             `,
             gemini: `
                 (async () => {
+                    ${insertHelper}
                     const promptText = ${serializedPrompt};
                     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
                     let input = null;
-                    for (let i = 0; i < 20; i++) {
+                    for (let i = 0; i < 25; i++) {
                         input = document.querySelector('.ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"], div[role="textbox"]');
                         if (input) break;
                         await wait(400);
                     }
-                    if (!input) throw new Error('Không tìm thấy ô nhập liệu Gemini');
-                    const getReplies = () => Array.from(document.querySelectorAll('model-response, message-content, .model-response-text'));
+                    if (!input) throw new Error('Không tìm thấy ô nhập liệu Gemini (hãy mở cửa sổ đăng nhập để kiểm tra)');
+                    const getReplies = () => Array.from(document.querySelectorAll('model-response .markdown, model-response message-content, .model-response-text, model-response'));
                     const beforeCount = getReplies().length;
-                    input.focus();
-                    input.innerText = promptText;
-                    input.dispatchEvent(new InputEvent('input', { bubbles: true, data: promptText }));
-                    await wait(350);
-                    const sendBtn = document.querySelector('button[aria-label*="Send"], button[aria-label*="Gửi"], .send-button');
+                    setEditorText(input, promptText);
+                    await wait(450);
+                    const sendBtn = document.querySelector('button[aria-label*="Send"], button[aria-label*="Gửi"], button.send-button');
                     if (sendBtn && !sendBtn.disabled) sendBtn.click();
                     else input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
 
                     let lastText = '';
                     let stableTicks = 0;
-                    for (let i = 0; i < 90; i++) {
+                    for (let i = 0; i < 100; i++) {
                         await wait(700);
                         const nodes = getReplies();
                         const stopBtn = document.querySelector('button[aria-label*="Stop"], button[aria-label*="Dừng"]');

@@ -442,6 +442,256 @@ class KnowledgeRagService {
             error: 'Chưa có tài liệu khớp trong Kho tri thức và chưa cấu hình Trợ lý AI. Hãy thêm tài liệu vào Kho tri thức hoặc bật Trợ lý AI trong Cài đặt.',
         };
     }
+
+    /**
+     * Automatic Conversation Context Analyzer & Staff Coach:
+     * Reads last 15 messages + customer profile + CRM notes + labels + recent campaign sends + RAG/learned memories,
+     * then analyzes customer intent, buying stage, sentiment, staff coaching advice, suggested label, and 3 contextual replies.
+     */
+    public async analyzeConversationContext(params: {
+        zaloId: string;
+        threadId: string;
+        assistantId?: string;
+    }): Promise<{
+        success: boolean;
+        intent: string;
+        stage: string;
+        sentiment: 'positive' | 'neutral' | 'hesitant' | 'urgent';
+        sentimentLabel: string;
+        summary: string;
+        staffAdvice: string;
+        suggestedLabel: string;
+        drafts: string[];
+        sources: RagRetrievedSnippet[];
+        customerQuestion: string;
+        usedAi: boolean;
+        assistantName?: string;
+        error?: string;
+    }> {
+        const { zaloId, threadId, assistantId } = params;
+        const db = DatabaseService.getInstance();
+
+        // 1. Gather full context from SQLite (messages, contact profile, notes, labels, campaign history)
+        let recentMsgs: Array<{ is_sent: number; content: string; sender_name: string; timestamp: number }> = [];
+        try {
+            const rows = (db as any).query(
+                `SELECT is_sent, content, sender_name, timestamp FROM messages
+                 WHERE owner_zalo_id = ? AND CAST(thread_id AS TEXT) = ?
+                   AND LENGTH(TRIM(COALESCE(content, ''))) > 0
+                 ORDER BY timestamp DESC, id DESC LIMIT 15`,
+                [zaloId, String(threadId)],
+            ) as any[];
+            recentMsgs = (rows || []).reverse().map((r) => ({
+                is_sent: Number(r.is_sent) || 0,
+                content: String(r.content || '').trim(),
+                sender_name: String(r.sender_name || ''),
+                timestamp: Number(r.timestamp) || 0,
+            }));
+        } catch {}
+
+        let contactProfile: any = null;
+        let crmNotes: string[] = [];
+        let localLabels: string[] = [];
+        let recentCampaigns: string[] = [];
+
+        try { contactProfile = db.getContactById(zaloId, String(threadId)); } catch {}
+        try {
+            const notes = db.getCRMNotes(zaloId, String(threadId)) || [];
+            crmNotes = notes.slice(0, 4).map((n: any) => String(n.content || '').trim()).filter(Boolean);
+        } catch {}
+        try {
+            const lblRows = (db as any).query(
+                `SELECT l.name FROM local_label_threads lt
+                 JOIN local_labels l ON l.id = lt.label_id
+                 WHERE lt.owner_zalo_id = ? AND CAST(lt.thread_id AS TEXT) = ?`,
+                [zaloId, String(threadId)],
+            ) as any[];
+            localLabels = (lblRows || []).map((r) => String(r.name || '')).filter(Boolean);
+        } catch {}
+        try {
+            const campRows = (db as any).query(
+                `SELECT message, sent_at FROM crm_send_log
+                 WHERE owner_zalo_id = ? AND contact_id = ? AND status = 'sent'
+                 ORDER BY sent_at DESC LIMIT 2`,
+                [zaloId, String(threadId)],
+            ) as any[];
+            recentCampaigns = (campRows || []).map((r) => String(r.message || '').slice(0, 140)).filter(Boolean);
+        } catch {}
+
+        const customerMsgs = recentMsgs.filter((m) => m.is_sent === 0).map((m) => m.content);
+        const lastCustomerQuestion = customerMsgs[customerMsgs.length - 1] || recentMsgs[recentMsgs.length - 1]?.content || '';
+        const queryText = customerMsgs.slice(-3).join(' ') || lastCustomerQuestion;
+
+        // 2. Resolve active AI assistant (Web Login Claude/Gemini/Codex/ChatGPT OR API Model)
+        let assistant: any = null;
+        try {
+            const AIAssistantService = require('./AIAssistantService').default;
+            const aiSvc = AIAssistantService.getInstance();
+            if (assistantId) {
+                const f = aiSvc.getAssistant(assistantId);
+                if (f?.enabled) assistant = f;
+            }
+            if (!assistant && zaloId) {
+                const mapped = aiSvc.getAccountAssistant(zaloId);
+                if (mapped) {
+                    const f = aiSvc.getAssistant(mapped);
+                    if (f?.enabled) assistant = f;
+                }
+            }
+            if (!assistant) {
+                const def = aiSvc.getDefaultAssistant();
+                if (def?.enabled) assistant = def;
+            }
+            if (!assistant) {
+                assistant = aiSvc.listAssistants().find((a: any) => a.enabled) || null;
+            }
+        } catch {}
+
+        // 3. Retrieve matching RAG Knowledge Base + Learned Operational Memories
+        const sources = this.retrieveForQuery(queryText, { topK: 3, maxChars: 2400, assistantId: assistant?.id });
+
+        // 4. Deep AI context analysis when an assistant is enabled
+        if (assistant && recentMsgs.length > 0) {
+            try {
+                const AIAssistantService = require('./AIAssistantService').default;
+                const aiSvc = AIAssistantService.getInstance();
+
+                const profileLines = [
+                    contactProfile?.alias || contactProfile?.display_name ? `Khách hàng: ${contactProfile.alias || contactProfile.display_name}` : '',
+                    contactProfile?.phone ? `SĐT: ${contactProfile.phone}` : '',
+                    localLabels.length ? `Nhãn hiện tại: ${localLabels.join(', ')}` : '',
+                    crmNotes.length ? `Ghi chú CRM: ${crmNotes.join(' | ')}` : '',
+                    recentCampaigns.length ? `Chiến dịch vừa gửi khách: ${recentCampaigns.join(' | ')}` : '',
+                ].filter(Boolean).join('\n');
+
+                const kbBlock = sources.length > 0
+                    ? `\nKHO TRI THỨC & TRÍ NHỚ ĐÃ HỌC (bám sát số liệu/chính sách tại đây):\n` +
+                      sources.map((s, idx) => `[${idx + 1}] ${s.title}: ${s.excerpt}`).join('\n')
+                    : '';
+
+                const transcript = recentMsgs
+                    .map((m) => `${m.is_sent ? 'Nhân viên' : 'Khách'}: ${m.content.slice(0, 350)}`)
+                    .join('\n');
+
+                const systemPrompt =
+                    `Bạn là Trợ lý AI Phân tích Ngữ cảnh & Huấn luyện Nhân sự CSKH/Sale của Zago Care.\n` +
+                    `Hãy đọc toàn bộ hồ sơ khách + hội thoại + Kho tri thức rồi trả về DUY NHẤT một JSON hợp lệ (không markdown) với cấu trúc:\n` +
+                    `{\n` +
+                    `  "intent": "Ý định ngắn gọn (VD: Hỏi báo giá / Cần tư vấn gói / Chê giá cao / Chốt đơn / Hỗ trợ lỗi)",\n` +
+                    `  "stage": "Mới tiếp cận | Đang tìm hiểu | Cân nhắc / So sánh | Sẵn sàng chốt | Khách cũ / Bảo hành",\n` +
+                    `  "sentiment": "positive | neutral | hesitant | urgent",\n` +
+                    `  "sentimentLabel": "Tích cực | Trung tính | Đang băn khoăn | Gấp / Không hài lòng",\n` +
+                    `  "summary": "Tóm tắt 1-2 câu về nhu cầu hiện tại của khách",\n` +
+                    `  "staffAdvice": "Hướng dẫn thực chiến 1-2 câu cho nhân sự: nên nói gì tiếp theo, cần xin thông tin gì để chốt",\n` +
+                    `  "suggestedLabel": "Gợi ý 1 nhãn nên gắn (VD: Khách nóng - Báo giá)",\n` +
+                    `  "drafts": ["Câu trả lời gợi ý 1", "Câu trả lời gợi ý 2", "Câu trả lời gợi ý 3"]\n` +
+                    `}`;
+
+                const userContent = `${profileLines ? `[HỒ SƠ CRM]\n${profileLines}\n\n` : ''}[HỘI THOẠI GẦN NHẤT]\n${transcript}${kbBlock}`;
+                const resp = await aiSvc.chatRaw(
+                    assistant.id,
+                    [
+                        { role: 'system', content: systemPrompt },
+                        { role: 'user', content: userContent },
+                    ],
+                    { maxTokens: 1100, temperature: 0.3 },
+                    { feature: 'suggestions', accountId: zaloId, threadId },
+                );
+                const raw = String(resp?.result || '').trim();
+                const sIdx = raw.indexOf('{');
+                const eIdx = raw.lastIndexOf('}');
+                if (sIdx !== -1 && eIdx > sIdx) {
+                    const parsed = JSON.parse(raw.slice(sIdx, eIdx + 1));
+                    const drafts = Array.isArray(parsed.drafts)
+                        ? parsed.drafts.map((d: any) => String(d || '').trim()).filter(Boolean).slice(0, 3)
+                        : [];
+                    const rawSent = String(parsed.sentiment || 'neutral');
+                    const sentiment: 'positive' | 'neutral' | 'hesitant' | 'urgent' =
+                        rawSent === 'positive' || rawSent === 'hesitant' || rawSent === 'urgent' ? rawSent : 'neutral';
+                    return {
+                        success: true,
+                        intent: String(parsed.intent || 'Tư vấn khách hàng'),
+                        stage: String(parsed.stage || 'Đang tìm hiểu'),
+                        sentiment,
+                        sentimentLabel: String(parsed.sentimentLabel || (sentiment === 'positive' ? 'Tích cực' : sentiment === 'urgent' ? 'Gấp / Cần xử lý ngay' : sentiment === 'hesitant' ? 'Đang băn khoăn' : 'Trung tính')),
+                        summary: String(parsed.summary || ''),
+                        staffAdvice: String(parsed.staffAdvice || ''),
+                        suggestedLabel: String(parsed.suggestedLabel || ''),
+                        drafts,
+                        sources,
+                        customerQuestion: lastCustomerQuestion,
+                        usedAi: true,
+                        assistantName: assistant.name,
+                    };
+                }
+            } catch (err: any) {
+                Logger.warn(`[KnowledgeRag] analyzeConversationContext AI fallback: ${err?.message || err}`);
+            }
+        }
+
+        // 5. Instant local Vietnamese contextual heuristic (works 100% offline / zero latency when no AI connected)
+        const folded = foldSearchText(queryText);
+        let intent = 'Trao đổi / Tìm hiểu chung';
+        let stage = 'Đang tìm hiểu';
+        let sentiment: 'positive' | 'neutral' | 'hesitant' | 'urgent' = 'neutral';
+        let sentimentLabel = 'Trung tính';
+        let staffAdvice = 'Hỏi ngắn nhu cầu cụ thể của khách và gửi thông tin trọng tâm kèm câu hỏi mở để dẫn dắt chốt.';
+        let suggestedLabel = 'Đang tư vấn';
+
+        if (/(gia|bao gia|bao nhieu|chi phi|phi|goi)/.test(folded)) {
+            intent = 'Hỏi báo giá / Gói dịch vụ';
+            stage = 'Cân nhắc / So sánh';
+            staffAdvice = 'Gửi báo giá rõ ràng kèm 2–3 quyền lợi nổi bật, sau đó hỏi quy mô/nhu cầu để đề xuất gói sát nhất.';
+            suggestedLabel = 'Quan tâm báo giá';
+        } else if (/(chot|dang ky|chuyen khoan|stk|mua|trien khai|dat hang)/.test(folded)) {
+            intent = 'Sẵn sàng chốt đơn / Đăng ký';
+            stage = 'Sẵn sàng chốt';
+            sentiment = 'positive';
+            sentimentLabel = 'Tích cực';
+            staffAdvice = 'Gửi ngay thông tin thanh toán / bước khởi tạo và xác nhận thời gian bàn giao để chốt nhanh!';
+            suggestedLabel = 'Khách nóng - Chốt đơn';
+        } else if (/(dat qua|gia cao|suy nghi|de xem|chua can|ban)/.test(folded)) {
+            intent = 'Đang băn khoăn / So sánh giá';
+            stage = 'Cân nhắc / So sánh';
+            sentiment = 'hesitant';
+            sentimentLabel = 'Đang băn khoăn';
+            staffAdvice = 'Đồng cảm, nhấn mạnh ROI/ưu đãi hiện có hoặc đề xuất dùng thử / gói nhỏ để hạ rào cản.';
+            suggestedLabel = 'Cần Follow-up';
+        } else if (/(loi|khong duoc|hong|cham|bao hanh|ho tro|gap|buc)/.test(folded)) {
+            intent = 'Cần hỗ trợ kỹ thuật / Xử lý gấp';
+            stage = 'Khách cũ / Bảo hành';
+            sentiment = 'urgent';
+            sentimentLabel = 'Cần ưu tiên xử lý';
+            staffAdvice = 'Xác nhận đã tiếp nhận ngay, xin ảnh chụp/mã lỗi cụ thể và hẹn mốc thời gian xử lý rõ ràng.';
+            suggestedLabel = 'Hỗ trợ kỹ thuật';
+        }
+
+        const drafts = sources.length > 0
+            ? sources.map((s) => `Dạ em gửi anh/chị thông tin về ${s.title} ạ:\n${s.excerpt.trim()}`)
+            : lastCustomerQuestion
+                ? [
+                    'Dạ em đã nhận được tin nhắn của anh/chị ạ. Em xin phép tư vấn chi tiết ngay để anh/chị dễ lựa chọn nhé!',
+                    'Dạ anh/chị cho em hỏi thêm nhu cầu cụ thể để bên em gửi đúng phương án & ưu đãi tốt nhất ạ?',
+                ]
+                : [];
+
+        return {
+            success: true,
+            intent,
+            stage,
+            sentiment,
+            sentimentLabel,
+            summary: lastCustomerQuestion
+                ? `Khách vừa nhắn: "${lastCustomerQuestion.slice(0, 120)}${lastCustomerQuestion.length > 120 ? '...' : ''}"`
+                : 'Chưa có tin nhắn gần đây từ khách hàng.',
+            staffAdvice,
+            suggestedLabel,
+            drafts,
+            sources,
+            customerQuestion: lastCustomerQuestion,
+            usedAi: false,
+        };
+    }
 }
 
 export default KnowledgeRagService;

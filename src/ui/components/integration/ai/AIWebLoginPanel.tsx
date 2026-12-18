@@ -154,6 +154,20 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
         }
     };
 
+    const handleTestWebSession = async (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => {
+        setBusyProvider(provider);
+        try {
+            const res = await ipc.ai?.webTestSession?.(provider);
+            if (res?.success) {
+                flash(`✅ ${PROVIDER_STYLE[provider].title} hoạt động tốt (${res.latencyMs}ms · model: ${res.model}): "${res.sample}"`);
+            } else {
+                flash(`⚠️ ${PROVIDER_STYLE[provider].title} chưa phản hồi: ${res?.error || 'Kiểm tra lại đăng nhập'}`);
+            }
+        } finally {
+            setBusyProvider(null);
+        }
+    };
+
     const handleQuickSaveApiModel = async () => {
         if (!apiKey.trim() || savingApi) return;
         setSavingApi(true);
@@ -333,6 +347,15 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                                     className="flex-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium disabled:opacity-50"
                                                 >
                                                     ✨ Dùng làm Trợ lý AI
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={isBusy}
+                                                    onClick={() => void handleTestWebSession(s.provider)}
+                                                    title="Gửi câu kiểm tra trực tiếp để xác nhận tài khoản AI đang phản hồi thật"
+                                                    className="px-2 py-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 text-[11px] font-medium text-emerald-400 hover:bg-emerald-500/20 disabled:opacity-50"
+                                                >
+                                                    {isBusy ? '...' : '🧪 Thử'}
                                                 </button>
                                                 <button
                                                     type="button"

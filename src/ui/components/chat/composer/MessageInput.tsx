@@ -36,6 +36,7 @@ import { Spinner } from '@/components/common/PageLoading';
 import AccountAssignmentPopup from './AccountAssignmentPopup';
 import AiSuggestionMenu from './AiSuggestionMenu';
 import RagCopilotButton from './RagCopilotButton';
+import ChatContextCoachBar from './ChatContextCoachBar';
 import {SendCardModal} from '../groups/GroupModals';
 import {CreatePollDialog} from '../polls/CreatePollDialog';
 import {NoteViewModal} from '../groups/NoteViewModal';
@@ -3233,6 +3234,23 @@ export default function MessageInput() {
             ✕
           </button>
         </div>
+      )}
+
+      {/* Auto Context Analyzer & Staff Coaching bar */}
+      {!commentMode && activeAccountId && activeThreadId && (
+        <ChatContextCoachBar
+          zaloId={activeAccountId}
+          threadId={activeThreadId}
+          onInsertDraft={(draft) => {
+            const el = textareaRef.current;
+            if (el) {
+              el.innerText = draft;
+              el.focus();
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            setText(draft);
+          }}
+        />
       )}
 
       {/* Reply preview */}

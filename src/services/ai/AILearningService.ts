@@ -94,7 +94,7 @@ class AILearningService {
         if (this.started) return;
         this.started = true;
 
-        // Continuously learn from real staff replies to customer questions
+        // Continuously learn from real staff replies to customer questions (Zalo / Telegram)
         EventBroadcaster.onBeforeSend('event:message', (payload: any) => {
             try {
                 if (!this.isAutoLearnEnabled()) return;
@@ -110,7 +110,21 @@ class AILearningService {
             } catch {}
         });
 
-        Logger.log('[AILearning] Started continuous operational learning engine');
+        // Continuously learn from Facebook staff replies too
+        EventBroadcaster.onBeforeSend('fb:onMessage', (payload: any) => {
+            try {
+                if (!this.isAutoLearnEnabled()) return;
+                const accountId = String(payload?.fbAccountId || payload?.accountId || payload?.zaloId || '');
+                const msg = payload?.message || payload;
+                if (!accountId || !msg || (!msg.isSelf && !msg.is_sent)) return;
+                const threadId = String(msg.threadId || msg.thread_id || '');
+                const replyText = String(msg.content || msg.body || msg.text || '').trim();
+                if (!threadId || replyText.length < 18) return;
+                this.learnFromStaffReply(accountId, threadId, replyText);
+            } catch {}
+        });
+
+        Logger.log('[AILearning] Started continuous multi-channel operational learning engine');
     }
 
     /** Learn a Q&A pair when a human staff member replies to a recent customer question. */
@@ -586,6 +600,179 @@ class AILearningService {
         } catch (err: any) {
             return { success: false, message: err?.message || String(err) };
         }
+    }
+
+    /**
+     * AI Operational Analysis & Staff Coaching across the whole system:
+     * Analyzes 7-day messaging volume, overdue SLA leads, campaign success/error breakdown,
+     * and learned customer topics/objections to coach staff & managers on what to optimize immediately.
+     */
+    public async generateStaffOperationalCoaching(zaloId?: string): Promise<{
+        success: boolean;
+        usedAi: boolean;
+        assistantName?: string;
+        metrics: {
+            days: number;
+            incoming7d: number;
+            outgoing7d: number;
+            overdueSlaCount: number;
+            campaignSent7d: number;
+            campaignFailed7d: number;
+            learnedMemories: number;
+            topTopics: Array<{ topic: string; count: number }>;
+            topErrors: Array<{ error: string; count: number }>;
+        };
+        summary: string;
+        strengths: string[];
+        bottlenecks: string[];
+        coachingTips: string[];
+        priorityActions: string[];
+    }> {
+        const db = DatabaseService.getInstance();
+        const since7d = Date.now() - 7 * 24 * 60 * 60 * 1000;
+        const stats = this.getLearningStats();
+
+        let incoming7d = 0;
+        let outgoing7d = 0;
+        let campaignSent7d = 0;
+        let campaignFailed7d = 0;
+        let topErrors: Array<{ error: string; count: number }> = [];
+        let overdueSlaCount = 0;
+
+        try {
+            const msgRow = (db as any).queryOne(
+                zaloId
+                    ? `SELECT SUM(CASE WHEN is_sent=0 THEN 1 ELSE 0 END) AS inc, SUM(CASE WHEN is_sent=1 THEN 1 ELSE 0 END) AS outc FROM messages WHERE owner_zalo_id=? AND timestamp>=?`
+                    : `SELECT SUM(CASE WHEN is_sent=0 THEN 1 ELSE 0 END) AS inc, SUM(CASE WHEN is_sent=1 THEN 1 ELSE 0 END) AS outc FROM messages WHERE timestamp>=?`,
+                zaloId ? [zaloId, since7d] : [since7d],
+            );
+            incoming7d = Number(msgRow?.inc) || 0;
+            outgoing7d = Number(msgRow?.outc) || 0;
+        } catch {}
+
+        try {
+            const campRow = (db as any).queryOne(
+                zaloId
+                    ? `SELECT SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) AS s, SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS f FROM crm_send_log WHERE owner_zalo_id=? AND sent_at>=?`
+                    : `SELECT SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) AS s, SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS f FROM crm_send_log WHERE sent_at>=?`,
+                zaloId ? [zaloId, since7d] : [since7d],
+            );
+            campaignSent7d = Number(campRow?.s) || 0;
+            campaignFailed7d = Number(campRow?.f) || 0;
+
+            const errRows = (db as any).query(
+                zaloId
+                    ? `SELECT error, COUNT(*) AS cnt FROM crm_send_log WHERE owner_zalo_id=? AND status='failed' AND sent_at>=? AND LENGTH(TRIM(COALESCE(error,'')))>0 GROUP BY error ORDER BY cnt DESC LIMIT 5`
+                    : `SELECT error, COUNT(*) AS cnt FROM crm_send_log WHERE status='failed' AND sent_at>=? AND LENGTH(TRIM(COALESCE(error,'')))>0 GROUP BY error ORDER BY cnt DESC LIMIT 5`,
+                zaloId ? [zaloId, since7d] : [since7d],
+            ) as any[];
+            topErrors = (errRows || []).map((r) => ({ error: String(r.error || '').slice(0, 100), count: Number(r.cnt) || 0 }));
+        } catch {}
+
+        try {
+            const LarkAlertService = require('../notifications/LarkAlertService').default;
+            overdueSlaCount = LarkAlertService.getInstance().getOverdueSlaThreads(10).length;
+        } catch {}
+
+        const metrics = {
+            days: 7,
+            incoming7d,
+            outgoing7d,
+            overdueSlaCount,
+            campaignSent7d,
+            campaignFailed7d,
+            learnedMemories: stats.totalMemories,
+            topTopics: stats.topTopics,
+            topErrors,
+        };
+
+        // Try AI deep operational analysis first
+        try {
+            const AIAssistantService = require('./AIAssistantService').default;
+            const aiSvc = AIAssistantService.getInstance();
+            const assistant = aiSvc.getDefaultAssistant() || aiSvc.listAssistants().find((a: any) => a.enabled);
+            if (assistant?.enabled) {
+                const prompt =
+                    `Dựa trên dữ liệu vận hành thực tế 7 ngày qua của đội ngũ Sale/CSKH trên Zago Care:\n` +
+                    `- Tin nhắn khách đến: ${incoming7d} | Nhân sự trả lời: ${outgoing7d}\n` +
+                    `- Hội thoại đang chờ quá 10 phút (SLA): ${overdueSlaCount}\n` +
+                    `- Chiến dịch CRM: ${campaignSent7d} gửi thành công, ${campaignFailed7d} lỗi\n` +
+                    `- Top lỗi chiến dịch: ${topErrors.map((e) => `${e.error} (${e.count})`).join('; ') || 'Không có'}\n` +
+                    `- Top chủ đề khách hỏi nhiều nhất (AI tự học): ${stats.topTopics.map((t) => `${t.topic} (${t.count})`).join(', ') || 'Chưa có'}\n` +
+                    `- Tổng tri thức AI đã tự học: ${stats.totalMemories}\n\n` +
+                    `Hãy phân tích chuyên sâu để hỗ trợ nhân sự & quản lý vận hành tốt hơn. CHỈ trả về JSON hợp lệ:\n` +
+                    `{"summary":"Nhận định tổng quan 2 câu","strengths":["Điểm mạnh 1","Điểm mạnh 2"],"bottlenecks":["Điểm nghẽn 1","Điểm nghẽn 2"],"coachingTips":["Gợi ý huấn luyện nhân sự 1","Gợi ý 2","Gợi ý 3"],"priorityActions":["Việc cần làm ngay 1","Việc cần làm ngay 2","Việc cần làm ngay 3"]}`;
+
+                const resp = await aiSvc.chatRaw(
+                    assistant.id,
+                    [
+                        { role: 'system', content: 'Bạn là AI Giám đốc Vận hành & Huấn luyện đội Sale/CSKH. Chỉ trả về JSON hợp lệ tiếng Việt.' },
+                        { role: 'user', content: prompt },
+                    ],
+                    { maxTokens: 1200, temperature: 0.35 },
+                );
+                const raw = String(resp?.result || '').trim();
+                const sIdx = raw.indexOf('{');
+                const eIdx = raw.lastIndexOf('}');
+                if (sIdx !== -1 && eIdx > sIdx) {
+                    const p = JSON.parse(raw.slice(sIdx, eIdx + 1));
+                    const arr = (v: any) => (Array.isArray(v) ? v.map((x) => String(x || '').trim()).filter(Boolean) : []);
+                    return {
+                        success: true,
+                        usedAi: true,
+                        assistantName: assistant.name,
+                        metrics,
+                        summary: String(p.summary || ''),
+                        strengths: arr(p.strengths),
+                        bottlenecks: arr(p.bottlenecks),
+                        coachingTips: arr(p.coachingTips),
+                        priorityActions: arr(p.priorityActions),
+                    };
+                }
+            }
+        } catch (err: any) {
+            Logger.warn(`[AILearning] generateStaffOperationalCoaching AI fallback: ${err?.message || err}`);
+        }
+
+        // Deterministic operational coaching fallback (instant, works offline)
+        const totalCamp = campaignSent7d + campaignFailed7d;
+        const campRate = totalCamp > 0 ? Math.round((campaignSent7d / totalCamp) * 100) : 100;
+        const strengths: string[] = [];
+        const bottlenecks: string[] = [];
+        const coachingTips: string[] = [];
+        const priorityActions: string[] = [];
+
+        if (outgoing7d > 0) strengths.push(`Đội ngũ đã xử lý ${outgoing7d} lượt phản hồi khách hàng trong 7 ngày qua.`);
+        if (stats.totalMemories > 0) strengths.push(`AI đã tự học được ${stats.totalMemories} cặp hỏi–đáp thực chiến từ đội ngũ.`);
+        if (campRate >= 80 && totalCamp > 0) strengths.push(`Tỷ lệ gửi chiến dịch thành công đạt ${campRate}% (${campaignSent7d}/${totalCamp}).`);
+
+        if (overdueSlaCount > 0) {
+            bottlenecks.push(`Hiện có ${overdueSlaCount} khách hàng chờ phản hồi quá 10 phút — nguy cơ rơi khách nóng.`);
+            priorityActions.push(`Ưu tiên trả lời ngay ${overdueSlaCount} hội thoại đang quá hạn SLA hoặc bật tự động chia Round-Robin.`);
+        }
+        if (campaignFailed7d > 0) {
+            bottlenecks.push(`Có ${campaignFailed7d} lượt gửi chiến dịch lỗi${topErrors[0] ? ` (phổ biến nhất: "${topErrors[0].error}")` : ''}.`);
+            priorityActions.push('Dùng nút "🔍 Lọc & Kiểm tra Zalo" trước khi chạy chiến dịch và nút "🔁 Gửi lại lỗi" cho các liên hệ lỗi tạm thời.');
+        }
+        if (stats.topTopics.length > 0) {
+            coachingTips.push(`Chủ đề khách hỏi nhiều nhất là "${stats.topTopics[0].topic}" (${stats.topTopics[0].count} tình huống) — nên chuẩn hóa thành Tin nhắn nhanh & SOP trong Kho tri thức.`);
+        }
+        coachingTips.push('Khuyến khích nhân sự dùng thanh "✨ Phân tích ngữ cảnh AI" ngay trên ô chat để nắm nhanh ý định khách & giữ giọng điệu tư vấn đồng nhất.');
+        coachingTips.push('Bật Luân phiên nhiều nick Zalo + Warm-up tăng dần cho chiến dịch lớn để tránh chạm giới hạn nền tảng.');
+        if (priorityActions.length === 0) {
+            priorityActions.push('Bấm "✨ AI Tự đề xuất & Tự tạo tính năng" để biến tri thức đã học thành Tin nhắn nhanh & Mẫu chiến dịch.');
+        }
+
+        return {
+            success: true,
+            usedAi: false,
+            metrics,
+            summary: `7 ngày qua hệ thống ghi nhận ${incoming7d} tin khách đến, ${outgoing7d} phản hồi, ${campaignSent7d} tin chiến dịch thành công và ${stats.totalMemories} tri thức AI đã tự học.`,
+            strengths: strengths.length ? strengths : ['Hệ thống đang thu thập dữ liệu vận hành để tối ưu hóa cho đội ngũ.'],
+            bottlenecks: bottlenecks.length ? bottlenecks : ['Chưa phát hiện điểm nghẽn nghiêm trọng trong 7 ngày qua.'],
+            coachingTips,
+            priorityActions,
+        };
     }
 }
 

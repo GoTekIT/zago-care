@@ -1053,6 +1053,12 @@ declare global {
           sources: Array<{ id: string; title: string; category: string; score: number; excerpt: string }>;
           usedAi: boolean; assistantName?: string; error?: string;
         }>;
+        analyzeContext:          (params: { zaloId: string; threadId: string; assistantId?: string }) => Promise<{
+          success: boolean; intent: string; stage: string; sentiment: 'positive' | 'neutral' | 'hesitant' | 'urgent';
+          sentimentLabel: string; summary: string; staffAdvice: string; suggestedLabel: string;
+          drafts: string[]; sources: Array<{ id: string; title: string; category: string; score: number; excerpt: string }>;
+          customerQuestion: string; usedAi: boolean; assistantName?: string; error?: string;
+        }>;
         // Web Account Login AI (Claude / Gemini / Codex / ChatGPT)
         webListSessions:         () => Promise<{ success: boolean; sessions: any[]; error?: string }>;
         webOpenLogin:            (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => Promise<{ success: boolean; session?: any; error?: string }>;
@@ -1060,6 +1066,7 @@ declare global {
         webSetModel:             (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt', modelId: string) => Promise<{ success: boolean; session?: any; error?: string }>;
         webLogout:               (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => Promise<{ success: boolean; session?: any; error?: string }>;
         webSyncAssistant:        (params: { provider: 'claude' | 'gemini' | 'codex' | 'chatgpt'; modelId?: string; setAsDefault?: boolean }) => Promise<{ success: boolean; assistantId?: string; error?: string }>;
+        webTestSession:          (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => Promise<{ success: boolean; latencyMs: number; model: string; sample?: string; error?: string }>;
         // Continuous Operational AI Learning
         learningList:            (opts?: { approvedOnly?: boolean; limit?: number }) => Promise<{ success: boolean; memories: any[]; stats?: any; error?: string }>;
         learningSave:            (mem: any) => Promise<{ success: boolean; id?: number; error?: string }>;
@@ -1070,6 +1077,10 @@ declare global {
         learningPromoteToKb:     (params: { id: number }) => Promise<{ success: boolean; docId?: number }>;
         learningProposeActions:  (params?: { zaloId?: string }) => Promise<{ success: boolean; usedAi: boolean; proposals: Array<{ id: string; kind: 'quick_reply' | 'knowledge_doc' | 'campaign_template' | 'label'; title: string; reason: string; payload: Record<string, any> }>; error?: string }>;
         learningApplyProposal:   (params: { kind: 'quick_reply' | 'knowledge_doc' | 'campaign_template' | 'label'; payload: Record<string, any>; zaloId?: string }) => Promise<{ success: boolean; message: string; createdId?: number | string }>;
+        learningStaffCoaching:   (params?: { zaloId?: string }) => Promise<{
+          success: boolean; usedAi: boolean; assistantName?: string; metrics?: any;
+          summary?: string; strengths?: string[]; bottlenecks?: string[]; coachingTips?: string[]; priorityActions?: string[]; error?: string;
+        }>;
         systemAsk:               (params: { prompt: string; assistantId?: string; context?: string; useRag?: boolean; history?: Array<{ role: 'user' | 'assistant'; content: string }> }) => Promise<{ success: boolean; result?: string; assistantName?: string; platform?: string; model?: string; sources?: any[]; error?: string }>;
         generateCampaignVariants:(params: { goal: string; currentText?: string; count?: number; assistantId?: string }) => Promise<{ success: boolean; variants: string[]; followup: string; assistantName?: string; error?: string }>;
       };

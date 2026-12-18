@@ -655,13 +655,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     deleteKnowledgeDoc:      (params: any) => ipcRenderer.invoke('ai:knowledge:delete', params),
     importKnowledgeFile:     (params?: any) => ipcRenderer.invoke('ai:knowledge:importFile', params || {}),
     suggestCopilotReply:     (params: any) => ipcRenderer.invoke('ai:copilot:suggest', params),
-    // Web Account Login AI (Claude / ChatGPT / Gemini)
+    analyzeContext:          (params: any) => ipcRenderer.invoke('ai:copilot:analyzeContext', params),
+    // Web Account Login AI (Claude / ChatGPT / Gemini / Codex)
     webListSessions:         () => ipcRenderer.invoke('ai:web:listSessions'),
     webOpenLogin:            (provider: string) => ipcRenderer.invoke('ai:web:openLogin', { provider }),
     webDetectModels:         (provider: string) => ipcRenderer.invoke('ai:web:detectModels', { provider }),
     webSetModel:             (provider: string, modelId: string) => ipcRenderer.invoke('ai:web:setModel', { provider, modelId }),
     webLogout:               (provider: string) => ipcRenderer.invoke('ai:web:logout', { provider }),
     webSyncAssistant:        (params: any) => ipcRenderer.invoke('ai:web:syncAssistant', params),
+    webTestSession:          (provider: string) => ipcRenderer.invoke('ai:web:test', { provider }),
     // Continuous Operational AI Learning
     learningList:            (opts?: any) => ipcRenderer.invoke('ai:learning:list', opts || {}),
     learningSave:            (mem: any) => ipcRenderer.invoke('ai:learning:save', mem),
@@ -672,6 +674,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     learningPromoteToKb:     (params: any) => ipcRenderer.invoke('ai:learning:promoteToKb', params),
     learningProposeActions:  (params?: any) => ipcRenderer.invoke('ai:learning:proposeActions', params || {}),
     learningApplyProposal:   (params: any) => ipcRenderer.invoke('ai:learning:applyProposal', params),
+    learningStaffCoaching:   (params?: any) => ipcRenderer.invoke('ai:learning:staffCoaching', params || {}),
     systemAsk:               (params: any) => ipcRenderer.invoke('ai:system:ask', params),
     generateCampaignVariants:(params: any) => ipcRenderer.invoke('ai:system:generateCampaignVariants', params),
   },

@@ -507,6 +507,29 @@ export function registerAIAssistantIpc(): void {
     }
   });
 
+  ipcMain.handle('ai:copilot:analyzeContext', async (_e, params: { zaloId: string; threadId: string; assistantId?: string }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:copilot:analyzeContext', params, { timeoutMs: 45_000 });
+      return await KnowledgeRagService.getInstance().analyzeConversationContext(params);
+    } catch (e: any) {
+      return {
+        success: false,
+        intent: '',
+        stage: '',
+        sentiment: 'neutral',
+        sentimentLabel: '',
+        summary: '',
+        staffAdvice: '',
+        suggestedLabel: '',
+        drafts: [],
+        sources: [],
+        customerQuestion: '',
+        usedAi: false,
+        error: e?.message || String(e),
+      };
+    }
+  });
+
   // ─── AI Web Account Login (Claude / ChatGPT / Gemini — no API key) ────────
   ipcMain.handle('ai:web:listSessions', async () => {
     try {
@@ -563,6 +586,15 @@ export function registerAIAssistantIpc(): void {
       return AIWebLoginService.getInstance().createOrSyncAssistant(provider, modelId, Boolean(setAsDefault));
     } catch (e: any) {
       return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('ai:web:test', async (_e, { provider }: { provider: WebAIProvider }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:web:test', { provider }, { timeoutMs: 65_000 });
+      return await AIWebLoginService.getInstance().testWebSession(provider);
+    } catch (e: any) {
+      return { success: false, latencyMs: 0, model: '', error: e?.message || String(e) };
     }
   });
 
@@ -653,6 +685,15 @@ export function registerAIAssistantIpc(): void {
       return AILearningService.getInstance().applyOperationalProposal(params);
     } catch (e: any) {
       return { success: false, message: e.message };
+    }
+  });
+
+  ipcMain.handle('ai:learning:staffCoaching', async (_e, params?: { zaloId?: string }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:learning:staffCoaching', params || {}, { timeoutMs: 60_000 });
+      return await AILearningService.getInstance().generateStaffOperationalCoaching(params?.zaloId);
+    } catch (e: any) {
+      return { success: false, usedAi: false, error: e?.message || String(e) };
     }
   });
 

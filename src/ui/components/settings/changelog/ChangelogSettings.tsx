@@ -20,6 +20,33 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.1.3',
+    date: '12/2026',
+    type: 'minor',
+    highlights: [
+      tr('🧠 Tự động phân tích ngữ cảnh & Huấn luyện nhân sự ngay trên khung chat: thanh "✨ AI Ngữ cảnh" tự đọc 15 tin gần nhất + hồ sơ CRM + nhãn + ghi chú + chiến dịch vừa gửi + Kho tri thức để báo Ý định, Giai đoạn chốt đơn, Cảm xúc, Lời khuyên cho nhân sự và 3 câu trả lời gợi ý (bấm chọn sẽ tự dạy lại AI).'),
+      tr('🔐 Nâng cấp AI Web Login (Claude / Gemini / Codex / ChatGPT): truyền đúng model đã chọn, tối ưu đường gọi trực tiếp cho Claude + cơ chế nhập liệu ổn định cho ProseMirror/Quill, bổ sung nút "🧪 Thử" để kiểm tra kết nối sống ngay trên từng thẻ tài khoản.'),
+      tr('📈 AI Tự học đa kênh (Zalo + Facebook + Telegram) & Tab "📈 Phân tích & Huấn luyện Nhân sự" trong Zago AI Hub: tổng hợp số liệu 7 ngày, khách quá hạn SLA, lỗi chiến dịch và đưa ra danh sách việc cần làm ngay + gợi ý huấn luyện đội Sale/CSKH.'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('Thanh "✨ AI Ngữ cảnh" (Auto: Bật/Tắt) ngay trên ô nhập tin nhắn chat: tự động phân tích ngữ cảnh mỗi khi mở hội thoại hoặc có tin mới từ khách, hiển thị Ý định, Giai đoạn, Cảm xúc, Lời khuyên cho nhân sự, Gợi ý nhãn và 3 mẫu câu trả lời sát ngữ cảnh.'),
+          tr('Nút "🧪 Thử" (Test live) trên từng thẻ đăng nhập tài khoản AI (Claude / Gemini / Codex / ChatGPT) để xác nhận phản hồi thực tế + độ trễ (ms) ngay lập tức.'),
+          tr('Tab "📈 Phân tích & Huấn luyện Nhân sự" ngay trong Zago AI Hub (trên thanh tiêu đề mọi màn hình): AI tự phân tích hiệu suất 7 ngày, điểm mạnh, điểm nghẽn, gợi ý tối ưu kịch bản và việc ưu tiên làm ngay cho đội ngũ.'),
+        ],
+      },
+      {
+        category: 'improved',
+        items: [
+          tr('AI Web Login nay chọn đúng model (`?model=` cho ChatGPT/Codex, API đồng nguồn cho Claude kèm DOM fallback, và cơ chế `execCommand(insertText)` cho ProseMirror/Quill trên ChatGPT/Claude/Gemini).'),
+          tr('Mở rộng AI Tự học ngầm sang cả kênh Facebook (`fb:onMessage`) bên cạnh Zalo/Telegram, và tự ghi nhận phản hồi khi nhân sự chọn gợi ý AI.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.1.2',
     date: '12/2026',
     type: 'minor',

@@ -22,7 +22,7 @@ const QUICK_PROMPTS = [
 export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
     const activeView = useAppStore((s) => s.view);
     const activeAccountId = useAccountStore((s) => s.activeAccountId);
-    const [tab, setTab] = useState<'chat' | 'accounts'>('chat');
+    const [tab, setTab] = useState<'chat' | 'coaching' | 'accounts'>('chat');
     const [assistants, setAssistants] = useState<any[]>([]);
     const [selectedAssistantId, setSelectedAssistantId] = useState<string>('');
     const [messages, setMessages] = useState<ChatMsg[]>([]);
@@ -31,7 +31,20 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
     const [useRag, setUseRag] = useState(true);
     const [showKbModal, setShowKbModal] = useState(false);
     const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+    const [coaching, setCoaching] = useState<any>(null);
+    const [loadingCoaching, setLoadingCoaching] = useState(false);
     const scrollRef = useRef<HTMLDivElement>(null);
+
+    const runStaffCoaching = useCallback(async () => {
+        if (!ipc.ai?.learningStaffCoaching) return;
+        setLoadingCoaching(true);
+        try {
+            const res = await ipc.ai.learningStaffCoaching({ zaloId: activeAccountId || undefined });
+            if (res?.success) setCoaching(res);
+        } finally {
+            setLoadingCoaching(false);
+        }
+    }, [activeAccountId]);
 
     const loadAssistants = useCallback(async () => {
         try {
@@ -142,24 +155,33 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
 
                     {/* Tabs + Active Model selector */}
                     <div className="px-4 py-2 border-b border-border flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
-                        <div className="flex items-center gap-1">
+                        <div className="flex flex-wrap items-center gap-1">
                             <button
                                 type="button"
                                 onClick={() => setTab('chat')}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                                     tab === 'chat' ? 'bg-purple-600 text-white' : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                                 }`}
                             >
-                                💬 Trợ lý AI Đa năng
+                                💬 Trợ lý AI
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => { setTab('coaching'); if (!coaching) void runStaffCoaching(); }}
+                                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                                    tab === 'coaching' ? 'bg-emerald-600 text-white' : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                                }`}
+                            >
+                                📈 Phân tích & Huấn luyện Nhân sự
                             </button>
                             <button
                                 type="button"
                                 onClick={() => setTab('accounts')}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                                     tab === 'accounts' ? 'bg-blue-600 text-white' : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                                 }`}
                             >
-                                🔐 Đăng nhập AI (Claude/Gemini/Codex) & Tự học
+                                🔐 Đăng nhập AI & Tự học
                             </button>
                         </div>
 
@@ -296,6 +318,100 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
                                     </button>
                                 </div>
                             </div>
+                        </div>
+                    ) : tab === 'coaching' ? (
+                        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                                <div>
+                                    <h4 className="font-bold text-foreground text-sm">📈 AI Phân tích Vận hành & Hỗ trợ Nhân sự (7 ngày)</h4>
+                                    <p className="text-[11px] text-muted-foreground">
+                                        AI đọc dữ liệu tin nhắn, SLA, chiến dịch & trí nhớ đã học để phát hiện điểm nghẽn và huấn luyện đội ngũ.
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    disabled={loadingCoaching}
+                                    onClick={() => void runStaffCoaching()}
+                                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold disabled:opacity-50 shrink-0"
+                                >
+                                    {loadingCoaching ? '⏳ Đang phân tích...' : '🔄 Phân tích mới'}
+                                </button>
+                            </div>
+
+                            {loadingCoaching && !coaching ? (
+                                <div className="py-12 text-center text-muted-foreground animate-pulse">✨ AI đang tổng hợp dữ liệu vận hành 7 ngày & đưa ra khuyến nghị cho nhân sự...</div>
+                            ) : coaching ? (
+                                <>
+                                    {coaching.metrics && (
+                                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                            <div className="rounded-xl border border-border bg-background/60 p-2.5">
+                                                <p className="text-[10px] text-muted-foreground">Khách nhắn / Trả lời</p>
+                                                <p className="text-sm font-bold text-foreground mt-0.5">{coaching.metrics.incoming7d} / {coaching.metrics.outgoing7d}</p>
+                                            </div>
+                                            <div className="rounded-xl border border-border bg-background/60 p-2.5">
+                                                <p className="text-[10px] text-muted-foreground">Khách chờ quá 10p</p>
+                                                <p className={`text-sm font-bold mt-0.5 ${coaching.metrics.overdueSlaCount > 0 ? 'text-red-400' : 'text-emerald-400'}`}>{coaching.metrics.overdueSlaCount}</p>
+                                            </div>
+                                            <div className="rounded-xl border border-border bg-background/60 p-2.5">
+                                                <p className="text-[10px] text-muted-foreground">Chiến dịch (OK / Lỗi)</p>
+                                                <p className="text-sm font-bold text-foreground mt-0.5">{coaching.metrics.campaignSent7d} / <span className="text-red-400">{coaching.metrics.campaignFailed7d}</span></p>
+                                            </div>
+                                            <div className="rounded-xl border border-border bg-background/60 p-2.5">
+                                                <p className="text-[10px] text-muted-foreground">Tri thức AI đã học</p>
+                                                <p className="text-sm font-bold text-purple-400 mt-0.5">{coaching.metrics.learnedMemories}</p>
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {coaching.summary && (
+                                        <div className="rounded-xl border border-blue-500/30 bg-blue-500/10 p-3 text-foreground leading-relaxed">
+                                            <p className="text-[10px] font-semibold uppercase tracking-wider text-blue-300 mb-1">
+                                                Tổng quan {coaching.usedAi ? `(${coaching.assistantName || 'AI'})` : '(Phân tích tự động)'}
+                                            </p>
+                                            {coaching.summary}
+                                        </div>
+                                    )}
+
+                                    {coaching.priorityActions?.length > 0 && (
+                                        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 space-y-1.5">
+                                            <p className="text-[11px] font-bold text-amber-300">🔥 Việc cần làm ngay hôm nay</p>
+                                            <ul className="list-disc pl-4 space-y-1 text-foreground/90">
+                                                {coaching.priorityActions.map((it: string, i: number) => <li key={i}>{it}</li>)}
+                                            </ul>
+                                        </div>
+                                    )}
+
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                        {coaching.strengths?.length > 0 && (
+                                            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3 space-y-1">
+                                                <p className="text-[11px] font-bold text-emerald-400">✅ Điểm mạnh đội ngũ</p>
+                                                <ul className="list-disc pl-4 space-y-1 text-muted-foreground">
+                                                    {coaching.strengths.map((it: string, i: number) => <li key={i}>{it}</li>)}
+                                                </ul>
+                                            </div>
+                                        )}
+                                        {coaching.bottlenecks?.length > 0 && (
+                                            <div className="rounded-xl border border-red-500/25 bg-red-500/5 p-3 space-y-1">
+                                                <p className="text-[11px] font-bold text-red-400">⚠️ Điểm nghẽn cần gỡ</p>
+                                                <ul className="list-disc pl-4 space-y-1 text-muted-foreground">
+                                                    {coaching.bottlenecks.map((it: string, i: number) => <li key={i}>{it}</li>)}
+                                                </ul>
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {coaching.coachingTips?.length > 0 && (
+                                        <div className="rounded-xl border border-purple-500/25 bg-purple-500/5 p-3 space-y-1.5">
+                                            <p className="text-[11px] font-bold text-purple-300">🎓 Gợi ý huấn luyện & tối ưu kịch bản cho nhân sự</p>
+                                            <ul className="list-disc pl-4 space-y-1 text-foreground/90">
+                                                {coaching.coachingTips.map((it: string, i: number) => <li key={i}>{it}</li>)}
+                                            </ul>
+                                        </div>
+                                    )}
+                                </>
+                            ) : (
+                                <p className="text-muted-foreground text-center py-8">Bấm "🔄 Phân tích mới" để AI tổng hợp dữ liệu vận hành.</p>
+                            )}
                         </div>
                     ) : (
                         <div className="flex-1 overflow-y-auto p-4">
