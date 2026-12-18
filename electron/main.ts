@@ -395,6 +395,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      webviewTag: true,
     },
     show: false,
   });
@@ -408,15 +409,21 @@ function createWindow() {
     mainWindow.loadFile(path.join(__dirname, '../../dist/index.html'));
   }
 
-  // DevTools: only open in the dev build
-  if (SHOW_DEV_TOOLS) {
-    mainWindow.webContents.openDevTools();
+  // DevTools: NEVER auto-open F12 console on startup (in both packaged release & normal dev).
+  // Only allow manual DevTools when unpackaged dev build; auto-open only if ZAGO_OPEN_DEVTOOLS=1.
+  const allowDevTools = !app.isPackaged && SHOW_DEV_TOOLS;
+  if (allowDevTools) {
+    if (process.env.ZAGO_OPEN_DEVTOOLS === '1') {
+      mainWindow.webContents.openDevTools();
+    }
   } else {
     mainWindow.webContents.on('before-input-event', (_event, input) => {
       if (input.type !== 'keyDown') return;
+      const key = input.key.toUpperCase();
       const blocked =
         input.key === 'F12' ||
-        (input.control && input.shift && ['I', 'J', 'C', 'K'].includes(input.key.toUpperCase()));
+        (input.control && input.shift && ['I', 'J', 'C', 'K'].includes(key)) ||
+        (input.meta && input.alt && ['I', 'J', 'C'].includes(key));
       if (blocked) _event.preventDefault();
     });
     mainWindow.webContents.on('devtools-opened', () => {

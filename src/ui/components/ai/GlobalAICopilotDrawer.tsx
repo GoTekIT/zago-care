@@ -5,14 +5,18 @@ import { useAccountStore } from '@/store/accounts/accountStore';
 import AIWebLoginPanel from '@/components/integration/ai/AIWebLoginPanel';
 import KnowledgeBaseModal from '@/components/chat/composer/KnowledgeBaseModal';
 import {
+    ActivityIcon,
+    AIModelLogo,
     AlertIcon,
     BarChartIcon,
     BookOpenIcon,
     CalendarIcon,
+    ChannelPlatformLogo,
     CheckCircleIcon,
     CheckIcon,
     ClockIcon,
     CloseIcon,
+    DatabaseIcon,
     EditIcon,
     FlameIcon,
     GraduationCapIcon,
@@ -21,11 +25,21 @@ import {
     MessageSquareIcon,
     RefreshIcon,
     RepeatIcon,
+    SaveIcon,
     SendIcon,
     ShieldIcon,
+    SlidersIcon,
     SparklesIcon,
     TrendingUpIcon,
 } from '@/components/common/icons';
+
+type ChannelScope = 'all' | 'zalo' | 'facebook' | 'telegram';
+const CHANNEL_BADGE_MAP: Record<string, { label: string; tone: string }> = {
+    zalo:     { label: 'Zalo',     tone: 'bg-blue-500/15 text-blue-400 border-blue-500/30' },
+    facebook: { label: 'Facebook', tone: 'bg-indigo-500/15 text-indigo-400 border-indigo-500/30' },
+    telegram: { label: 'Telegram', tone: 'bg-sky-500/15 text-sky-400 border-sky-500/30' },
+    system:   { label: 'Hệ thống', tone: 'bg-purple-500/15 text-purple-400 border-purple-500/30' },
+};
 
 interface ChatMsg {
     role: 'user' | 'assistant';
@@ -44,9 +58,10 @@ const QUICK_PROMPTS = [
 export default function GlobalAICopilotDrawer({ open = true, embedded = true, onClose }: { open?: boolean; embedded?: boolean; onClose?: () => void }) {
     const activeView = useAppStore((s) => s.view);
     const activeAccountId = useAccountStore((s) => s.activeAccountId);
-    const [tab, setTab] = useState<'chat' | 'coaching' | 'followups' | 'accounts'>('chat');
+    const [tab, setTab] = useState<'chat' | 'coaching' | 'followups' | 'usage' | 'accounts'>('chat');
     const [assistants, setAssistants] = useState<any[]>([]);
     const [selectedAssistantId, setSelectedAssistantId] = useState<string>('');
+    const [channelScope, setChannelScope] = useState<ChannelScope>('all');
     const [messages, setMessages] = useState<ChatMsg[]>([]);
     const [input, setInput] = useState('');
     const [sending, setSending] = useState(false);
@@ -59,6 +74,21 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
     const [loadingFollowups, setLoadingFollowups] = useState(false);
     const [busyFollowupId, setBusyFollowupId] = useState<number | null>(null);
     const [learningStats, setLearningStats] = useState<any>(null);
+    const [usageDashboard, setUsageDashboard] = useState<any>(null);
+    const [usageChannel, setUsageChannel] = useState<'all' | 'zalo' | 'facebook' | 'telegram' | 'system'>('all');
+    const [quotaForm, setQuotaForm] = useState({
+        dailyTokenLimit: 0,
+        monthlyTokenLimit: 0,
+        dailyRequestLimit: 0,
+        perAssistantDailyTokenLimit: 0,
+        warnAtPercent: 80,
+        blockWhenExceeded: false,
+        autoFailoverOnQuota: true,
+    });
+    const [savingQuota, setSavingQuota] = useState(false);
+    const [quotaNotice, setQuotaNotice] = useState<string | null>(null);
+    const [failoverBanner, setFailoverBanner] = useState<string | null>(null);
+    const [systemSyncing, setSystemSyncing] = useState(false);
     const scrollRef = useRef<HTMLDivElement>(null);
 
     const loadLearningStats = useCallback(async () => {
@@ -67,6 +97,26 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
             if (res?.success && res.stats) setLearningStats(res.stats);
         } catch {}
     }, []);
+
+    const loadUsageDashboard = useCallback(async () => {
+        try {
+            const res = await ipc.ai?.getUsageDashboard?.({ days: 30, channel: usageChannel });
+            if (res?.success) {
+                setUsageDashboard(res);
+                if (res.quota) {
+                    setQuotaForm({
+                        dailyTokenLimit: Number(res.quota.dailyTokenLimit) || 0,
+                        monthlyTokenLimit: Number(res.quota.monthlyTokenLimit) || 0,
+                        dailyRequestLimit: Number(res.quota.dailyRequestLimit) || 0,
+                        perAssistantDailyTokenLimit: Number(res.quota.perAssistantDailyTokenLimit) || 0,
+                        warnAtPercent: Number(res.quota.warnAtPercent) || 80,
+                        blockWhenExceeded: Boolean(res.quota.blockWhenExceeded),
+                        autoFailoverOnQuota: res.quota.autoFailoverOnQuota !== false,
+                    });
+                }
+            }
+        } catch {}
+    }, [usageChannel]);
 
     const loadFollowups = useCallback(async () => {
         if (!ipc.ai?.followupList) return;
@@ -90,32 +140,63 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
         }
     }, [activeAccountId]);
 
+    const selectedAssistantIdRef = useRef(selectedAssistantId);
+    selectedAssistantIdRef.current = selectedAssistantId;
+
     const loadAssistants = useCallback(async () => {
         try {
             const res = await ipc.ai?.listAssistants?.();
             if (res?.success && Array.isArray(res.assistants)) {
                 const enabled = res.assistants.filter((a: any) => a.enabled);
                 setAssistants(enabled);
-                if (!selectedAssistantId || !enabled.some((a: any) => a.id === selectedAssistantId)) {
+                const cur = selectedAssistantIdRef.current;
+                if (!cur || !enabled.some((a: any) => a.id === cur)) {
                     const def = enabled.find((a: any) => a.isDefault) || enabled[0];
                     setSelectedAssistantId(def?.id || '');
                 }
             }
         } catch {}
-    }, [selectedAssistantId]);
+    }, []);
 
     useEffect(() => {
         if (open || embedded) {
             void loadAssistants();
             void loadLearningStats();
+            void loadUsageDashboard();
         }
         if (!ipc.on) return;
-        const off = ipc.on('ai:learningUpdated', (data: any) => {
+        const offLearn = ipc.on('ai:learningUpdated', (data: any) => {
             if (data?.stats) setLearningStats(data.stats);
             else void loadLearningStats();
         });
-        return () => { if (typeof off === 'function') off(); };
-    }, [open, embedded, loadAssistants, loadLearningStats]);
+        const offProg = ipc.on('ai:trainingProgress', (data: any) => {
+            if (data?.stats) setLearningStats(data.stats);
+            else void loadLearningStats();
+        });
+        const offUsage = ipc.on('ai:usageUpdated', () => {
+            void loadUsageDashboard();
+        });
+        const offFailover = ipc.on('ai:modelFailover', (ev: any) => {
+            if (ev?.toName) {
+                setFailoverBanner(`Đã tự chuyển AI backup: ${ev.fromName || ev.fromModel} → ${ev.toName} (${ev.toModel || ''})`);
+            }
+            void loadUsageDashboard();
+        });
+        const offFollowup = ipc.on('ai:followupUpdated', () => {
+            void loadFollowups();
+        });
+        const offMsg = ipc.on('event:message', () => {
+            if (tab === 'followups') void loadFollowups();
+        });
+        return () => {
+            if (typeof offLearn === 'function') offLearn();
+            if (typeof offProg === 'function') offProg();
+            if (typeof offUsage === 'function') offUsage();
+            if (typeof offFailover === 'function') offFailover();
+            if (typeof offFollowup === 'function') offFollowup();
+            if (typeof offMsg === 'function') offMsg();
+        };
+    }, [open, embedded, tab, loadAssistants, loadLearningStats, loadUsageDashboard, loadFollowups]);
 
     useEffect(() => {
         scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
@@ -135,6 +216,7 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
             const res = await ipc.ai?.systemAsk?.({
                 prompt: text,
                 assistantId: selectedAssistantId || undefined,
+                channel: channelScope,
                 context: `Màn hình hiện tại: ${activeView || 'dashboard'}${activeAccountId ? ` · Tài khoản đang chọn: ${activeAccountId}` : ''}`,
                 useRag,
                 history,
@@ -145,7 +227,7 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                     {
                         role: 'assistant',
                         content: res.result || '',
-                        meta: `${res.assistantName || 'AI'} · ${res.model || ''}`,
+                        meta: `${res.assistantName || 'AI'} · ${res.model || ''}${res.failoverFrom ? ` (Backup tự động từ ${res.failoverFrom})` : ''}`,
                         sources: res.sources || [],
                     },
                 ]);
@@ -189,8 +271,24 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                 {learningStats?.autoLearnEnabled !== false && (
                                     <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-medium text-emerald-400">
                                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                                        Đang âm thầm training ngầm ({learningStats?.totalMemories || 0} kiến thức)
+                                        {(() => {
+                                            const progs: any[] = learningStats?.progress || [];
+                                            const tot = progs.reduce((s, p) => s + (p.totalThreads || 0), 0);
+                                            const scn = progs.reduce((s, p) => s + (p.scannedThreads || 0), 0);
+                                            const pct = tot > 0 ? Math.round((scn / tot) * 100) : 0;
+                                            return `Đang âm thầm training (${scn}/${tot} hội thoại · ${pct}% · ${learningStats?.totalMemories || 0} kiến thức)`;
+                                        })()}
                                     </span>
+                                )}
+                                {usageDashboard?.today && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setTab('usage')}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-500/10 border border-blue-500/30 text-[10px] font-medium text-blue-300 hover:bg-blue-500/20"
+                                    >
+                                        <ActivityIcon className="h-3 w-3" />
+                                        Hôm nay: {Number(usageDashboard.today.totalTokens || 0).toLocaleString()} tokens
+                                    </button>
                                 )}
                             </div>
                             <p className="text-[11px] text-muted-foreground truncate mt-0.5">
@@ -198,6 +296,24 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                             </p>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                                type="button"
+                                disabled={systemSyncing}
+                                onClick={async () => {
+                                    if (!ipc.ai?.systemAutoSetup) return;
+                                    setSystemSyncing(true);
+                                    try {
+                                        const res = await ipc.ai.systemAutoSetup();
+                                        setFailoverBanner(res?.message || null);
+                                        await Promise.all([loadAssistants(), loadLearningStats(), loadUsageDashboard()]);
+                                    } finally { setSystemSyncing(false); }
+                                }}
+                                title="Đồng bộ Model chính + Model Backup + Học ngầm cho toàn bộ hệ thống (Chat, Follow-up, Chiến dịch, Workflow)"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold disabled:opacity-50"
+                            >
+                                <LightningIcon className="h-3.5 w-3.5" />
+                                {systemSyncing ? 'Đang đồng bộ...' : 'Đồng bộ AI toàn hệ thống'}
+                            </button>
                             <button
                                 type="button"
                                 onClick={() => setShowKbModal(true)}
@@ -217,6 +333,18 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                             )}
                         </div>
                     </div>
+
+                    {failoverBanner && (
+                        <div className="px-5 py-2 border-b border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-300 flex items-center justify-between gap-2 flex-shrink-0">
+                            <span className="inline-flex items-center gap-1.5 font-medium">
+                                <RepeatIcon className="h-3.5 w-3.5 shrink-0" />
+                                {failoverBanner}
+                            </span>
+                            <button type="button" onClick={() => setFailoverBanner(null)} className="text-amber-300/70 hover:text-amber-200">
+                                <CloseIcon className="h-3.5 w-3.5" />
+                            </button>
+                        </div>
+                    )}
 
                     {/* Tabs + Active Model selector */}
                     <div className="px-4 py-2 border-b border-border flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
@@ -253,6 +381,16 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                             </button>
                             <button
                                 type="button"
+                                onClick={() => { setTab('usage'); void loadUsageDashboard(); }}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                                    tab === 'usage' ? 'bg-amber-600 text-white' : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                                }`}
+                            >
+                                <ActivityIcon className="h-3.5 w-3.5" />
+                                Token & Hạn mức
+                            </button>
+                            <button
+                                type="button"
                                 onClick={() => setTab('accounts')}
                                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                                     tab === 'accounts' ? 'bg-blue-600 text-white' : 'text-muted-foreground hover:bg-muted hover:text-foreground'
@@ -263,20 +401,42 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                             </button>
                         </div>
 
-                        {assistants.length > 0 && (
-                            <select
-                                value={selectedAssistantId}
-                                onChange={(e) => setSelectedAssistantId(e.target.value)}
-                                title="Chọn model AI đang sử dụng"
-                                className="max-w-[210px] bg-background border border-input rounded-lg px-2 py-1 text-[11px] text-foreground outline-none"
-                            >
-                                {assistants.map((a) => (
-                                    <option key={a.id} value={a.id}>
-                                        {a.name} ({a.model || a.platform})
-                                    </option>
-                                ))}
-                            </select>
-                        )}
+                        <div className="flex items-center gap-1.5">
+                            <div className="inline-flex items-center gap-1.5 bg-background border border-input rounded-lg px-2 py-1">
+                                <ChannelPlatformLogo channel={channelScope === 'all' ? 'system' : channelScope} className="h-3.5 w-3.5 shrink-0" />
+                                <select
+                                    value={channelScope}
+                                    onChange={(e) => setChannelScope(e.target.value as ChannelScope)}
+                                    title="Tách dữ liệu RAG / AI theo từng nền tảng"
+                                    className="bg-transparent text-[11px] text-foreground outline-none"
+                                >
+                                    <option value="all">Kênh: Tất cả</option>
+                                    <option value="zalo">Kênh: Zalo riêng</option>
+                                    <option value="facebook">Kênh: Facebook riêng</option>
+                                    <option value="telegram">Kênh: Telegram riêng</option>
+                                </select>
+                            </div>
+                            {assistants.length > 0 && (() => {
+                                const cur = assistants.find((a) => a.id === selectedAssistantId) || assistants[0];
+                                return (
+                                    <div className="inline-flex items-center gap-1.5 bg-background border border-input rounded-lg px-2 py-1">
+                                        <AIModelLogo platform={cur?.platform || cur?.model} className="h-3.5 w-3.5 shrink-0 text-foreground/85" />
+                                        <select
+                                            value={selectedAssistantId}
+                                            onChange={(e) => setSelectedAssistantId(e.target.value)}
+                                            title="Chọn model AI đang sử dụng"
+                                            className="max-w-[190px] bg-transparent text-[11px] text-foreground outline-none"
+                                        >
+                                            {assistants.map((a) => (
+                                                <option key={a.id} value={a.id}>
+                                                    {a.name} ({a.model || a.platform})
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                );
+                            })()}
+                        </div>
                     </div>
 
                     {tab === 'chat' ? (
@@ -611,7 +771,8 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                                 </div>
                                             </div>
                                             <p className="text-[11px] text-muted-foreground line-clamp-2">
-                                                {it.generated_message || it.template_message || it.step_label}
+                                                {String(it.generated_message || it.template_message || it.step_label || '')
+                                                    .replace(/\{name\}|\{ten\}|\{\{name\}\}/gi, it.display_name || 'bạn')}
                                             </p>
                                             {it.context_snapshot && (
                                                 <p className="text-[10px] text-purple-300/80">{it.context_snapshot}</p>
@@ -621,9 +782,407 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                 </div>
                             )}
                         </div>
+                    ) : tab === 'usage' ? (
+                        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <h4 className="font-bold text-foreground text-sm flex items-center gap-1.5">
+                                        <ActivityIcon className="h-4 w-4 text-amber-400" />
+                                        Số Token tiêu thụ & Hạn mức Usage
+                                    </h4>
+                                    <p className="text-[11px] text-muted-foreground">
+                                        Theo dõi realtime lượng token Prompt / Completion theo từng nền tảng (Zalo, Facebook, Telegram), trợ lý và cấu hình ngưỡng chặn tự động.
+                                    </p>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                    <select
+                                        value={usageChannel}
+                                        onChange={(e) => setUsageChannel(e.target.value as any)}
+                                        className="bg-background border border-input rounded-lg px-2 py-1.5 text-[11px] text-foreground outline-none"
+                                    >
+                                        <option value="all">Tất cả nền tảng</option>
+                                        <option value="zalo">Zalo riêng</option>
+                                        <option value="facebook">Facebook riêng</option>
+                                        <option value="telegram">Telegram riêng</option>
+                                        <option value="system">Hệ thống (AI Hub)</option>
+                                    </select>
+                                    <button
+                                        type="button"
+                                        onClick={() => void loadUsageDashboard()}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-input bg-muted/50 hover:bg-muted text-xs font-medium shrink-0"
+                                    >
+                                        <RefreshIcon className="h-3.5 w-3.5" />
+                                        Làm mới
+                                    </button>
+                                </div>
+                            </div>
+
+                            {(usageDashboard?.today?.totalTokens || 0) === 0 && (
+                                <div className="rounded-xl border border-blue-500/30 bg-blue-500/5 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                                    <p className="text-[11px] text-foreground/90 leading-relaxed">
+                                        <strong>Chưa ghi nhận token hôm nay:</strong> Nếu bạn chỉ đang dùng tài khoản Web (ChatGPT/Claude Web) và gặp chặn Cloudflare, yêu cầu sẽ chưa chạy nên token hiển thị 0. Hãy bật <strong>Codex / Claude / Gemini CLI (nhập mã thiết bị, không Cloudflare)</strong> hoặc dán <strong>API Key</strong> để AI chạy ổn định và đồng bộ token realtime.
+                                    </p>
+                                    <button
+                                        type="button"
+                                        onClick={() => setTab('accounts')}
+                                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold shrink-0"
+                                    >
+                                        Kết nối CLI / API Key ngay
+                                    </button>
+                                </div>
+                            )}
+
+                            {(() => {
+                                const today = usageDashboard?.today || { totalTokens: 0, promptTokens: 0, completionTokens: 0, requests: 0 };
+                                const month = usageDashboard?.month || { totalTokens: 0, promptTokens: 0, completionTokens: 0, requests: 0 };
+                                const q = usageDashboard?.quota || quotaForm;
+                                const dayPct = q.dailyTokenLimit > 0 ? Math.min(100, Math.round((today.totalTokens / q.dailyTokenLimit) * 100)) : 0;
+                                const monthPct = q.monthlyTokenLimit > 0 ? Math.min(100, Math.round((month.totalTokens / q.monthlyTokenLimit) * 100)) : 0;
+                                const reqPct = q.dailyRequestLimit > 0 ? Math.min(100, Math.round((today.requests / q.dailyRequestLimit) * 100)) : 0;
+                                const barColor = (pct: number) => pct >= 100 ? 'bg-red-500' : pct >= (q.warnAtPercent || 80) ? 'bg-amber-500' : 'bg-emerald-500';
+                                return (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                                        <div className="rounded-xl border border-border bg-background/60 p-3 space-y-1.5">
+                                            <p className="text-[10px] text-muted-foreground uppercase font-semibold">Token hôm nay</p>
+                                            <p className="text-base font-bold text-foreground">{Number(today.totalTokens).toLocaleString()}</p>
+                                            <p className="text-[10px] text-muted-foreground">
+                                                In: {Number(today.promptTokens).toLocaleString()} · Out: {Number(today.completionTokens).toLocaleString()}
+                                            </p>
+                                            {q.dailyTokenLimit > 0 && (
+                                                <div className="space-y-0.5 pt-0.5">
+                                                    <div className="flex justify-between text-[10px]">
+                                                        <span>Hạn mức ngày: {Number(q.dailyTokenLimit).toLocaleString()}</span>
+                                                        <span className="font-semibold">{dayPct}%</span>
+                                                    </div>
+                                                    <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                                                        <div className={`h-full rounded-full ${barColor(dayPct)}`} style={{ width: `${dayPct}%` }} />
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        <div className="rounded-xl border border-border bg-background/60 p-3 space-y-1.5">
+                                            <p className="text-[10px] text-muted-foreground uppercase font-semibold">Token tháng này</p>
+                                            <p className="text-base font-bold text-foreground">{Number(month.totalTokens).toLocaleString()}</p>
+                                            <p className="text-[10px] text-muted-foreground">
+                                                In: {Number(month.promptTokens).toLocaleString()} · Out: {Number(month.completionTokens).toLocaleString()}
+                                            </p>
+                                            {q.monthlyTokenLimit > 0 && (
+                                                <div className="space-y-0.5 pt-0.5">
+                                                    <div className="flex justify-between text-[10px]">
+                                                        <span>Hạn mức tháng: {Number(q.monthlyTokenLimit).toLocaleString()}</span>
+                                                        <span className="font-semibold">{monthPct}%</span>
+                                                    </div>
+                                                    <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                                                        <div className={`h-full rounded-full ${barColor(monthPct)}`} style={{ width: `${monthPct}%` }} />
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        <div className="rounded-xl border border-border bg-background/60 p-3 space-y-1.5">
+                                            <p className="text-[10px] text-muted-foreground uppercase font-semibold">Lượt gọi AI</p>
+                                            <p className="text-base font-bold text-foreground">{today.requests} hôm nay · {month.requests} tháng</p>
+                                            {q.dailyRequestLimit > 0 ? (
+                                                <div className="space-y-0.5 pt-0.5">
+                                                    <div className="flex justify-between text-[10px]">
+                                                        <span>Giới hạn: {q.dailyRequestLimit}/ngày</span>
+                                                        <span className="font-semibold">{reqPct}%</span>
+                                                    </div>
+                                                    <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                                                        <div className={`h-full rounded-full ${barColor(reqPct)}`} style={{ width: `${reqPct}%` }} />
+                                                    </div>
+                                                </div>
+                                            ) : (
+                                                <p className="text-[10px] text-muted-foreground">Chưa đặt giới hạn lượt gọi/ngày</p>
+                                            )}
+                                        </div>
+
+                                        <div className="rounded-xl border border-border bg-background/60 p-3 space-y-1.5">
+                                            <p className="text-[10px] text-muted-foreground uppercase font-semibold">Chính sách Hạn mức</p>
+                                            <p className={`text-sm font-bold flex items-center gap-1.5 ${
+                                                dayPct >= 100 || monthPct >= 100 || reqPct >= 100 ? 'text-red-400'
+                                                    : dayPct >= (q.warnAtPercent || 80) || monthPct >= (q.warnAtPercent || 80) ? 'text-amber-400'
+                                                        : 'text-emerald-400'
+                                            }`}>
+                                                <ShieldIcon className="h-4 w-4" />
+                                                {dayPct >= 100 || monthPct >= 100 ? 'Đã chạm hạn mức' : dayPct >= (q.warnAtPercent || 80) ? 'Gần chạm ngưỡng' : 'Trong ngưỡng an toàn'}
+                                            </p>
+                                            <p className="text-[10px] text-muted-foreground">
+                                                {q.blockWhenExceeded ? 'Tự động dừng gọi AI khi vượt hạn mức' : 'Chỉ cảnh báo, không chặn tác vụ'}
+                                            </p>
+                                        </div>
+                                    </div>
+                                );
+                            })()}
+
+                            {/* Usage isolated by Channel */}
+                            <div className="rounded-xl border border-border bg-background/60 p-3.5 space-y-2.5">
+                                <p className="text-[11px] font-bold text-foreground flex items-center gap-1.5">
+                                    <DatabaseIcon className="h-3.5 w-3.5 text-blue-400" />
+                                    Tiêu thụ Token tách biệt theo Nền tảng (30 ngày)
+                                </p>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
+                                    {(['zalo', 'facebook', 'telegram', 'system'] as const).map((chKey) => {
+                                        const row = (usageDashboard?.byChannel || []).find((r: any) => r.channel === chKey);
+                                        const badge = CHANNEL_BADGE_MAP[chKey];
+                                        return (
+                                            <div key={chKey} className="rounded-lg border border-border/80 bg-card/60 p-2.5 space-y-1">
+                                                <div className="flex items-center gap-1.5">
+                                                    <ChannelPlatformLogo channel={chKey} className="h-4 w-4 shrink-0" />
+                                                    <span className={`inline-block text-[10px] font-semibold px-2 py-0.5 rounded-full border ${badge.tone}`}>
+                                                        {badge.label}
+                                                    </span>
+                                                </div>
+                                                <p className="text-sm font-bold text-foreground pt-0.5">
+                                                    {Number(row?.total_tokens || 0).toLocaleString()} <span className="text-[10px] font-normal text-muted-foreground">tokens</span>
+                                                </p>
+                                                <p className="text-[10px] text-muted-foreground">
+                                                    {Number(row?.request_count || 0)} lượt gọi · In {Number(row?.total_prompt_tokens || 0).toLocaleString()} / Out {Number(row?.total_completion_tokens || 0).toLocaleString()}
+                                                </p>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+
+                            {/* Quota Configuration Form */}
+                            <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3.5 space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <p className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
+                                        <SlidersIcon className="h-3.5 w-3.5" />
+                                        Cấu hình Hạn mức Usage & Cảnh báo
+                                    </p>
+                                    {quotaNotice && <span className="text-[11px] text-emerald-400 font-medium">{quotaNotice}</span>}
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                                    <div>
+                                        <label className="text-[10px] text-muted-foreground block mb-1">Giới hạn Token / ngày (0 = không giới hạn)</label>
+                                        <input
+                                            type="number"
+                                            min={0}
+                                            step={1000}
+                                            value={quotaForm.dailyTokenLimit}
+                                            onChange={(e) => setQuotaForm((p) => ({ ...p, dailyTokenLimit: Math.max(0, Number(e.target.value) || 0) }))}
+                                            className="w-full bg-card border border-input rounded-lg px-2.5 py-1.5 text-xs text-foreground outline-none"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="text-[10px] text-muted-foreground block mb-1">Giới hạn Token / tháng (0 = không giới hạn)</label>
+                                        <input
+                                            type="number"
+                                            min={0}
+                                            step={10000}
+                                            value={quotaForm.monthlyTokenLimit}
+                                            onChange={(e) => setQuotaForm((p) => ({ ...p, monthlyTokenLimit: Math.max(0, Number(e.target.value) || 0) }))}
+                                            className="w-full bg-card border border-input rounded-lg px-2.5 py-1.5 text-xs text-foreground outline-none"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="text-[10px] text-muted-foreground block mb-1">Giới hạn lượt gọi / ngày</label>
+                                        <input
+                                            type="number"
+                                            min={0}
+                                            step={10}
+                                            value={quotaForm.dailyRequestLimit}
+                                            onChange={(e) => setQuotaForm((p) => ({ ...p, dailyRequestLimit: Math.max(0, Number(e.target.value) || 0) }))}
+                                            className="w-full bg-card border border-input rounded-lg px-2.5 py-1.5 text-xs text-foreground outline-none"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="text-[10px] text-muted-foreground block mb-1">Giới hạn Token/ngày mỗi Model (đạt ngưỡng tự đổi Backup)</label>
+                                        <input
+                                            type="number"
+                                            min={0}
+                                            step={1000}
+                                            value={quotaForm.perAssistantDailyTokenLimit}
+                                            onChange={(e) => setQuotaForm((p) => ({ ...p, perAssistantDailyTokenLimit: Math.max(0, Number(e.target.value) || 0) }))}
+                                            className="w-full bg-card border border-input rounded-lg px-2.5 py-1.5 text-xs text-foreground outline-none"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="text-[10px] text-muted-foreground block mb-1">Ngưỡng cảnh báo (%)</label>
+                                        <input
+                                            type="number"
+                                            min={10}
+                                            max={99}
+                                            value={quotaForm.warnAtPercent}
+                                            onChange={(e) => setQuotaForm((p) => ({ ...p, warnAtPercent: Math.min(99, Math.max(10, Number(e.target.value) || 80)) }))}
+                                            className="w-full bg-card border border-input rounded-lg px-2.5 py-1.5 text-xs text-foreground outline-none"
+                                        />
+                                    </div>
+                                </div>
+                                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                                    <div className="flex flex-wrap items-center gap-4">
+                                        <label className="flex items-center gap-2 text-[11px] text-emerald-300 font-medium cursor-pointer select-none">
+                                            <input
+                                                type="checkbox"
+                                                checked={quotaForm.autoFailoverOnQuota}
+                                                onChange={(e) => setQuotaForm((p) => ({ ...p, autoFailoverOnQuota: e.target.checked }))}
+                                                className="accent-emerald-500 w-4 h-4"
+                                            />
+                                            Tự động đổi sang Model AI Backup khác khi hết token / quá tải (429/402)
+                                        </label>
+                                        <label className="flex items-center gap-2 text-[11px] text-foreground cursor-pointer select-none">
+                                            <input
+                                                type="checkbox"
+                                                checked={quotaForm.blockWhenExceeded}
+                                                onChange={(e) => setQuotaForm((p) => ({ ...p, blockWhenExceeded: e.target.checked }))}
+                                                className="accent-amber-500 w-4 h-4"
+                                            />
+                                            Dừng gọi khi vượt tổng hạn mức toàn hệ thống
+                                        </label>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        disabled={savingQuota}
+                                        onClick={async () => {
+                                            setSavingQuota(true);
+                                            try {
+                                                const res = await ipc.ai?.saveUsageQuota?.(quotaForm);
+                                                if (res?.success) {
+                                                    setQuotaNotice('Đã lưu cấu hình hạn mức & Backup');
+                                                    setTimeout(() => setQuotaNotice(null), 3500);
+                                                    await loadUsageDashboard();
+                                                }
+                                            } finally { setSavingQuota(false); }
+                                        }}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold disabled:opacity-50"
+                                    >
+                                        <SaveIcon className="h-3.5 w-3.5" />
+                                        {savingQuota ? 'Đang lưu...' : 'Lưu hạn mức'}
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* Automatic Backup Failover Chain Status */}
+                            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 space-y-2.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <p className="text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
+                                        <RepeatIcon className="h-3.5 w-3.5" />
+                                        Chuỗi Model Backup & Chuyển đổi tự động ({usageDashboard?.failover?.assistants?.length || 0} model sẵn sàng)
+                                    </p>
+                                    <button
+                                        type="button"
+                                        onClick={async () => {
+                                            await ipc.ai?.clearUsageCooldown?.();
+                                            await loadUsageDashboard();
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-emerald-500/30 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/15"
+                                    >
+                                        <RefreshIcon className="h-3 w-3" />
+                                        Mở lại tất cả model
+                                    </button>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                    {(usageDashboard?.failover?.assistants || []).map((a: any, idx: number) => (
+                                        <div key={a.id} className={`rounded-lg border p-2.5 space-y-1 ${a.inCooldown ? 'border-amber-500/40 bg-amber-500/10' : 'border-border bg-card/70'}`}>
+                                            <div className="flex items-center justify-between gap-1.5">
+                                                <span className="inline-flex items-center gap-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-muted text-foreground">
+                                                    <AIModelLogo platform={a.platform || a.model} className="h-3.5 w-3.5" />
+                                                    {a.isDefault ? 'Chính' : `Backup #${idx}`}
+                                                </span>
+                                                <span className={`text-[10px] font-semibold ${a.inCooldown ? 'text-amber-400' : 'text-emerald-400'}`}>
+                                                    {a.inCooldown ? 'Tạm nghỉ (Hết quota)' : 'Sẵn sàng'}
+                                                </span>
+                                            </div>
+                                            <p className="text-xs font-semibold text-foreground truncate">{a.name}</p>
+                                            <p className="text-[10px] text-muted-foreground truncate">
+                                                {a.model || a.platform} · Hôm nay: {Number(a.todayTokens || 0).toLocaleString()} tok
+                                            </p>
+                                            {a.inCooldown && a.cooldownReason && (
+                                                <p className="text-[10px] text-amber-300 truncate" title={a.cooldownReason}>{a.cooldownReason}</p>
+                                            )}
+                                        </div>
+                                    ))}
+                                </div>
+                                {(usageDashboard?.failover?.recentFailovers || []).length > 0 && (
+                                    <div className="pt-1 border-t border-border/50 space-y-1">
+                                        <p className="text-[10px] font-semibold text-muted-foreground">Lịch sử tự đổi sang Backup gần đây:</p>
+                                        {(usageDashboard.failover.recentFailovers || []).slice(0, 5).map((f: any, idx: number) => (
+                                            <p key={idx} className="text-[10px] text-foreground/85">
+                                                <span className="text-amber-400">{f.fromName}</span> → <span className="text-emerald-400 font-semibold">{f.toName}</span> ({f.reason})
+                                            </p>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Breakdown by Assistant & Feature */}
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                <div className="rounded-xl border border-border bg-background/60 p-3 space-y-2">
+                                    <p className="text-[11px] font-bold text-foreground">Theo Trợ lý / Model AI</p>
+                                    {(usageDashboard?.byAssistant || []).length === 0 ? (
+                                        <p className="text-[11px] text-muted-foreground py-3 text-center">Chưa có dữ liệu gọi AI trong 30 ngày qua.</p>
+                                    ) : (
+                                        <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                                            {(usageDashboard?.byAssistant || []).map((a: any, idx: number) => (
+                                                <div key={idx} className="flex items-center justify-between gap-2 text-[11px] border-b border-border/40 pb-1 last:border-0">
+                                                    <div className="flex items-center gap-2 min-w-0">
+                                                        <AIModelLogo platform={a.platform || a.model} className="h-4 w-4 shrink-0 text-foreground/80" />
+                                                        <div className="min-w-0">
+                                                            <p className="font-medium text-foreground truncate">{a.assistant_name || a.platform}</p>
+                                                            <p className="text-[10px] text-muted-foreground truncate">{a.model} · {a.request_count} lượt</p>
+                                                        </div>
+                                                    </div>
+                                                    <span className="font-bold text-foreground shrink-0">{Number(a.total_tokens || 0).toLocaleString()}</span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+
+                                <div className="rounded-xl border border-border bg-background/60 p-3 space-y-2">
+                                    <p className="text-[11px] font-bold text-foreground">Theo Tính năng sử dụng</p>
+                                    {(usageDashboard?.byFeature || []).length === 0 ? (
+                                        <p className="text-[11px] text-muted-foreground py-3 text-center">Chưa có thống kê theo tính năng.</p>
+                                    ) : (
+                                        <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                                            {(usageDashboard?.byFeature || []).map((f: any, idx: number) => (
+                                                <div key={idx} className="flex items-center justify-between gap-2 text-[11px] border-b border-border/40 pb-1 last:border-0">
+                                                    <span className="text-foreground capitalize">{f.feature} ({f.request_count} lượt)</span>
+                                                    <span className="font-bold text-foreground">{Number(f.total_tokens || 0).toLocaleString()} tokens</span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+
+                            {/* Recent Logs */}
+                            <div className="rounded-xl border border-border bg-background/60 p-3 space-y-2">
+                                <p className="text-[11px] font-bold text-foreground">Nhật ký tiêu thụ gần đây</p>
+                                {(usageDashboard?.recentLogs || []).length === 0 ? (
+                                    <p className="text-[11px] text-muted-foreground py-3 text-center">Chưa ghi nhận lượt gọi AI nào.</p>
+                                ) : (
+                                    <div className="max-h-48 overflow-y-auto divide-y divide-border/40">
+                                        {(usageDashboard?.recentLogs || []).map((log: any) => {
+                                            const badge = CHANNEL_BADGE_MAP[log.channel] || CHANNEL_BADGE_MAP.system;
+                                            return (
+                                                <div key={log.id} className="py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                                                    <div className="flex items-center gap-1.5 min-w-0">
+                                                        <ChannelPlatformLogo channel={log.channel} className="h-3.5 w-3.5 shrink-0" />
+                                                        <AIModelLogo platform={log.platform || log.model} className="h-3.5 w-3.5 shrink-0 text-foreground/80" />
+                                                        <span className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold shrink-0 ${badge.tone}`}>
+                                                            {badge.label}
+                                                        </span>
+                                                        <span className="font-medium text-foreground truncate">{log.assistant_name || log.model}</span>
+                                                        <span className="text-[10px] text-muted-foreground shrink-0">· {log.feature}</span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2 shrink-0 text-[10px] text-muted-foreground">
+                                                        <span className="font-semibold text-foreground">{Number(log.total_tokens || 0).toLocaleString()} tok</span>
+                                                        <span>{log.created_at ? new Date(log.created_at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : ''}</span>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
                     ) : (
                         <div className="flex-1 overflow-y-auto p-4">
-                            <AIWebLoginPanel onAssistantSynced={() => { void loadAssistants(); }} />
+                            <AIWebLoginPanel onAssistantSynced={() => { void loadAssistants(); void loadUsageDashboard(); }} />
                         </div>
                     )}
                 </div>

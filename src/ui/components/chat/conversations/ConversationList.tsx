@@ -1482,6 +1482,49 @@ export default function ConversationList() {
     await Promise.allSettled(tasks);
   });
 
+  // ── Shared-cookie / Employee mode safety-net reconciliation ──
+  // Even if a transient WebSocket packet or brief tunnel blip was missed, quietly reconcile the
+  // newest page of the open conversation + first conversation page every 30s (and on window focus,
+  // throttled to >= 5s) so multi-device cookie sessions never drop messages.
+  useEffect(() => {
+    if (!isEmp) return;
+    let inFlight = false;
+    let lastRunAt = 0;
+
+    const quietReconcile = async (minIntervalMs: number) => {
+      if (inFlight || document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastRunAt < minIntervalMs) return;
+      const accountId = useAccountStore.getState().activeAccountId;
+      if (!accountId) return;
+      inFlight = true;
+      lastRunAt = now;
+      try {
+        const tasks: Promise<unknown>[] = [loadFirstConversationPage(accountId, false)];
+        const chat = useChatStore.getState();
+        if (chat.activeThreadId && !chat.activeTopicId) {
+          tasks.push(reloadNewestPage(accountId, chat.activeThreadId));
+        }
+        await Promise.allSettled(tasks);
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const timer = setInterval(() => { void quietReconcile(25_000); }, 30_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void quietReconcile(5_000);
+    };
+    const onFocus = () => { void quietReconcile(5_000); };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [isEmp]);
+
 
   /** Hide the phone number search result (X button, delete / close the search box, type again); a search that is still running is ignored later. */
   const clearPhoneSearch = () => {

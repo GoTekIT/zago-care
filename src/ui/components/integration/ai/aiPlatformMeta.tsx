@@ -1,5 +1,16 @@
 import React from 'react';
-import { AlertIcon, BotIcon, LightningIcon, PluginIcon, RefreshIcon, ShuffleIcon, SparklesIcon, TargetIcon } from '@/components/common/icons';
+import {
+  ClaudeLogoIcon,
+  CodexLogoIcon,
+  DeepSeekLogoIcon,
+  GeminiLogoIcon,
+  LightningIcon,
+  OpenAILogoIcon,
+  OpenRouterLogoIcon,
+  PluginIcon,
+  RefreshIcon,
+  ShuffleIcon,
+} from '@/components/common/icons';
 import { PLUGIN_AI_PLATFORM } from '../../../../shared/ai/pluginAiProvider';
 import { tr } from '../../../../shared/i18n';
 
@@ -16,18 +27,21 @@ export interface AIPlatformMeta {
  * Each place used to keep its own copy and was missing Mistral / 9Router / OpenRouter, so those platforms' cards showed the "OpenAI" label.
  */
 export const AI_PLATFORM_META: Record<string, AIPlatformMeta> = {
-  openai:     { label: 'OpenAI',     color: 'bg-green-600',  icon: <BotIcon className="w-4 h-4" /> },
-  gemini:     { label: 'Gemini',     color: 'bg-blue-600',   icon: <SparklesIcon className="w-4 h-4" /> },
-  claude:     { label: 'Claude',     color: 'bg-amber-600',  icon: <AlertIcon className="w-4 h-4" /> },
-  deepseek:   { label: 'DeepSeek',   color: 'bg-purple-600', icon: <TargetIcon className="w-4 h-4" /> },
-  grok:       { label: 'Grok',       color: 'bg-orange-600', icon: <LightningIcon className="w-4 h-4" /> },
-  mistral:    { label: 'Mistral',    color: 'bg-sky-600',    icon: <RefreshIcon className="w-4 h-4" /> },
-  '9router':  { label: '9Router',    color: 'bg-cyan-600',   icon: <ShuffleIcon className="w-4 h-4" /> },
-  openrouter:  { label: 'OpenRouter',    color: 'bg-indigo-600', icon: <ShuffleIcon className="w-4 h-4" /> },
-  web_chatgpt: { label: 'ChatGPT (Login)', color: 'bg-emerald-600', icon: <BotIcon className="w-4 h-4" /> },
-  web_codex:   { label: 'Codex (Login)',   color: 'bg-slate-700',   icon: <LightningIcon className="w-4 h-4" /> },
-  web_claude:  { label: 'Claude (Login)',  color: 'bg-amber-600',   icon: <SparklesIcon className="w-4 h-4" /> },
-  web_gemini:  { label: 'Gemini (Login)',  color: 'bg-blue-600',    icon: <SparklesIcon className="w-4 h-4" /> },
+  openai:     { label: 'OpenAI',     color: 'bg-emerald-600', icon: <OpenAILogoIcon className="w-4 h-4" /> },
+  gemini:     { label: 'Gemini',     color: 'bg-blue-600',    icon: <GeminiLogoIcon className="w-4 h-4" /> },
+  claude:     { label: 'Claude',     color: 'bg-amber-600',   icon: <ClaudeLogoIcon className="w-4 h-4" /> },
+  deepseek:   { label: 'DeepSeek',   color: 'bg-purple-600',  icon: <DeepSeekLogoIcon className="w-4 h-4" /> },
+  grok:       { label: 'Grok',       color: 'bg-orange-600',  icon: <LightningIcon className="w-4 h-4" /> },
+  mistral:    { label: 'Mistral',    color: 'bg-sky-600',     icon: <RefreshIcon className="w-4 h-4" /> },
+  '9router':  { label: '9Router',    color: 'bg-cyan-600',    icon: <ShuffleIcon className="w-4 h-4" /> },
+  openrouter: { label: 'OpenRouter', color: 'bg-indigo-600',  icon: <OpenRouterLogoIcon className="w-4 h-4" /> },
+  web_chatgpt: { label: 'ChatGPT (Login)', color: 'bg-emerald-600', icon: <OpenAILogoIcon className="w-4 h-4" /> },
+  web_codex:   { label: 'Codex (Login)',   color: 'bg-slate-700',   icon: <CodexLogoIcon className="w-4 h-4" /> },
+  web_claude:  { label: 'Claude (Login)',  color: 'bg-amber-600',   icon: <ClaudeLogoIcon className="w-4 h-4" /> },
+  web_gemini:  { label: 'Gemini (Login)',  color: 'bg-blue-600',    icon: <GeminiLogoIcon className="w-4 h-4" /> },
+  cli_codex:   { label: 'Codex CLI',       color: 'bg-slate-800',   icon: <CodexLogoIcon className="w-4 h-4" /> },
+  cli_claude:  { label: 'Claude Code CLI', color: 'bg-amber-700',   icon: <ClaudeLogoIcon className="w-4 h-4" /> },
+  cli_gemini:  { label: 'Gemini CLI',      color: 'bg-blue-700',    icon: <GeminiLogoIcon className="w-4 h-4" /> },
   // The label is the generic one; aiAssistantSubtitle swaps in the provider's own label when it is known.
   plugin:     { label: tr('Ứng dụng'), color: 'bg-teal-600', icon: <PluginIcon className="w-4 h-4" /> },
 };

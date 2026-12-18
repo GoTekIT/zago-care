@@ -4,9 +4,12 @@ import Logger from '../../utils/Logger';
 import { tokenizeVi } from './KnowledgeRagService';
 import { automationsPausedAfterRestore } from '../cloudflare/restoreGate';
 
+export type AIChannel = 'zalo' | 'facebook' | 'telegram';
+
 export interface LearnedMemoryItem {
     id: number;
     owner_zalo_id: string;
+    channel: string;
     thread_id: string;
     topic: string;
     question: string;
@@ -19,8 +22,31 @@ export interface LearnedMemoryItem {
     updated_at: number;
 }
 
+export interface ChannelTrainingProgressItem {
+    channel: AIChannel;
+    totalThreads: number;
+    scannedThreads: number;
+    percent: number;
+    totalMessagesScanned: number;
+    learnedCount: number;
+    totalMemories: number;
+    totalReuses: number;
+    lastMsgTimestamp: number;
+    lastTrainedAt: number;
+    status: 'idle' | 'running' | 'completed' | 'paused';
+    currentThread: string;
+    lastSummary: string;
+}
+
 const AUTO_LEARN_SETTING_KEY = 'ai_auto_learn_enabled';
 const SILENT_TRAINING_STATE_KEY = 'ai_silent_training_state_v1';
+const SILENT_INTERVAL_MS = 2 * 60 * 1000;
+const BATCH_THREADS_PER_CHANNEL = 40;
+const TRAINING_CONCURRENCY = 4;
+const MESSAGES_WINDOW_PER_ACCOUNT = 3000;
+const CONTINUATION_DELAY_MS = 4000;
+const MAX_CONTINUATION_STREAK = 25;
+const AI_CHANNELS: AIChannel[] = ['zalo', 'facebook', 'telegram'];
 
 interface SilentTrainingState {
     lastTrainedAt: number;
@@ -51,11 +77,34 @@ export function tokenJaccard(a: string, b: string): number {
     return inter / (setA.size + setB.size - inter);
 }
 
+export function cleanMessageTextForLearning(raw: string): string {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    if (s.startsWith('{') && s.endsWith('}')) {
+        try {
+            const obj = JSON.parse(s);
+            if (!obj || typeof obj !== 'object') return '';
+            // Skip pure media/photo/sticker/recalled JSON payloads
+            if (obj.params || obj.href || obj.action) return '';
+            const candidate = String(obj.title || obj.description || obj.msg || '').trim();
+            if (!candidate || /tin nhắn đã bị thu hồi/i.test(candidate)) return '';
+            return candidate;
+        } catch {
+            return '';
+        }
+    }
+    if (s.startsWith('[') && s.endsWith(']')) return '';
+    if (/^https?:\/\/\S+$/i.test(s)) return '';
+    return s;
+}
+
+const AUTO_REPLY_SPAM_RE = /(đây là tin nhắn tự động|tin nhắn tự động|chúng tớ tạm nghỉ|ngoài giờ làm việc|auto[- ]?reply|xem giá \+ đặt hàng|@[\w]+_bot|dịch vụ tiền bẩn|xả sll acc)/i;
+
 export function isSubstantiveQaPair(question: string, answer: string): boolean {
-    const q = String(question || '').trim();
-    const a = String(answer || '').trim();
+    const q = cleanMessageTextForLearning(question);
+    const a = cleanMessageTextForLearning(answer);
     if (q.length < 10 || a.length < 18) return false;
-    if (q.startsWith('[') && q.endsWith(']')) return false;
+    if (AUTO_REPLY_SPAM_RE.test(q) || AUTO_REPLY_SPAM_RE.test(a)) return false;
     const normA = tokenizeVi(a).join(' ');
     if (TRIVIAL_REPLIES.has(normA)) return false;
     const qTokens = tokenizeVi(q);
@@ -78,6 +127,8 @@ class AILearningService {
     private static instance: AILearningService;
     private started = false;
     private trainingTimer: ReturnType<typeof setInterval> | null = null;
+    private continuationTimer: ReturnType<typeof setTimeout> | null = null;
+    private continuationStreak = 0;
     private trainingRunning = false;
 
     public static getInstance(): AILearningService {
@@ -116,6 +167,10 @@ class AILearningService {
         if (this.trainingTimer) {
             clearInterval(this.trainingTimer);
             this.trainingTimer = null;
+        }
+        if (this.continuationTimer) {
+            clearTimeout(this.continuationTimer);
+            this.continuationTimer = null;
         }
     }
 
@@ -169,26 +224,58 @@ class AILearningService {
         });
 
         // Silent background auto-training loop: scans historical/recent conversations & reply outcomes
-        // without opening ANY popup or headless browser window (API model or fast local NLP only).
+        // incrementally per channel without opening ANY popup or headless browser window.
         if (!this.trainingTimer) {
             this.trainingTimer = setInterval(() => {
                 void this.runSilentTrainingCycle(false);
-            }, 10 * 60 * 1000);
+            }, SILENT_INTERVAL_MS);
             (this.trainingTimer as any)?.unref?.();
             const initTimer = setTimeout(() => {
                 void this.runSilentTrainingCycle(false);
-            }, 35_000);
+            }, 25_000);
             (initTimer as any)?.unref?.();
         }
 
         Logger.log('[AILearning] Started continuous multi-channel silent training engine');
     }
 
+    private getOwnerIdsForChannel(channel: AIChannel): string[] {
+        const db = DatabaseService.getInstance();
+        const owners = new Set<string>();
+        try {
+            // ONLY train accounts that are currently ACTIVE / LOGGED IN — never scan logged-out accounts!
+            if (channel === 'facebook') {
+                const fbRows = (db as any).query(`SELECT id, facebook_id FROM fb_accounts WHERE status = 'connected'`, []) as any[];
+                for (const r of fbRows || []) {
+                    if (r?.id) owners.add(String(r.id));
+                    if (r?.facebook_id) owners.add(String(r.facebook_id));
+                }
+            } else if (channel === 'telegram') {
+                const rows = (db as any).query(
+                    `SELECT zalo_id FROM accounts WHERE is_active = 1 AND channel IN ('telegram', 'telegram_user', 'telegram_bot')`,
+                    [],
+                ) as any[];
+                for (const r of rows || []) if (r?.zalo_id) owners.add(String(r.zalo_id));
+            } else {
+                const rows = (db as any).query(
+                    `SELECT zalo_id FROM accounts WHERE is_active = 1 AND COALESCE(NULLIF(channel, ''), 'zalo') = 'zalo'`,
+                    [],
+                ) as any[];
+                for (const r of rows || []) if (r?.zalo_id) owners.add(String(r.zalo_id));
+            }
+        } catch {}
+        return Array.from(owners);
+    }
+
     /**
      * Silently scan recent multi-channel conversations + follow-up outcomes in SQLite
-     * to train AI memory in the background — strictly ZERO browser popups and ZERO web-AI windows.
+     * using strictly indexed, bounded queries (<15ms even on multi-GB DBs) with event-loop yields
+     * and strict data isolation per channel (zalo / facebook / telegram) — ZERO popups & ZERO UI freeze.
      */
-    public async runSilentTrainingCycle(force = false): Promise<{
+    public async runSilentTrainingCycle(
+        force = false,
+        targetChannel?: 'all' | AIChannel,
+    ): Promise<{
         success: boolean;
         scannedThreads: number;
         learnedCount: number;
@@ -205,68 +292,227 @@ class AILearningService {
         this.trainingRunning = true;
         let scannedThreads = 0;
         let learnedCount = 0;
+        let maxTs = state.lastMsgTimestamp;
+
         try {
             const db = DatabaseService.getInstance();
-            // On first run, scan the last 30 days; afterward incremental since last cursor (with 1h overlap)
-            const sinceMs = force
-                ? Date.now() - 30 * 24 * 60 * 60 * 1000
-                : (state.lastMsgTimestamp > 0
-                    ? Math.max(0, state.lastMsgTimestamp - 60 * 60 * 1000)
-                    : Date.now() - 30 * 24 * 60 * 60 * 1000);
+            const channelsToRun: AIChannel[] = targetChannel && targetChannel !== 'all'
+                ? [db.normalizeAIChannel(targetChannel)]
+                : AI_CHANNELS;
 
-            const threads = (db as any).query(
-                `SELECT owner_zalo_id, CAST(thread_id AS TEXT) AS thread_id, MAX(timestamp) AS max_ts, COUNT(*) AS cnt
-                 FROM messages
-                 WHERE timestamp >= ? AND LENGTH(TRIM(COALESCE(content, ''))) >= 10
-                 GROUP BY owner_zalo_id, CAST(thread_id AS TEXT)
-                 HAVING cnt >= 2
-                 ORDER BY max_ts DESC
-                 LIMIT 25`,
-                [sinceMs],
-            ) as Array<{ owner_zalo_id: string; thread_id: string; max_ts: number; cnt: number }>;
+            for (const ch of channelsToRun) {
+                const ownerIds = this.getOwnerIdsForChannel(ch);
 
-            let maxTs = state.lastMsgTimestamp;
-            for (const t of threads || []) {
-                if (Number(t.max_ts) > maxTs) maxTs = Number(t.max_ts);
-                scannedThreads++;
-                try {
-                    const res = await this.distillConversation({
-                        zaloId: t.owner_zalo_id,
-                        threadId: t.thread_id,
-                        silentOnly: true, // Never open Web-AI browser windows during silent training
+                // Prune any stale cursors from logged-out accounts for this channel
+                if (ownerIds.length === 0) {
+                    try {
+                        db.run(`DELETE FROM ai_trained_threads WHERE channel = ?`, [ch]);
+                    } catch {}
+                    db.upsertAITrainingProgress({
+                        channel: ch,
+                        total_threads: 0,
+                        scanned_threads: 0,
+                        total_messages_scanned: 0,
+                        learned_count: 0,
+                        last_msg_timestamp: 0,
+                        last_trained_at: Date.now(),
+                        status: 'idle',
+                        current_thread: '',
+                        last_summary: `Chưa có tài khoản ${ch.toUpperCase()} đang đăng nhập`,
                     });
-                    if (res?.learnedCount > 0) {
-                        learnedCount += res.learnedCount;
+                    continue;
+                }
+
+                try {
+                    const placeholders = ownerIds.map(() => '?').join(',');
+                    db.run(
+                        `DELETE FROM ai_trained_threads WHERE channel = ? AND owner_zalo_id NOT IN (${placeholders})`,
+                        [ch, ...ownerIds],
+                    );
+                } catch {}
+
+                // Fast indexed bulk discovery: inspect top 3000 messages per account via idx_messages_owner_timestamp
+                // (never reads content blobs in discovery query -> <30ms even on multi-GB DBs)
+                const candidateMap = new Map<string, { owner_zalo_id: string; thread_id: string; max_ts: number; cnt: number }>();
+                for (const ownerId of ownerIds) {
+                    try {
+                        const rows = (db as any).query(
+                            `SELECT owner_zalo_id, thread_id, MAX(timestamp) AS max_ts, COUNT(*) AS cnt
+                             FROM (
+                               SELECT owner_zalo_id, thread_id, timestamp
+                               FROM messages
+                               WHERE owner_zalo_id = ?
+                               ORDER BY timestamp DESC
+                               LIMIT ${MESSAGES_WINDOW_PER_ACCOUNT}
+                             )
+                             GROUP BY owner_zalo_id, thread_id
+                             HAVING cnt >= 2`,
+                            [ownerId],
+                        ) as Array<{ owner_zalo_id: string; thread_id: string; max_ts: number; cnt: number }>;
+                        for (const r of rows || []) {
+                            const tid = String(r.thread_id || '');
+                            if (!tid) continue;
+                            candidateMap.set(`${r.owner_zalo_id}::${tid}`, {
+                                owner_zalo_id: String(r.owner_zalo_id),
+                                thread_id: tid,
+                                max_ts: Number(r.max_ts) || 0,
+                                cnt: Number(r.cnt) || 0,
+                            });
+                        }
+                    } catch {}
+                    await new Promise((r) => setTimeout(r, 8));
+                }
+
+                // Load already-trained thread cursors for this channel (tiny table)
+                const trainedMap = new Map<string, number>();
+                try {
+                    const tRows = (db as any).query(
+                        `SELECT owner_zalo_id, thread_id, last_msg_ts FROM ai_trained_threads WHERE channel = ?`,
+                        [ch],
+                    ) as Array<{ owner_zalo_id: string; thread_id: string; last_msg_ts: number }>;
+                    for (const tr of tRows || []) {
+                        trainedMap.set(`${tr.owner_zalo_id}::${tr.thread_id}`, Number(tr.last_msg_ts) || 0);
                     }
                 } catch {}
-            }
 
-            // Reinforce templates/follow-ups that actually earned customer replies
-            try {
-                const winningFollowups = (db as any).query(
-                    `SELECT owner_zalo_id, contact_id, step_label, generated_message, template_message
-                     FROM ai_followup_sequences
-                     WHERE status = 'skipped_replied'
-                       AND LENGTH(TRIM(COALESCE(generated_message, template_message, ''))) >= 20
-                     ORDER BY scheduled_at DESC LIMIT 10`,
-                    [],
-                ) as any[];
-                for (const wf of winningFollowups || []) {
-                    const ans = String(wf.generated_message || wf.template_message || '').trim();
-                    const q = `Chăm sóc & mở lời hiệu quả (${wf.step_label || 'Follow-up'})`;
-                    if (ans.length >= 20) {
-                        this.upsertLearnedQa({
-                            owner_zalo_id: String(wf.owner_zalo_id || ''),
-                            thread_id: String(wf.contact_id || ''),
-                            topic: 'Vận hành CSKH',
-                            question: q,
-                            answer: ans.slice(0, 1200),
-                            source: 'followup_reply_win',
-                            confidence: 0.86,
-                        });
+                const allCandidates = Array.from(candidateMap.values()).sort((a, b) => b.max_ts - a.max_ts);
+                const pendingThreads = allCandidates
+                    .filter((c) => {
+                        const prevTs = trainedMap.get(`${c.owner_zalo_id}::${c.thread_id}`) || 0;
+                        return c.max_ts > prevTs;
+                    })
+                    .slice(0, BATCH_THREADS_PER_CHANNEL);
+
+                // Total tracked threads = union of trained threads + active recent threads (always fast & accurate)
+                const uniqueThreadKeys = new Set<string>([...trainedMap.keys(), ...candidateMap.keys()]);
+                const totalThreads = uniqueThreadKeys.size;
+
+                const trainedRowBefore = (db as any).queryOne(
+                    `SELECT COUNT(*) AS scanned, COALESCE(SUM(msg_count), 0) AS msgs, COALESCE(SUM(learned_count), 0) AS learned
+                     FROM ai_trained_threads WHERE channel = ?`,
+                    [ch],
+                ) || {};
+
+                let chScanned = Number(trainedRowBefore.scanned) || 0;
+                let chMsgsScanned = Number(trainedRowBefore.msgs) || 0;
+                let chLearnedTotal = Number(trainedRowBefore.learned) || 0;
+                let chMaxTs = Number(
+                    (db as any).queryOne(`SELECT MAX(last_msg_ts) AS m FROM ai_trained_threads WHERE channel = ?`, [ch])?.m || 0,
+                );
+                let chBatchLearned = 0;
+
+                if (pendingThreads.length > 0) {
+                    db.upsertAITrainingProgress({
+                        channel: ch,
+                        total_threads: totalThreads,
+                        scanned_threads: Math.min(totalThreads, chScanned),
+                        total_messages_scanned: chMsgsScanned,
+                        learned_count: chLearnedTotal,
+                        last_msg_timestamp: chMaxTs,
+                        last_trained_at: Date.now(),
+                        status: 'running',
+                        current_thread: pendingThreads[0].thread_id,
+                        last_summary: `Đang học hàng loạt ${pendingThreads.length} hội thoại/nhóm ${ch.toUpperCase()} (${TRAINING_CONCURRENCY} luồng)...`,
+                    });
+                    EventBroadcaster.emit('ai:trainingProgress', { stats: this.getLearningStats() });
+
+                    // Process in isolated concurrent mini-waves of TRAINING_CONCURRENCY per channel
+                    for (let idx = 0; idx < pendingThreads.length; idx += TRAINING_CONCURRENCY) {
+                        const wave = pendingThreads.slice(idx, idx + TRAINING_CONCURRENCY);
+                        await Promise.all(
+                            wave.map(async (t) => {
+                                if (Number(t.max_ts) > maxTs) maxTs = Number(t.max_ts);
+                                if (Number(t.max_ts) > chMaxTs) chMaxTs = Number(t.max_ts);
+                                scannedThreads++;
+                                let threadLearned = 0;
+                                try {
+                                    const res = await this.distillConversation({
+                                        zaloId: t.owner_zalo_id,
+                                        threadId: t.thread_id,
+                                        channel: ch,
+                                        silentOnly: true,
+                                    });
+                                    threadLearned = res?.learnedCount || 0;
+                                    if (threadLearned > 0) {
+                                        learnedCount += threadLearned;
+                                        chBatchLearned += threadLearned;
+                                    }
+                                } catch {}
+
+                                db.markAIThreadTrained({
+                                    channel: ch,
+                                    owner_zalo_id: t.owner_zalo_id,
+                                    thread_id: t.thread_id,
+                                    last_msg_ts: Number(t.max_ts) || Date.now(),
+                                    msg_count: Number(t.cnt) || 0,
+                                    learned_count: threadLearned,
+                                });
+                            }),
+                        );
+                        // Yield back to Electron main event loop between waves so UI remains completely responsive
+                        await new Promise((r) => setTimeout(r, 12));
                     }
                 }
-            } catch {}
+
+                // Reinforce follow-ups that actually earned customer replies for this channel
+                try {
+                    const winningFollowups = (db as any).query(
+                        `SELECT owner_zalo_id, contact_id, step_label, generated_message, template_message
+                         FROM ai_followup_sequences
+                         WHERE status = 'skipped_replied'
+                           AND LENGTH(TRIM(COALESCE(generated_message, template_message, ''))) >= 20
+                         ORDER BY scheduled_at DESC LIMIT 8`,
+                        [],
+                    ) as any[];
+                    for (const wf of winningFollowups || []) {
+                        const wfCh = db.normalizeAIChannel(undefined, String(wf.owner_zalo_id || ''));
+                        if (wfCh !== ch) continue;
+                        const ans = String(wf.generated_message || wf.template_message || '').trim();
+                        const q = `Chăm sóc & mở lời hiệu quả (${wf.step_label || 'Follow-up'})`;
+                        if (ans.length >= 20) {
+                            this.upsertLearnedQa({
+                                owner_zalo_id: String(wf.owner_zalo_id || ''),
+                                channel: ch,
+                                thread_id: String(wf.contact_id || ''),
+                                topic: 'Vận hành CSKH',
+                                question: q,
+                                answer: ans.slice(0, 1200),
+                                source: 'followup_reply_win',
+                                confidence: 0.86,
+                            });
+                        }
+                    }
+                } catch {}
+
+                const trainedAfter = (db as any).queryOne(
+                    `SELECT COUNT(*) AS scanned, COALESCE(SUM(msg_count), 0) AS msgs, COALESCE(SUM(learned_count), 0) AS learned
+                     FROM ai_trained_threads WHERE channel = ?`,
+                    [ch],
+                ) || {};
+                chScanned = Math.min(totalThreads, Number(trainedAfter.scanned) || 0);
+                chMsgsScanned = Number(trainedAfter.msgs) || 0;
+                chLearnedTotal = Number(trainedAfter.learned) || 0;
+
+                const status: 'idle' | 'completed' = totalThreads > 0 && chScanned >= totalThreads ? 'completed' : 'idle';
+                const summaryMsg = totalThreads === 0
+                    ? `Chưa có hội thoại ${ch.toUpperCase()} để học`
+                    : (status === 'completed'
+                        ? `Đã học hoàn tất ${chScanned}/${totalThreads} hội thoại (${chMsgsScanned} tin nhắn)`
+                        : `Đã quét ${chScanned}/${totalThreads} hội thoại (+${chBatchLearned} tri thức mới)`);
+
+                db.upsertAITrainingProgress({
+                    channel: ch,
+                    total_threads: totalThreads,
+                    scanned_threads: chScanned,
+                    total_messages_scanned: chMsgsScanned,
+                    learned_count: chLearnedTotal,
+                    last_msg_timestamp: chMaxTs,
+                    last_trained_at: Date.now(),
+                    status,
+                    current_thread: '',
+                    last_summary: summaryMsg,
+                });
+            }
 
             const nextState: SilentTrainingState = {
                 lastTrainedAt: Date.now(),
@@ -274,11 +520,28 @@ class AILearningService {
                 trainedThreadsCount: state.trainedThreadsCount + scannedThreads,
                 totalLearnedFromScan: state.totalLearnedFromScan + learnedCount,
                 lastSummary: scannedThreads > 0
-                    ? `Đã quét ${scannedThreads} hội thoại, cập nhật ${learnedCount} tình huống mới`
-                    : 'Đã đồng bộ xong lịch sử hội thoại gần nhất',
+                    ? `Đã quét ngầm ${scannedThreads} hội thoại, cập nhật ${learnedCount} tri thức mới`
+                    : 'Đã đồng bộ tiến độ học tách biệt theo từng nền tảng',
             };
             this.saveSilentTrainingState(nextState);
-            EventBroadcaster.emit('ai:learningUpdated', { stats: this.getLearningStats() });
+            const stats = this.getLearningStats();
+            EventBroadcaster.emit('ai:trainingProgress', { stats });
+            EventBroadcaster.emit('ai:learningUpdated', { stats });
+
+            // Continue fast bulk backlog sync until each channel reaches 100%
+            const hasMorePending = (stats.progress || []).some((p) => p.totalThreads > p.scannedThreads);
+            if (hasMorePending && this.isAutoLearnEnabled() && !automationsPausedAfterRestore() && this.continuationStreak < MAX_CONTINUATION_STREAK) {
+                this.continuationStreak++;
+                if (this.continuationTimer) clearTimeout(this.continuationTimer);
+                this.continuationTimer = setTimeout(() => {
+                    this.continuationTimer = null;
+                    void this.runSilentTrainingCycle(false, targetChannel);
+                }, CONTINUATION_DELAY_MS);
+                (this.continuationTimer as any)?.unref?.();
+            } else if (!hasMorePending) {
+                this.continuationStreak = 0;
+            }
+
             if (scannedThreads > 0 || learnedCount > 0) {
                 Logger.log(`[AILearning] Silent training cycle: scanned ${scannedThreads} threads, learned ${learnedCount} Q&A pairs`);
             }
@@ -296,14 +559,13 @@ class AILearningService {
         const db = DatabaseService.getInstance();
         try {
             const cutoff = Date.now() - 30 * 60 * 1000;
-            const prevCustomer = (db as any).queryOne(
-                `SELECT content FROM messages
-                 WHERE owner_zalo_id = ? AND CAST(thread_id AS TEXT) = ?
-                   AND is_sent = 0 AND timestamp >= ?
-                   AND LENGTH(TRIM(COALESCE(content, ''))) >= 10
-                 ORDER BY timestamp DESC, id DESC LIMIT 1`,
+            const recentRows = (db as any).query(
+                `SELECT is_sent, content FROM messages
+                 WHERE owner_zalo_id = ? AND thread_id = ? AND timestamp >= ?
+                 ORDER BY timestamp DESC, id DESC LIMIT 10`,
                 [zaloId, String(threadId), cutoff],
-            );
+            ) as Array<{ is_sent: number; content: string }>;
+            const prevCustomer = (recentRows || []).find((r) => r.is_sent === 0 && typeof r.content === 'string' && r.content.trim().length >= 10);
             const question = String(prevCustomer?.content || '').trim();
             if (!isSubstantiveQaPair(question, staffReply)) return null;
 
@@ -350,9 +612,10 @@ class AILearningService {
         return { success: Boolean(id), id: id || undefined };
     }
 
-    /** Deduplicate similar learned questions before inserting/updating. */
+    /** Deduplicate similar learned questions before inserting/updating (strictly per channel + account + thread). */
     public upsertLearnedQa(entry: {
         owner_zalo_id?: string;
+        channel?: string;
         thread_id?: string;
         topic?: string;
         question: string;
@@ -361,12 +624,20 @@ class AILearningService {
         confidence?: number;
     }): number {
         const db = DatabaseService.getInstance();
-        const existing = db.listAILearnedMemories({ limit: 300 });
+        const resolvedCh = db.normalizeAIChannel(entry.channel, entry.owner_zalo_id);
+        const existing = db.listAILearnedMemories({
+            channel: resolvedCh,
+            ownerZaloId: entry.owner_zalo_id || undefined,
+            threadId: entry.thread_id || undefined,
+            limit: 100,
+        });
         for (const mem of existing) {
             if (tokenJaccard(mem.question, entry.question) >= 0.65) {
                 const nextConf = Math.min(1, Math.max(mem.confidence, entry.confidence ?? 0.8) + 0.05);
                 db.saveAILearnedMemory({
                     id: mem.id,
+                    owner_zalo_id: mem.owner_zalo_id || entry.owner_zalo_id,
+                    channel: resolvedCh,
                     topic: entry.topic || mem.topic || inferTopicFromText(entry.question),
                     question: entry.question,
                     answer: entry.answer,
@@ -379,6 +650,7 @@ class AILearningService {
         }
         const id = db.saveAILearnedMemory({
             ...entry,
+            channel: resolvedCh,
             topic: entry.topic || inferTopicFromText(entry.question),
             approved: 1,
         });
@@ -393,18 +665,22 @@ class AILearningService {
     public async distillConversation(params: {
         zaloId: string;
         threadId: string;
+        channel?: string;
         assistantId?: string;
         silentOnly?: boolean;
     }): Promise<{ success: boolean; learnedCount: number; items: Array<{ topic: string; question: string; answer: string }>; usedAi: boolean; error?: string }> {
         const db = DatabaseService.getInstance();
+        const resolvedCh = db.normalizeAIChannel(params.channel, params.zaloId);
         const rows = (db as any).query(
             `SELECT is_sent, content FROM messages
-             WHERE owner_zalo_id = ? AND CAST(thread_id AS TEXT) = ?
-               AND LENGTH(TRIM(COALESCE(content, ''))) > 0
-             ORDER BY timestamp DESC, id DESC LIMIT 30`,
+             WHERE owner_zalo_id = ? AND thread_id = ?
+             ORDER BY timestamp DESC, id DESC LIMIT 40`,
             [params.zaloId, String(params.threadId)],
         ) as Array<{ is_sent: number; content: string }>;
-        const msgs = (rows || []).reverse();
+        const msgs = (rows || [])
+            .map((r) => ({ is_sent: r.is_sent, content: cleanMessageTextForLearning(r?.content) }))
+            .filter((r) => r.content.length > 0)
+            .reverse();
         if (msgs.length < 2) {
             return { success: false, learnedCount: 0, items: [], usedAi: false, error: 'Hội thoại quá ngắn để rút trích tri thức' };
         }
@@ -438,6 +714,7 @@ class AILearningService {
                         { role: 'user', content: prompt },
                     ],
                     { maxTokens: 1000, temperature: 0.2 },
+                    { feature: 'chat', accountId: params.zaloId, threadId: params.threadId, channel: resolvedCh },
                 );
                 const raw = String(resp?.result || '');
                 const start = raw.indexOf('[');
@@ -453,6 +730,7 @@ class AILearningService {
                             if (q.length >= 6 && a.length >= 10) {
                                 this.upsertLearnedQa({
                                     owner_zalo_id: params.zaloId,
+                                    channel: resolvedCh,
                                     thread_id: params.threadId,
                                     topic,
                                     question: q,
@@ -483,6 +761,7 @@ class AILearningService {
                     const topic = inferTopicFromText(q);
                     this.upsertLearnedQa({
                         owner_zalo_id: params.zaloId,
+                        channel: resolvedCh,
                         thread_id: params.threadId,
                         topic,
                         question: q.slice(0, 500),
@@ -504,16 +783,18 @@ class AILearningService {
         };
     }
 
-    /** Promote a verified learned memory into a permanent RAG Knowledge Base doc. */
+    /** Promote a verified learned memory into a permanent RAG Knowledge Base doc (preserving channel isolation). */
     public promoteMemoryToKnowledgeDoc(memoryId: number): { success: boolean; docId?: number } {
         const db = DatabaseService.getInstance();
         const mem = db.listAILearnedMemories({ limit: 500 }).find((m) => m.id === memoryId);
         if (!mem) return { success: false };
+        const ch = mem.channel || db.normalizeAIChannel(undefined, mem.owner_zalo_id);
         const docId = db.saveAIKnowledgeDoc({
-            title: `[AI Học] ${mem.topic}: ${mem.question.slice(0, 70)}`,
+            title: `[AI Học · ${ch.toUpperCase()}] ${mem.topic}: ${mem.question.slice(0, 70)}`,
             category: mem.topic || 'learned',
+            channel: ch,
             content: `Tình huống / Câu hỏi khách hàng:\n${mem.question}\n\nCách trả lời chuẩn đã kiểm chứng:\n${mem.answer}`,
-            tags: `ai-learned,${mem.topic}`,
+            tags: `ai-learned,${ch},${mem.topic}`,
             enabled: 1,
         });
         db.bumpAILearnedMemoryUsage(memoryId);
@@ -521,15 +802,23 @@ class AILearningService {
         return { success: true, docId };
     }
 
-    public getLearningStats(): {
+    public getLearningStats(channelFilter?: string): {
         autoLearnEnabled: boolean;
         totalMemories: number;
         approvedMemories: number;
         totalReuses: number;
         topTopics: Array<{ topic: string; count: number }>;
         silentTraining: SilentTrainingState;
+        channelBreakdown: Record<AIChannel, ChannelTrainingProgressItem>;
+        progress: ChannelTrainingProgressItem[];
     } {
-        const list = DatabaseService.getInstance().listAILearnedMemories({ limit: 500 });
+        const db = DatabaseService.getInstance();
+        const allMemories = db.listAILearnedMemories({ limit: 500 });
+        const normalizedFilter = channelFilter && channelFilter !== 'all' ? db.normalizeAIChannel(channelFilter) : undefined;
+        const list = normalizedFilter
+            ? allMemories.filter((m) => db.normalizeAIChannel(m.channel, m.owner_zalo_id) === normalizedFilter)
+            : allMemories;
+
         const topicMap = new Map<string, number>();
         let approved = 0;
         let totalReuses = 0;
@@ -543,6 +832,47 @@ class AILearningService {
             .map(([topic, count]) => ({ topic, count }))
             .sort((a, b) => b.count - a.count)
             .slice(0, 6);
+
+        const storedProgress = new Map<string, any>();
+        try {
+            for (const row of db.listAITrainingProgress()) {
+                storedProgress.set(String(row.channel), row);
+            }
+        } catch {}
+
+        const channelBreakdown = {} as Record<AIChannel, ChannelTrainingProgressItem>;
+        const progress: ChannelTrainingProgressItem[] = [];
+
+        for (const ch of AI_CHANNELS) {
+            const memsForCh = allMemories.filter((m) => db.normalizeAIChannel(m.channel, m.owner_zalo_id) === ch);
+            const chReuses = memsForCh.reduce((s, m) => s + (Number(m.uses_count) || 0), 0);
+            const saved = storedProgress.get(ch);
+
+            const totalThreads = Number(saved?.total_threads) || 0;
+            const scannedThreads = Number(saved?.scanned_threads) || 0;
+            const totalMsgs = Number(saved?.total_messages_scanned) || 0;
+
+            const clampedScanned = totalThreads > 0 ? Math.min(totalThreads, scannedThreads) : 0;
+            const percent = totalThreads > 0 ? Math.round((clampedScanned / totalThreads) * 100) : 0;
+            const item: ChannelTrainingProgressItem = {
+                channel: ch,
+                totalThreads,
+                scannedThreads: clampedScanned,
+                percent,
+                totalMessagesScanned: totalMsgs,
+                learnedCount: Number(saved?.learned_count) || memsForCh.length,
+                totalMemories: memsForCh.length,
+                totalReuses: chReuses,
+                lastMsgTimestamp: Number(saved?.last_msg_timestamp) || 0,
+                lastTrainedAt: Number(saved?.last_trained_at) || 0,
+                status: (saved?.status as any) || (totalThreads > 0 && clampedScanned >= totalThreads ? 'completed' : 'idle'),
+                currentThread: String(saved?.current_thread || ''),
+                lastSummary: String(saved?.last_summary || (totalThreads > 0 ? `Sẵn sàng quét ${totalThreads} hội thoại ${ch.toUpperCase()}` : `Chưa có dữ liệu hội thoại ${ch.toUpperCase()}`)),
+            };
+            channelBreakdown[ch] = item;
+            progress.push(item);
+        }
+
         return {
             autoLearnEnabled: this.isAutoLearnEnabled(),
             totalMemories: list.length,
@@ -550,6 +880,8 @@ class AILearningService {
             totalReuses,
             topTopics,
             silentTraining: this.getSilentTrainingState(),
+            channelBreakdown,
+            progress,
         };
     }
 
@@ -561,7 +893,7 @@ class AILearningService {
      * - campaign_template: Kịch bản chiến dịch chăm sóc / follow-up
      * - label: Nhãn phân loại khách hàng theo chủ đề nổi bật
      */
-    public async generateOperationalProposals(zaloId?: string): Promise<{
+    public async generateOperationalProposals(zaloId?: string, channel?: string): Promise<{
         success: boolean;
         usedAi: boolean;
         proposals: Array<{
@@ -573,8 +905,9 @@ class AILearningService {
         }>;
     }> {
         const db = DatabaseService.getInstance();
-        const memories = db.listAILearnedMemories({ approvedOnly: true, limit: 80 });
-        const stats = this.getLearningStats();
+        const normalizedCh = channel && channel !== 'all' ? db.normalizeAIChannel(channel) : undefined;
+        const memories = db.listAILearnedMemories({ approvedOnly: true, channel: normalizedCh, limit: 80 });
+        const stats = this.getLearningStats(normalizedCh);
         const proposals: Array<{
             id: string;
             kind: 'quick_reply' | 'knowledge_doc' | 'campaign_template' | 'label';
@@ -606,6 +939,7 @@ class AILearningService {
                         { role: 'user', content: prompt },
                     ],
                     { maxTokens: 1200, temperature: 0.3 },
+                    { feature: 'chat', accountId: zaloId, channel: normalizedCh || 'system' },
                 );
                 const raw = String(resp?.result || '');
                 const start = raw.indexOf('[');
@@ -709,6 +1043,7 @@ class AILearningService {
                 const id = db.saveAIKnowledgeDoc({
                     title: String(payload.title || 'Tài liệu SOP từ AI'),
                     category: String(payload.category || 'Vận hành CSKH'),
+                    channel: String(payload.channel || 'all'),
                     content: String(payload.content || ''),
                     tags: 'ai-auto-created',
                     enabled: 1,

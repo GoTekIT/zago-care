@@ -1,4 +1,4 @@
-import { BrowserWindow, session, shell } from 'electron';
+import { BrowserWindow, clipboard, session, shell } from 'electron';
 import DatabaseService from '../database/DatabaseService';
 import EventBroadcaster from '../event/EventBroadcaster';
 import Logger from '../../utils/Logger';
@@ -362,14 +362,77 @@ class AIWebLoginService {
     }
 
     /**
-     * Import browser cookies (JSON array from Cookie-Editor / DevTools / string) directly into the provider partition
-     * without triggering Cloudflare BrowserWindow challenges.
+     * Quick-detect an API key pasted anywhere (no popup, no Cloudflare, auto-configures system + backup chain).
      */
-    public async importSessionCookies(provider: WebAIProvider, rawCookies: string): Promise<{ success: boolean; importedCount: number; session?: WebAISessionInfo; error?: string }> {
+    private detectApiKeyPreset(text: string): { platform: string; model: string; label: string } | null {
+        const trimmed = String(text || '').trim();
+        if (!trimmed || /\s/.test(trimmed) || trimmed.length < 20 || trimmed.length > 300) return null;
+        if (trimmed.startsWith('sk-ant-')) return { platform: 'claude', model: 'claude-4.6-sonnet-20260301', label: 'Claude API (Tự nhận diện)' };
+        if (trimmed.startsWith('AIza')) return { platform: 'gemini', model: 'gemini-3.5-flash', label: 'Google Gemini API (Tự nhận diện)' };
+        if (trimmed.startsWith('sk-or-')) return { platform: 'openrouter', model: 'openrouter/auto', label: 'OpenRouter API (Tự nhận diện)' };
+        if (/^sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}$/.test(trimmed)) return { platform: 'openai', model: 'gpt-5.4-mini', label: 'OpenAI / Codex API (Tự nhận diện)' };
+        return null;
+    }
+
+    /**
+     * Extract a cookie header string if the user copied a DevTools "Copy as cURL" command.
+     */
+    private extractCookieFromCurl(raw: string): string | null {
+        if (!/^\s*curl\s+/i.test(raw)) return null;
+        const headerMatch = raw.match(/(?:-H|--header)\s+['"]cookie:\s*([^'"]+)['"]/i);
+        if (headerMatch?.[1]) return headerMatch[1].trim();
+        const bMatch = raw.match(/(?:-b|--cookie)\s+['"]([^'"]+)['"]/i);
+        if (bMatch?.[1]) return bMatch[1].trim();
+        return null;
+    }
+
+    /**
+     * Import browser cookies (JSON array, Cookie-Editor, cURL, Netscape cookies.txt, Header string)
+     * OR a pasted API key directly into the provider/system without opening any popup window.
+     */
+    public async importSessionCookies(
+        provider: WebAIProvider,
+        rawCookies: string,
+    ): Promise<{ success: boolean; importedCount: number; session?: WebAISessionInfo; syncedAssistantId?: string; detectedApiPlatform?: string; error?: string }> {
         const cfg = WEB_AI_PROVIDERS[provider];
         if (!cfg) return { success: false, importedCount: 0, error: 'Nhà cung cấp AI không hợp lệ' };
-        const text = String(rawCookies || '').trim();
-        if (!text) return { success: false, importedCount: 0, error: 'Vui lòng dán chuỗi Cookie JSON hoặc Cookie header.' };
+        let text = String(rawCookies || '').trim();
+        if (!text) return { success: false, importedCount: 0, error: 'Vui lòng dán Cookie JSON, cURL, Cookie header hoặc API Key.' };
+
+        // 1. Direct API key quick connect (fastest & immune to Cloudflare)
+        const apiPreset = this.detectApiKeyPreset(text);
+        if (apiPreset) {
+            try {
+                const AIAssistantService = require('./AIAssistantService').default;
+                const aiSvc = AIAssistantService.getInstance();
+                const hasDefault = Boolean(aiSvc.getDefaultAssistant());
+                const id = aiSvc.saveAssistant({
+                    name: `${apiPreset.label}`,
+                    platform: apiPreset.platform as any,
+                    model: apiPreset.model,
+                    apiKey: text,
+                    enabled: true,
+                    isDefault: !hasDefault,
+                    systemPrompt: 'Bạn là trợ lý CSKH & vận hành chuyên nghiệp, trả lời ngắn gọn, chính xác bằng tiếng Việt.',
+                    temperature: 0.5,
+                    maxTokens: 1400,
+                    contextMessageCount: 20,
+                });
+                aiSvc.autoConfigureSystemAI();
+                return {
+                    success: true,
+                    importedCount: 1,
+                    syncedAssistantId: id,
+                    detectedApiPlatform: apiPreset.platform,
+                };
+            } catch (err: any) {
+                return { success: false, importedCount: 0, error: err?.message || String(err) };
+            }
+        }
+
+        // 2. "Copy as cURL" from browser DevTools
+        const curlCookie = this.extractCookieFromCurl(text);
+        if (curlCookie) text = curlCookie;
 
         const ses = session.fromPartition(cfg.partition);
         const targetOrigin = new URL(cfg.url).origin;
@@ -399,9 +462,32 @@ class AIWebLoginService {
                     }).catch(() => {});
                     imported++;
                 }
+            } else if (/^[^\t\n]+(?:\t[^\t\n]+){6}$/m.test(text)) {
+                // 3. Netscape cookies.txt tab-separated format
+                for (const line of text.split(/\r?\n/)) {
+                    const trimmed = line.trim();
+                    if (!trimmed || trimmed.startsWith('#')) continue;
+                    const cols = trimmed.split('\t');
+                    if (cols.length < 7) continue;
+                    const [domain, , pathVal, secVal, expVal, name, ...valRest] = cols;
+                    const value = valRest.join('\t');
+                    if (!name || !value) continue;
+                    const cleanHost = domain.replace(/^\./, '') || new URL(cfg.url).hostname;
+                    await ses.cookies.set({
+                        url: `https://${cleanHost}`,
+                        name: name.trim(),
+                        value,
+                        domain: domain.trim() || undefined,
+                        path: pathVal || '/',
+                        secure: secVal.toUpperCase() === 'TRUE' || true,
+                        expirationDate: Number(expVal) > 0 ? Number(expVal) : Math.floor(Date.now() / 1000) + 30 * 86400,
+                    }).catch(() => {});
+                    imported++;
+                }
             } else {
-                // Parse "name=value; name2=value2" cookie header string
-                for (const part of text.split(';')) {
+                // 4. Parse "Cookie: name=value; name2=value2" or raw "name=value; ..." string
+                const cleaned = text.replace(/^cookie:\s*/i, '');
+                for (const part of cleaned.split(';')) {
                     const idx = part.indexOf('=');
                     if (idx <= 0) continue;
                     const name = part.slice(0, idx).trim();
@@ -422,15 +508,65 @@ class AIWebLoginService {
             return { success: false, importedCount: 0, error: `Định dạng Cookie chưa đúng: ${err?.message || err}` };
         }
 
+        if (imported === 0) {
+            return { success: false, importedCount: 0, error: 'Không trích xuất được Cookie hợp lệ từ dữ liệu đã dán.' };
+        }
+
         this.cloudflareCooldownUntil.delete(provider);
         const loggedIn = await this.hasAuthCookies(provider);
         const nextSession = this.savePersistedState(provider, {
             loggedIn: loggedIn || imported > 0,
-            accountLabel: loggedIn ? 'Đã nhập Cookie' : `Đã nhập ${imported} cookie`,
+            accountLabel: loggedIn ? 'Đã nhập Cookie nhanh' : `Đã nhập ${imported} cookie`,
             models: cfg.defaultModels,
             lastCheckedAt: Date.now(),
         });
-        return { success: true, importedCount: imported, session: nextSession };
+
+        let syncedAssistantId: string | undefined;
+        try {
+            const syncRes = this.createOrSyncAssistant(provider, nextSession.selectedModel, false);
+            if (syncRes.success) syncedAssistantId = syncRes.assistantId;
+            const AIAssistantService = require('./AIAssistantService').default;
+            AIAssistantService.getInstance().autoConfigureSystemAI();
+        } catch {}
+
+        return { success: true, importedCount: imported, session: nextSession, syncedAssistantId };
+    }
+
+    /**
+     * 1-Click Quick Login from OS Clipboard: reads Cookie JSON / cURL / Header / Netscape / API Key directly.
+     */
+    public async quickImportFromClipboard(provider: WebAIProvider) {
+        const clipText = clipboard.readText() || '';
+        if (!clipText.trim()) {
+            return { success: false, importedCount: 0, error: 'Clipboard đang trống. Hãy copy Cookie hoặc API Key trước rồi bấm nút này.' };
+        }
+        return await this.importSessionCookies(provider, clipText);
+    }
+
+    /**
+     * Sync login status & assistant directly from the inline <webview> partition (no BrowserWindow popup).
+     */
+    public async syncFromPartition(provider: WebAIProvider): Promise<{ success: boolean; loggedIn: boolean; session?: WebAISessionInfo; error?: string }> {
+        const cfg = WEB_AI_PROVIDERS[provider];
+        if (!cfg) return { success: false, loggedIn: false, error: 'Nhà cung cấp AI không hợp lệ' };
+        this.cloudflareCooldownUntil.delete(provider);
+        const loggedIn = await this.hasAuthCookies(provider);
+        const prev = this.readPersistedState()[provider] || {};
+        const nextSession = this.savePersistedState(provider, {
+            loggedIn,
+            accountLabel: loggedIn ? (prev.accountLabel || 'Đã đăng nhập tại app') : '',
+            planLabel: loggedIn ? (prev.planLabel || '') : '',
+            models: (Array.isArray(prev.models) && prev.models.length > 0) ? prev.models : cfg.defaultModels,
+            lastCheckedAt: Date.now(),
+        });
+        if (loggedIn) {
+            try {
+                this.createOrSyncAssistant(provider, nextSession.selectedModel, false);
+                const AIAssistantService = require('./AIAssistantService').default;
+                AIAssistantService.getInstance().autoConfigureSystemAI();
+            } catch {}
+        }
+        return { success: true, loggedIn, session: nextSession };
     }
 
     public async refreshSessionStatus(provider: WebAIProvider, opts?: { allowHiddenProbe?: boolean }): Promise<WebAISessionInfo> {

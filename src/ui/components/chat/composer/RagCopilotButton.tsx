@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import ipc from '@/lib/ipc';
 import KnowledgeBaseModal from './KnowledgeBaseModal';
-import { BookOpenIcon, BrainIcon, CloseIcon, SparklesIcon } from '@/components/common/icons';
+import { BarChartIcon, BookOpenIcon, BrainIcon, CloseIcon, SparklesIcon } from '@/components/common/icons';
 
 interface Props {
     zaloId?: string | null;
@@ -18,8 +18,19 @@ export default function RagCopilotButton({ zaloId, threadId, onInsertDraft }: Pr
     const [drafts, setDrafts] = useState<string[]>([]);
     const [sources, setSources] = useState<Array<{ id: string; title: string; category: string; score: number }>>([]);
     const [metaText, setMetaText] = useState<string>('');
+    const [stageInfo, setStageInfo] = useState<{ stage?: string; progressDetail?: string } | null>(null);
     const [errorText, setErrorText] = useState<string>('');
     const [learnNotice, setLearnNotice] = useState<string>('');
+
+    // Strictly reset drafts whenever switching customer conversation so replies NEVER leak between people
+    useEffect(() => {
+        setDrafts([]);
+        setSources([]);
+        setMetaText('');
+        setStageInfo(null);
+        setErrorText('');
+        setLearnNotice('');
+    }, [zaloId, threadId]);
 
     const runSuggest = async (customInstruction?: string) => {
         if (!zaloId || !threadId || !ipc.ai?.suggestCopilotReply) return;
@@ -34,10 +45,11 @@ export default function RagCopilotButton({ zaloId, threadId, onInsertDraft }: Pr
             if (res?.success) {
                 setDrafts(res.drafts || []);
                 setSources(res.sources || []);
+                setStageInfo(res.stage || res.progressDetail ? { stage: res.stage, progressDetail: res.progressDetail } : null);
                 setMetaText(
                     res.usedAi
-                        ? `Tạo bởi ${res.assistantName || 'Trợ lý AI'}${res.sources?.length ? ` + ${res.sources.length} nguồn tri thức` : ''}`
-                        : (res.sources?.length ? `Trích xuất trực tiếp từ ${res.sources.length} nguồn Kho tri thức (Offline)` : ''),
+                        ? `Tạo bởi ${res.assistantName || 'Trợ lý AI'}${res.sources?.length ? ` + ${res.sources.length} tài liệu công ty` : ''}`
+                        : `Gợi ý riêng theo ngữ cảnh hội thoại này${res.sources?.length ? ` + ${res.sources.length} tài liệu công ty` : ''}`,
                 );
                 if (res.error) setErrorText(res.error);
             } else {
@@ -129,6 +141,18 @@ export default function RagCopilotButton({ zaloId, threadId, onInsertDraft }: Pr
                                 {loading ? '...' : 'Gợi ý'}
                             </button>
                         </div>
+
+                        {stageInfo?.stage && (
+                            <div className="rounded-lg bg-blue-500/10 border border-blue-500/25 px-2.5 py-1.5 text-[10px] space-y-0.5">
+                                <p className="font-semibold text-blue-300 flex items-center gap-1">
+                                    <BarChartIcon className="h-3 w-3 shrink-0" />
+                                    {stageInfo.stage}
+                                </p>
+                                {stageInfo.progressDetail && (
+                                    <p className="text-foreground/85 leading-snug">{stageInfo.progressDetail}</p>
+                                )}
+                            </div>
+                        )}
 
                         {sources.length > 0 && (
                             <div className="flex flex-wrap items-center gap-1 text-[10px]">

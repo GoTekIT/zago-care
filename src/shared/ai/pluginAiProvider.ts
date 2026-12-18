@@ -38,6 +38,7 @@ export interface AiRequestOrigin {
     callerPluginId?: string;
     accountId?: string;
     threadId?: string;
+    channel?: string;
 }
 
 export interface PluginAiMessage {

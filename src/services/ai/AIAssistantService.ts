@@ -9,6 +9,7 @@
 import { safeStorage } from 'electron';
 import { v4 as uuidv4 } from 'uuid';
 import DatabaseService from '../database/DatabaseService';
+import EventBroadcaster from '../event/EventBroadcaster';
 import IntegrationRegistry from '../integrations/IntegrationRegistry';
 import Logger from '../../utils/Logger';
 import { requestAICompletion } from './AIProviderAdapter';
@@ -114,24 +115,76 @@ const NETWORK_ERROR_CODES = new Set([
   'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE', 'ERR_NETWORK',
 ]);
 
+export function isQuotaOrRateLimitError(err: any): boolean {
+  const code = String(err?.code || '');
+  if (code === 'AI_LIMIT' || code === 'AI_QUOTA_EXCEEDED' || code === 'ASSISTANT_QUOTA_EXCEEDED' || code === 'CLOUDFLARE_COOLDOWN') {
+    return true;
+  }
+  const status = Number(err?.response?.status) || 0;
+  if (status === 402 || status === 429) return true;
+  const msg = String(err?.response?.data?.error?.message || err?.response?.data?.message || err?.message || '').toLowerCase();
+  return /quota|rate.?limit|token.?limit|insufficient|credit|billing|exhaust|exceeded|usage.?limit|too many requests|out of.*tokens|hết token|hết hạn mức|vượt hạn mức|cloudflare/.test(msg);
+}
+
 /**
- * Whether a failed call may be answered by the assistant's fallback assistant: plugin errors listed in
- * FALLBACK_ERROR_CODES (limit, sign-in, plan, plugin off, timeout) or, for API-key platforms, HTTP 401/403/429/5xx,
- * a timeout or a network error. A bad request or the shared-use refusal would fail the same way on any assistant.
+ * Whether a failed call may be answered by the assistant's fallback/backup assistant: plugin errors listed in
+ * FALLBACK_ERROR_CODES (limit, sign-in, plan, plugin off, timeout) or, for API-key platforms, HTTP 401/402/403/429/5xx,
+ * quota/token exhaustion messages, a timeout, or a network error.
  */
 export function shouldUseFallback(err: any): boolean {
   const code = err?.code;
   if (isPluginAiErrorCode(code)) return FALLBACK_ERROR_CODES.has(code);
   if (code === AI_SHARED_USE_DISABLED || code === AI_LOOP) return false;
+  if (isQuotaOrRateLimitError(err)) return true;
   const status = Number(err?.response?.status) || 0;
-  if (status) return status === 401 || status === 403 || status === 429 || status >= 500;
-  return typeof code === 'string' && NETWORK_ERROR_CODES.has(code);
+  if (status) return status === 401 || status === 402 || status === 403 || status === 429 || status >= 500;
+  if (typeof code === 'string' && NETWORK_ERROR_CODES.has(code)) return true;
+  const msg = String(err?.message || '').toLowerCase();
+  return /timeout|econn|network|socket|expired|hết hạn|chưa phản hồi|không trả về nội dung/.test(msg);
+}
+
+const USAGE_QUOTA_KEY = 'ai_usage_quota_config_v1';
+
+export interface AIUsageQuotaConfig {
+  dailyTokenLimit: number;
+  monthlyTokenLimit: number;
+  dailyRequestLimit: number;
+  perAssistantDailyTokenLimit: number;
+  warnAtPercent: number;
+  blockWhenExceeded: boolean;
+  autoFailoverOnQuota: boolean;
+  updatedAt: number;
+}
+
+const DEFAULT_USAGE_QUOTA: AIUsageQuotaConfig = {
+  dailyTokenLimit: 0,
+  monthlyTokenLimit: 0,
+  dailyRequestLimit: 0,
+  perAssistantDailyTokenLimit: 0,
+  warnAtPercent: 80,
+  blockWhenExceeded: false,
+  autoFailoverOnQuota: true,
+  updatedAt: 0,
+};
+
+export interface AIFailoverEvent {
+  at: number;
+  fromId: string;
+  fromName: string;
+  fromModel: string;
+  toId: string;
+  toName: string;
+  toModel: string;
+  reason: string;
+  feature: string;
 }
 
 // ─── Service ──────────────────────────────────────────────────────────────────
 
 class AIAssistantService {
   private static instance: AIAssistantService;
+  private assistantCooldowns = new Map<string, { until: number; reason: string; code?: string }>();
+  private failoverHistory: AIFailoverEvent[] = [];
 
   public static getInstance(): AIAssistantService {
     if (!AIAssistantService.instance) AIAssistantService.instance = new AIAssistantService();
@@ -365,9 +418,75 @@ VÍ DỤ ĐẦU RA ĐÚNG:
     return parts.join('\n');
   }
 
+  private isAssistantInCooldown(assistantId: string): { until: number; reason: string; code?: string } | null {
+    const entry = this.assistantCooldowns.get(assistantId);
+    if (!entry) return null;
+    if (entry.until <= Date.now()) {
+      this.assistantCooldowns.delete(assistantId);
+      return null;
+    }
+    return entry;
+  }
+
+  private markAssistantCooldown(assistantId: string, err: any): void {
+    const quotaLike = isQuotaOrRateLimitError(err);
+    const ttlMs = quotaLike ? 15 * 60 * 1000 : 3 * 60 * 1000;
+    const reason = String(err?.response?.data?.error?.message || err?.message || err?.code || 'Rate limit / Quota').slice(0, 180);
+    this.assistantCooldowns.set(assistantId, {
+      until: Date.now() + ttlMs,
+      reason,
+      code: err?.code ? String(err.code) : undefined,
+    });
+  }
+
+  public clearAssistantCooldowns(assistantId?: string): void {
+    if (assistantId) this.assistantCooldowns.delete(assistantId);
+    else this.assistantCooldowns.clear();
+    EventBroadcaster.emit('ai:usageUpdated', { reason: 'cooldown_cleared' });
+  }
+
+  private buildCandidateChain(primary: AIAssistant, quota: AIUsageQuotaConfig): AIAssistant[] {
+    const seen = new Set<string>();
+    const chain: AIAssistant[] = [];
+    const pushIfValid = (a: AIAssistant | null | undefined) => {
+      if (!a || !a.enabled || seen.has(a.id)) return;
+      seen.add(a.id);
+      chain.push(a);
+    };
+
+    pushIfValid(primary);
+
+    if (primary.fallbackAssistantId && primary.fallbackAssistantId !== primary.id) {
+      pushIfValid(this.getAssistant(primary.fallbackAssistantId));
+    }
+
+    if (quota.autoFailoverOnQuota !== false) {
+      const others = this.listAssistants().filter((a) => a.enabled && !seen.has(a.id));
+      // Prefer non-cooldown API models first, then other healthy assistants, then cooldown candidates last
+      others.sort((a, b) => {
+        const aCd = this.isAssistantInCooldown(a.id) ? 1 : 0;
+        const bCd = this.isAssistantInCooldown(b.id) ? 1 : 0;
+        if (aCd !== bCd) return aCd - bCd;
+        const aWeb = String(a.platform || '').startsWith('web_') ? 1 : 0;
+        const bWeb = String(b.platform || '').startsWith('web_') ? 1 : 0;
+        if (aWeb !== bWeb) return aWeb - bWeb;
+        return (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0);
+      });
+      for (const a of others) pushIfValid(a);
+    }
+
+    // If primary is already in cooldown or over per-assistant cap and backups exist, try healthy backups first
+    const primaryCooldown = this.isAssistantInCooldown(primary.id);
+    if (chain.length > 1 && primaryCooldown) {
+      const withoutPrimary = chain.slice(1).filter((a) => !this.isAssistantInCooldown(a.id));
+      const cooldownOthers = chain.slice(1).filter((a) => Boolean(this.isAssistantInCooldown(a.id)));
+      return [...withoutPrimary, primary, ...cooldownOthers];
+    }
+    return chain;
+  }
+
   /**
-   * Call the assistant's model. When the call fails in a way another provider may not (shouldUseFallback), the
-   * assistant's enabled fallback assistant answers once with the same messages; the fallback's own fallback is ignored.
+   * Call the assistant's model with automatic multi-model backup failover when token quota / rate limit / error occurs.
    */
   private async callLLM(
     assistant: AIAssistant,
@@ -375,21 +494,50 @@ VÍ DỤ ĐẦU RA ĐÚNG:
     maxTokensOverride: number | undefined,
     temperatureOverride: number | undefined,
     origin: AiRequestOrigin,
-  ): Promise<{ result: string; totalTokens: number; promptTokens: number; completionTokens: number }> {
-    try {
-      return await this.callAssistantModel(assistant, messages, maxTokensOverride, temperatureOverride, origin);
-    } catch (err: any) {
-      const fallback = this.fallbackFor(assistant, err);
-      if (!fallback) throw err;
-      Logger.warn(`[AIAssistant] "${assistant.name}" failed (${err?.code || err?.response?.status || err?.message}), answering with fallback "${fallback.name}"`);
+  ): Promise<{ result: string; totalTokens: number; promptTokens: number; completionTokens: number; usedAssistantName?: string; usedModel?: string; failoverFrom?: string }> {
+    const quota = this.getUsageQuotaConfig();
+    const candidates = this.buildCandidateChain(assistant, quota);
+    let lastError: any = null;
+    let firstError: any = null;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i];
       try {
-        return await this.callAssistantModel(fallback, messages, maxTokensOverride, temperatureOverride, origin);
-      } catch (fallbackErr: any) {
-        // The caller sees why the chosen assistant failed, not the backup's error.
-        Logger.warn(`[AIAssistant] fallback "${fallback.name}" for "${assistant.name}" failed too: ${fallbackErr?.code || fallbackErr?.message}`);
+        const res = await this.callAssistantModel(candidate, messages, maxTokensOverride, temperatureOverride, origin);
+        if (candidate.id !== assistant.id) {
+          const reason = String(firstError?.message || lastError?.message || 'Hết hạn mức / lỗi model chính').slice(0, 140);
+          const ev: AIFailoverEvent = {
+            at: Date.now(),
+            fromId: assistant.id,
+            fromName: assistant.name,
+            fromModel: assistant.model || assistant.platform,
+            toId: candidate.id,
+            toName: candidate.name,
+            toModel: candidate.model || candidate.platform,
+            reason,
+            feature: origin?.feature || 'chat',
+          };
+          this.failoverHistory.unshift(ev);
+          if (this.failoverHistory.length > 30) this.failoverHistory.length = 30;
+          EventBroadcaster.emit('ai:modelFailover', ev);
+          Logger.warn(`[AIAssistant] Auto-failover "${assistant.name}" → "${candidate.name}" (${ev.toModel}) reason="${reason}"`);
+          return { ...res, usedAssistantName: candidate.name, usedModel: candidate.model || candidate.platform, failoverFrom: assistant.name };
+        }
+        return { ...res, usedAssistantName: candidate.name, usedModel: candidate.model || candidate.platform };
+      } catch (err: any) {
+        if (!firstError) firstError = err;
+        lastError = err;
+        const canContinue = i < candidates.length - 1 && shouldUseFallback(err);
+        if (canContinue) {
+          this.markAssistantCooldown(candidate.id, err);
+          Logger.warn(`[AIAssistant] "${candidate.name}" (${candidate.model}) failed (${err?.code || err?.response?.status || err?.message}), switching to backup candidate...`);
+          continue;
+        }
         throw err;
       }
     }
+
+    throw firstError || lastError || new Error(tr('Tất cả model AI đều không phản hồi'));
   }
 
   /** Enabled fallback assistant for this failure, or null (none set, itself, disabled, or an error any assistant would repeat). */
@@ -437,6 +585,7 @@ VÍ DỤ ĐẦU RA ĐÚNG:
       this.assertNotOwnProvider(assistant, origin);
       this.assertSharedUse(assistant, origin);
     }
+    this.enforceQuotaBeforeCall(origin, assistant);
     const maxTokens = maxTokensOverride || assistant.maxTokens || 1000;
     const temperature = typeof temperatureOverride === 'number' && Number.isFinite(temperatureOverride)
       ? temperatureOverride
@@ -480,10 +629,14 @@ VÍ DỤ ĐẦU RA ĐÚNG:
 
     // Log usage to DB (an empty model = the plugin provider's default: log the model that answered)
     try {
+      const fullPrompt = messages.map(m => m.content).join('\n---\n');
       this.logUsage(assistant.id, assistant.name, assistant.platform, assistant.model || answeredModel,
-        messages.map(m => m.content).join('\n---\n').substring(0, 5000),
+        fullPrompt.substring(0, 5000),
         result.substring(0, 5000),
-        promptTokens, completionTokens, totalTokens);
+        promptTokens || (fullPrompt ? Math.max(1, Math.ceil(fullPrompt.length / 4)) : 0),
+        completionTokens || (result ? Math.max(1, Math.ceil(result.length / 4)) : 0),
+        totalTokens,
+        origin);
     } catch {}
 
     return { result, totalTokens, promptTokens, completionTokens };
@@ -507,10 +660,15 @@ VÍ DỤ ĐẦU RA ĐÚNG:
     try {
       const lastCustomerText = recentSlice.filter((m) => m.role === 'user').slice(-3).map((m) => m.content).join(' ');
       if (lastCustomerText.trim()) {
+        const db = DatabaseService.getInstance();
+        const channel = origin?.channel || origin?.accountId
+          ? db.normalizeAIChannel(origin?.channel, origin?.accountId)
+          : undefined;
         const snippets = KnowledgeRagService.getInstance().retrieveForQuery(lastCustomerText, {
           topK: 3,
           maxChars: 1800,
           assistantId,
+          channel,
         });
         if (snippets.length > 0) {
           systemContent +=
@@ -547,7 +705,7 @@ VÍ DỤ ĐẦU RA ĐÚNG:
    * Direct chat with AI assistant
    * @param structured - If true, use structured JSON output rules (text/image segments) same as workflow
    */
-  public async chat(assistantId: string, conversationMessages: Array<{ role: string; content: string }>, structured: boolean = false, maxTokensOverride?: number, origin?: AiRequestOrigin): Promise<{ result: string; totalTokens: number; promptTokens: number; completionTokens: number }> {
+  public async chat(assistantId: string, conversationMessages: Array<{ role: string; content: string }>, structured: boolean = false, maxTokensOverride?: number, origin?: AiRequestOrigin): Promise<{ result: string; totalTokens: number; promptTokens: number; completionTokens: number; usedAssistantName?: string; usedModel?: string; failoverFrom?: string }> {
     const assistant = this.getAssistant(assistantId);
     if (!assistant) throw new Error(tr('Trợ lý AI không tồn tại'));
     if (!assistant.enabled) throw new Error(tr('Trợ lý AI đã bị tắt'));
@@ -573,7 +731,7 @@ VÍ DỤ ĐẦU RA ĐÚNG:
     messages: Array<{ role: string; content: string }>,
     opts: { maxTokens?: number; temperature?: number } = {},
     origin?: AiRequestOrigin,
-  ): Promise<{ result: string; totalTokens: number; promptTokens: number; completionTokens: number }> {
+  ): Promise<{ result: string; totalTokens: number; promptTokens: number; completionTokens: number; usedAssistantName?: string; usedModel?: string; failoverFrom?: string }> {
     const assistant = this.getAssistant(assistantId);
     if (!assistant) throw new Error(tr('Trợ lý AI không tồn tại'));
     if (!assistant.enabled) throw new Error(tr('Trợ lý AI đã bị tắt'));
@@ -587,7 +745,7 @@ VÍ DỤ ĐẦU RA ĐÚNG:
    * Chat with AI assistant for workflow auto-reply.
    * Uses structured JSON output format (text/image segments) + natural conversational tone.
    */
-  public async chatForWorkflow(assistantId: string, conversationMessages: Array<{ role: string; content: string }>, origin?: AiRequestOrigin): Promise<{ result: string; totalTokens: number; promptTokens: number; completionTokens: number }> {
+  public async chatForWorkflow(assistantId: string, conversationMessages: Array<{ role: string; content: string }>, origin?: AiRequestOrigin): Promise<{ result: string; totalTokens: number; promptTokens: number; completionTokens: number; usedAssistantName?: string; usedModel?: string; failoverFrom?: string }> {
     const assistant = this.getAssistant(assistantId);
     if (!assistant) throw new Error(tr('Trợ lý AI không tồn tại'));
     if (!assistant.enabled) throw new Error(tr('Trợ lý AI đã bị tắt'));
@@ -615,25 +773,353 @@ VÍ DỤ ĐẦU RA ĐÚNG:
       const { result } = await this.callAssistantModel(assistant, [
         { role: 'user', content: 'Xin chào, đây là tin nhắn test. Trả lời ngắn gọn.' }
       ], 50, undefined, origin ?? { feature: 'test' });
-      return { success: true, message: result ? tr('✅ Kết nối thành công! AI trả lời: "{{v1}}"', { v1: result.substring(0, 80) }) : tr('✅ Kết nối OK') };
+      this.assistantCooldowns.delete(assistant.id);
+      return { success: true, message: result ? tr('Kết nối thành công! AI trả lời: "{{v1}}"', { v1: result.substring(0, 80) }) : tr('Kết nối thành công') };
     } catch (e: any) {
-      return { success: false, message: tr('❌ Lỗi: {{v1}}', { v1: e.response?.data?.error?.message || e.message }) };
+      return { success: false, message: tr('Lỗi kết nối: {{v1}}', { v1: e.response?.data?.error?.message || e.message }) };
     }
   }
 
-  // ─── Usage logging & reporting ─────────────────────────────────────────
+  // ─── Usage logging, quota & reporting ─────────────────────────────────
+
+  public getUsageQuotaConfig(): AIUsageQuotaConfig {
+    try {
+      const raw = DatabaseService.getInstance().getSetting(USAGE_QUOTA_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          dailyTokenLimit: Math.max(0, Number(parsed.dailyTokenLimit) || 0),
+          monthlyTokenLimit: Math.max(0, Number(parsed.monthlyTokenLimit) || 0),
+          dailyRequestLimit: Math.max(0, Number(parsed.dailyRequestLimit) || 0),
+          perAssistantDailyTokenLimit: Math.max(0, Number(parsed.perAssistantDailyTokenLimit) || 0),
+          warnAtPercent: Math.min(99, Math.max(10, Number(parsed.warnAtPercent) || 80)),
+          blockWhenExceeded: Boolean(parsed.blockWhenExceeded),
+          autoFailoverOnQuota: parsed.autoFailoverOnQuota !== false,
+          updatedAt: Number(parsed.updatedAt) || 0,
+        };
+      }
+    } catch {}
+    return { ...DEFAULT_USAGE_QUOTA };
+  }
+
+  public saveUsageQuotaConfig(partial: Partial<AIUsageQuotaConfig>): AIUsageQuotaConfig {
+    const current = this.getUsageQuotaConfig();
+    const next: AIUsageQuotaConfig = {
+      dailyTokenLimit: partial.dailyTokenLimit !== undefined ? Math.max(0, Number(partial.dailyTokenLimit) || 0) : current.dailyTokenLimit,
+      monthlyTokenLimit: partial.monthlyTokenLimit !== undefined ? Math.max(0, Number(partial.monthlyTokenLimit) || 0) : current.monthlyTokenLimit,
+      dailyRequestLimit: partial.dailyRequestLimit !== undefined ? Math.max(0, Number(partial.dailyRequestLimit) || 0) : current.dailyRequestLimit,
+      perAssistantDailyTokenLimit: partial.perAssistantDailyTokenLimit !== undefined ? Math.max(0, Number(partial.perAssistantDailyTokenLimit) || 0) : current.perAssistantDailyTokenLimit,
+      warnAtPercent: partial.warnAtPercent !== undefined ? Math.min(99, Math.max(10, Number(partial.warnAtPercent) || 80)) : current.warnAtPercent,
+      blockWhenExceeded: partial.blockWhenExceeded !== undefined ? Boolean(partial.blockWhenExceeded) : current.blockWhenExceeded,
+      autoFailoverOnQuota: partial.autoFailoverOnQuota !== undefined ? Boolean(partial.autoFailoverOnQuota) : current.autoFailoverOnQuota,
+      updatedAt: Date.now(),
+    };
+    DatabaseService.getInstance().setSetting(USAGE_QUOTA_KEY, JSON.stringify(next));
+    EventBroadcaster.emit('ai:usageUpdated', { reason: 'quota_saved' });
+    return next;
+  }
+
+  private getAssistantTodayTokens(assistantId: string): number {
+    try {
+      const db = DatabaseService.getInstance();
+      const now = new Date();
+      const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      const row = db.queryOne<any>(
+        `SELECT COALESCE(SUM(total_tokens), 0) as t_tok FROM ai_usage_logs WHERE assistant_id = ? AND created_at >= ?`,
+        [assistantId, dayStart],
+      );
+      return Number(row?.t_tok) || 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private getWindowUsageSummary() {
+    const db = DatabaseService.getInstance();
+    const now = new Date();
+    const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+
+    const dayRow = db.queryOne<any>(
+      `SELECT COUNT(*) as reqs, COALESCE(SUM(prompt_tokens),0) as p_tok, COALESCE(SUM(completion_tokens),0) as c_tok, COALESCE(SUM(total_tokens),0) as t_tok
+       FROM ai_usage_logs WHERE created_at >= ?`,
+      [dayStart],
+    ) || {};
+    const monthRow = db.queryOne<any>(
+      `SELECT COUNT(*) as reqs, COALESCE(SUM(prompt_tokens),0) as p_tok, COALESCE(SUM(completion_tokens),0) as c_tok, COALESCE(SUM(total_tokens),0) as t_tok
+       FROM ai_usage_logs WHERE created_at >= ?`,
+      [monthStart],
+    ) || {};
+
+    return {
+      today: {
+        requests: Number(dayRow.reqs) || 0,
+        promptTokens: Number(dayRow.p_tok) || 0,
+        completionTokens: Number(dayRow.c_tok) || 0,
+        totalTokens: Number(dayRow.t_tok) || 0,
+      },
+      month: {
+        requests: Number(monthRow.reqs) || 0,
+        promptTokens: Number(monthRow.p_tok) || 0,
+        completionTokens: Number(monthRow.c_tok) || 0,
+        totalTokens: Number(monthRow.t_tok) || 0,
+      },
+    };
+  }
+
+  private enforceQuotaBeforeCall(origin: AiRequestOrigin, assistant?: AIAssistant): void {
+    if (origin?.feature === 'test') return;
+    const quota = this.getUsageQuotaConfig();
+
+    // Per-assistant token cap triggers automatic failover to the next backup assistant when exceeded
+    if (assistant && quota.perAssistantDailyTokenLimit > 0) {
+      const usedByAssistant = this.getAssistantTodayTokens(assistant.id);
+      if (usedByAssistant >= quota.perAssistantDailyTokenLimit) {
+        const err: any = new Error(tr('Model "{{v1}}" đã đạt hạn mức token/ngày ({{v2}}/{{v3}})', {
+          v1: assistant.name,
+          v2: usedByAssistant.toLocaleString(),
+          v3: quota.perAssistantDailyTokenLimit.toLocaleString(),
+        }));
+        err.code = 'ASSISTANT_QUOTA_EXCEEDED';
+        throw err;
+      }
+    }
+
+    if (!quota.blockWhenExceeded) return;
+    if (quota.dailyTokenLimit <= 0 && quota.monthlyTokenLimit <= 0 && quota.dailyRequestLimit <= 0) return;
+
+    const summary = this.getWindowUsageSummary();
+    if (quota.dailyTokenLimit > 0 && summary.today.totalTokens >= quota.dailyTokenLimit) {
+      const err: any = new Error(tr('Đã đạt hạn mức token AI trong ngày ({{v1}}/{{v2}}). Có thể điều chỉnh tại Zago AI Hub → Token & Hạn mức.', {
+        v1: summary.today.totalTokens.toLocaleString(),
+        v2: quota.dailyTokenLimit.toLocaleString(),
+      }));
+      err.code = 'AI_QUOTA_EXCEEDED';
+      throw err;
+    }
+    if (quota.monthlyTokenLimit > 0 && summary.month.totalTokens >= quota.monthlyTokenLimit) {
+      const err: any = new Error(tr('Đã đạt hạn mức token AI trong tháng ({{v1}}/{{v2}}). Có thể điều chỉnh tại Zago AI Hub → Token & Hạn mức.', {
+        v1: summary.month.totalTokens.toLocaleString(),
+        v2: quota.monthlyTokenLimit.toLocaleString(),
+      }));
+      err.code = 'AI_QUOTA_EXCEEDED';
+      throw err;
+    }
+    if (quota.dailyRequestLimit > 0 && summary.today.requests >= quota.dailyRequestLimit) {
+      const err: any = new Error(tr('Đã đạt giới hạn lượt gọi AI trong ngày ({{v1}}/{{v2}}). Có thể điều chỉnh tại Zago AI Hub → Token & Hạn mức.', {
+        v1: summary.today.requests.toLocaleString(),
+        v2: quota.dailyRequestLimit.toLocaleString(),
+      }));
+      err.code = 'AI_QUOTA_EXCEEDED';
+      throw err;
+    }
+  }
+
+  public getFailoverStatus() {
+    const quota = this.getUsageQuotaConfig();
+    const assistants = this.listAssistants().filter((a) => a.enabled);
+    const ordered = assistants.map((a) => {
+      const cd = this.isAssistantInCooldown(a.id);
+      return {
+        id: a.id,
+        name: a.name,
+        platform: a.platform,
+        model: a.model,
+        isDefault: a.isDefault,
+        fallbackAssistantId: a.fallbackAssistantId,
+        todayTokens: this.getAssistantTodayTokens(a.id),
+        inCooldown: Boolean(cd),
+        cooldownUntil: cd?.until || 0,
+        cooldownReason: cd?.reason || '',
+      };
+    });
+    return {
+      autoFailoverOnQuota: quota.autoFailoverOnQuota,
+      perAssistantDailyTokenLimit: quota.perAssistantDailyTokenLimit,
+      assistants: ordered,
+      recentFailovers: this.failoverHistory.slice(0, 15),
+    };
+  }
+
+  /** Ensure primary + backup AI chain + auto-learn are configured across all modules in Zago Care. */
+  public autoConfigureSystemAI(): {
+    success: boolean;
+    primaryName?: string;
+    backupCount: number;
+    linkedFallback: boolean;
+    message: string;
+  } {
+    const quota = this.getUsageQuotaConfig();
+    if (!quota.autoFailoverOnQuota) {
+      this.saveUsageQuotaConfig({ autoFailoverOnQuota: true });
+    }
+    const enabled = this.listAssistants().filter((a) => a.enabled);
+    if (enabled.length === 0) {
+      return {
+        success: false,
+        backupCount: 0,
+        linkedFallback: false,
+        message: tr('Chưa có tài khoản AI hoặc API Model nào. Hãy kết nối ít nhất 1 AI để kích hoạt toàn hệ thống.'),
+      };
+    }
+
+    let primary = enabled.find((a) => a.isDefault) || enabled[0];
+    let linkedFallback = false;
+    if (!primary.isDefault) {
+      this.saveAssistant({ ...primary, isDefault: true });
+      primary = { ...primary, isDefault: true };
+    }
+    const backups = enabled.filter((a) => a.id !== primary.id);
+    if (backups.length > 0 && !primary.fallbackAssistantId) {
+      const apiBackup = backups.find((b) => !String(b.platform || '').startsWith('web_')) || backups[0];
+      DatabaseService.getInstance().run(
+        `UPDATE ai_assistants SET fallback_assistant_id = ?, updated_at = ? WHERE id = ?`,
+        [apiBackup.id, Date.now(), primary.id],
+      );
+      linkedFallback = true;
+    }
+
+    try {
+      const AILearningService = require('./AILearningService').default;
+      AILearningService.getInstance().setAutoLearnEnabled(true);
+      void AILearningService.getInstance().runSilentTrainingCycle(false);
+    } catch {}
+
+    this.clearAssistantCooldowns();
+    return {
+      success: true,
+      primaryName: `${primary.name} (${primary.model || primary.platform})`,
+      backupCount: backups.length,
+      linkedFallback,
+      message: backups.length > 0
+        ? tr('Đã đồng bộ AI toàn hệ thống: Chính "{{v1}}" + {{v2}} model backup sẵn sàng chuyển đổi tự động.', { v1: primary.name, v2: backups.length })
+        : tr('Đã kích hoạt AI "{{v1}}" cho toàn hệ thống. Bạn có thể thêm 1 model nữa để tự động backup khi hết token.', { v1: primary.name }),
+    };
+  }
 
   private logUsage(
     assistantId: string, assistantName: string, platform: string, model: string,
     promptText: string, responseText: string,
     promptTokens: number, completionTokens: number, totalTokens: number,
+    origin?: AiRequestOrigin,
   ): void {
     const db = DatabaseService.getInstance();
+    const resolvedTotal = totalTokens > 0 ? totalTokens : (promptTokens + completionTokens);
+    const channel = (origin?.channel || origin?.accountId)
+      ? (origin?.channel === 'system' ? 'system' : db.normalizeAIChannel(origin?.channel, origin?.accountId))
+      : 'system';
+    const accountId = origin?.accountId || '';
+    const feature = origin?.feature || 'chat';
     db.run(
-      `INSERT INTO ai_usage_logs (assistant_id, assistant_name, platform, model, prompt_text, response_text, prompt_tokens, completion_tokens, total_tokens, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [assistantId, assistantName, platform, model, promptText, responseText, promptTokens, completionTokens, totalTokens, Date.now()]
+      `INSERT INTO ai_usage_logs (assistant_id, assistant_name, platform, model, prompt_text, response_text, prompt_tokens, completion_tokens, total_tokens, channel, account_id, feature, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [assistantId, assistantName, platform, model, promptText, responseText, promptTokens, completionTokens, resolvedTotal, channel, accountId, feature, Date.now()]
     );
+    EventBroadcaster.emit('ai:usageUpdated', {
+      assistantId,
+      channel,
+      feature,
+      totalTokens: resolvedTotal,
+    });
+  }
+
+  public getUsageDashboard(opts?: { days?: number; channel?: string }): {
+    quota: AIUsageQuotaConfig;
+    today: { requests: number; promptTokens: number; completionTokens: number; totalTokens: number };
+    month: { requests: number; promptTokens: number; completionTokens: number; totalTokens: number };
+    byChannel: Array<{ channel: string; request_count: number; total_prompt_tokens: number; total_completion_tokens: number; total_tokens: number }>;
+    byAssistant: Array<{ assistant_id: string; assistant_name: string; platform: string; model: string; request_count: number; total_prompt_tokens: number; total_completion_tokens: number; total_tokens: number }>;
+    byFeature: Array<{ feature: string; request_count: number; total_tokens: number }>;
+    dailySeries: Array<{ day: string; request_count: number; total_tokens: number }>;
+    recentLogs: any[];
+    failover: ReturnType<AIAssistantService['getFailoverStatus']>;
+  } {
+    const db = DatabaseService.getInstance();
+    const daysBack = opts?.days || 30;
+    const since = Date.now() - daysBack * 86400000;
+    const quota = this.getUsageQuotaConfig();
+    const { today, month } = this.getWindowUsageSummary();
+
+    const chFilter = opts?.channel && opts.channel !== 'all'
+      ? (opts.channel === 'system' ? 'system' : db.normalizeAIChannel(opts.channel))
+      : null;
+    const chClause = chFilter ? ` AND COALESCE(NULLIF(channel, ''), 'system') = ?` : '';
+    const baseParams: any[] = chFilter ? [since, chFilter] : [since];
+
+    const byChannel = db.query<any>(
+      `SELECT COALESCE(NULLIF(channel, ''), 'system') as channel,
+              COUNT(*) as request_count,
+              COALESCE(SUM(prompt_tokens),0) as total_prompt_tokens,
+              COALESCE(SUM(completion_tokens),0) as total_completion_tokens,
+              COALESCE(SUM(total_tokens),0) as total_tokens
+       FROM ai_usage_logs
+       WHERE created_at >= ?
+       GROUP BY COALESCE(NULLIF(channel, ''), 'system')
+       ORDER BY total_tokens DESC`,
+      [since],
+    );
+
+    const byAssistant = db.query<any>(
+      `SELECT assistant_id, assistant_name, platform, model,
+              COUNT(*) as request_count,
+              COALESCE(SUM(prompt_tokens),0) as total_prompt_tokens,
+              COALESCE(SUM(completion_tokens),0) as total_completion_tokens,
+              COALESCE(SUM(total_tokens),0) as total_tokens
+       FROM ai_usage_logs
+       WHERE created_at >= ?${chClause}
+       GROUP BY assistant_id, model
+       ORDER BY total_tokens DESC`,
+      baseParams,
+    );
+
+    const byFeature = db.query<any>(
+      `SELECT COALESCE(NULLIF(feature, ''), 'chat') as feature,
+              COUNT(*) as request_count,
+              COALESCE(SUM(total_tokens),0) as total_tokens
+       FROM ai_usage_logs
+       WHERE created_at >= ?${chClause}
+       GROUP BY COALESCE(NULLIF(feature, ''), 'chat')
+       ORDER BY total_tokens DESC`,
+      baseParams,
+    );
+
+    const dailySeries = db.query<any>(
+      `SELECT date(created_at / 1000, 'unixepoch', 'localtime') as day,
+              COUNT(*) as request_count,
+              COALESCE(SUM(total_tokens),0) as total_tokens
+       FROM ai_usage_logs
+       WHERE created_at >= ?${chClause}
+       GROUP BY day
+       ORDER BY day DESC
+       LIMIT 30`,
+      baseParams,
+    );
+
+    const recentLogs = db.query<any>(
+      `SELECT id, assistant_id, assistant_name, platform, model,
+              prompt_tokens, completion_tokens, total_tokens,
+              COALESCE(NULLIF(channel, ''), 'system') as channel,
+              account_id,
+              COALESCE(NULLIF(feature, ''), 'chat') as feature,
+              created_at
+       FROM ai_usage_logs
+       WHERE created_at >= ?${chClause}
+       ORDER BY created_at DESC
+       LIMIT 40`,
+      baseParams,
+    );
+
+    return {
+      quota,
+      today,
+      month,
+      byChannel,
+      byAssistant,
+      byFeature,
+      dailySeries,
+      recentLogs,
+      failover: this.getFailoverStatus(),
+    };
   }
 
   /**

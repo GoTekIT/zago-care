@@ -187,9 +187,14 @@ class HttpClientService {
             this.socketIOClient.setOnResync((reason, gapMs) => {
                 if (gen === this.generation) this.onResync?.(reason, gapMs);
             });
-            // ts (Boss time) of the registration heartbeat: the first connection only asks to replay events from this time onward
+            // ts (Boss time) of the registration heartbeat minus a 60s lookback buffer:
+            // eliminates the race window between snapshot/heartbeat and Socket.IO connect so
+            // messages arriving during connection setup are never missed (deduped by msg_id).
+            const lookbackSinceTs = typeof hbResult?.ts === 'number'
+                ? Math.max(0, hbResult.ts - 60_000)
+                : undefined;
             this.socketIOClient.connect(this.bossUrl, this.token, {
-                sinceTs: typeof hbResult?.ts === 'number' ? hbResult.ts : undefined,
+                sinceTs: lookbackSinceTs,
             });
 
             // 5. Fetch initial snapshot
@@ -204,6 +209,11 @@ class HttpClientService {
                 }
             } catch (_) {
                 // Non-critical - snapshot comes via SSE push
+            }
+
+            // Ensure any already-mounted chat view reconciles missed messages right after reconnect
+            if (gen === this.generation) {
+                this.onResync?.('reconnect', 0);
             }
 
             return { success: true };
@@ -271,7 +281,9 @@ class HttpClientService {
             this.lastSocketConnected = sioConnected;
             Logger.log(`[HttpClientService] Socket.IO ${sioConnected ? '🟢' : '🔴'} (workspace=${this.workspaceId}${info?.reason ? `, ${info.reason}` : ''})`);
         }
-        if (sioConnected && socketResyncNeeded(info?.gapMs)) {
+        // Reconcile on any socket drop >= 3s (in addition to standard RESYNC_GAP_MS) so brief
+        // Wi-Fi / Tunnel blips on shared-cookie devices never leave missed messages behind.
+        if (sioConnected && (socketResyncNeeded(info?.gapMs) || (typeof info?.gapMs === 'number' && info.gapMs >= 3_000))) {
             this.onResync?.('socket-reconnect', info!.gapMs!);
         }
     }

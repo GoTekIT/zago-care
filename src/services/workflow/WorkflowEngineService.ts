@@ -3158,12 +3158,13 @@ class WorkflowEngineService {
         return { success: true, range: cfg.range };
       }
 
-      // ── AI (Multi-platform: OpenAI, Gemini, Deepseek, Grok) ─────────────
+      // ── AI (Multi-platform: OpenAI, Gemini, Deepseek, Grok + Automatic System Backup) ───
       case 'ai.generateText': {
-        // If assistantId is provided, delegate to AIAssistantService
-        if (cfg.assistantId) {
+        const AIAssistantService = (await import('../ai/AIAssistantService')).default;
+        const aiSvc = AIAssistantService.getInstance();
+        const targetAssistantId = cfg.assistantId || (!cfg.apiKey ? aiSvc.getDefaultAssistant()?.id : undefined);
+        if (targetAssistantId) {
           try {
-            const AIAssistantService = (await import('../ai/AIAssistantService')).default;
             const chatMsgs: { role: string; content: string }[] = [];
 
             // Add chat history if provided
@@ -3171,7 +3172,7 @@ class WorkflowEngineService {
               try {
                 let history: any[] = typeof cfg.chatHistory === 'string' && cfg.chatHistory.trim()
                   ? JSON.parse(cfg.chatHistory) : (Array.isArray(cfg.chatHistory) ? cfg.chatHistory : []);
-            const maxMsgs = Number(cfg.maxHistoryMessages ?? 20);
+                const maxMsgs = Number(cfg.maxHistoryMessages ?? 20);
                 if (history.length > maxMsgs) history = history.slice(-maxMsgs);
                 for (const msg of history) {
                   if (msg?.role && msg?.content) {
@@ -3185,11 +3186,11 @@ class WorkflowEngineService {
             }
 
             chatMsgs.push({ role: 'user', content: cfg.prompt });
-            const result = await AIAssistantService.getInstance().chatForWorkflow(cfg.assistantId, chatMsgs, {
+            const result = await aiSvc.chatForWorkflow(targetAssistantId, chatMsgs, {
               feature: 'workflow', workflowId: _wf?.id, runId: ctx.runId,
             });
-            Logger.info(`[WorkflowEngine] AI assistant response: success=${!!result.result}, length=${result.result?.length || 0}, preview="${(result.result || '').substring(0, 200)}", tokens=${result.totalTokens}`);
-            return { result: result.result, totalTokens: result.totalTokens, model: 'assistant' };
+            Logger.info(`[WorkflowEngine] AI assistant response: success=${!!result.result}, length=${result.result?.length || 0}, tokens=${result.totalTokens}, model=${result.usedModel || 'assistant'}`);
+            return { result: result.result, totalTokens: result.totalTokens, model: result.usedModel || 'assistant' };
           } catch (e: any) {
             throw new Error(tr('Trợ lý AI lỗi: {{message}}', { message: e.message }));
           }
@@ -3247,15 +3248,16 @@ class WorkflowEngineService {
           .split(',').map((s: string) => s.trim()).filter(Boolean);
         const systemMsg = `Bạn là bộ phân loại văn bản. Hãy phân loại đoạn văn bản đầu vào vào MỘT trong các danh mục sau: ${categories.join(', ')}. Chỉ trả về đúng tên danh mục, không giải thích thêm.`;
 
-        // If assistantId is provided, delegate to AIAssistantService
-        if (cfg.assistantId) {
+        const AIAssistantService = (await import('../ai/AIAssistantService')).default;
+        const aiSvc = AIAssistantService.getInstance();
+        const targetAssistantId = cfg.assistantId || (!cfg.apiKey ? aiSvc.getDefaultAssistant()?.id : undefined);
+        if (targetAssistantId) {
           try {
-            const AIAssistantService = (await import('../ai/AIAssistantService')).default;
             const chatMsgs = [
               { role: 'system', content: systemMsg },
               { role: 'user', content: cfg.input },
             ];
-            const result = await AIAssistantService.getInstance().chat(cfg.assistantId, chatMsgs, false, undefined, {
+            const result = await aiSvc.chat(targetAssistantId, chatMsgs, false, undefined, {
               feature: 'workflow', workflowId: _wf?.id, runId: ctx.runId,
             });
             const raw = (result.result || '').trim();

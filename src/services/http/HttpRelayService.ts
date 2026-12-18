@@ -20,7 +20,7 @@ import {
 } from '../../shared/cloud/tunnelAddress';
 import { normalizeBossUrl } from '../../shared/employee/employeeConnection';
 import SocketIOService from '../socket/SocketIOService';
-import { canReceiveRelayEvent, classifyRelayEvent } from '../socket/relayAudience';
+import { canReceiveRelayEvent, classifyRelayEvent, isEphemeralRelayChannel } from '../socket/relayAudience';
 import { RELAY_CHANNELS } from '../socket/relayChannels';
 import { handlers as restHandlers } from './handlers/RestApiHandlers';
 import { handleMediaRequest as handleMediaFileServe } from './handlers/MediaHandler';
@@ -768,6 +768,9 @@ class HttpRelayService {
                 };
 
                 this.employees.set(emp.employee_id, registered);
+                try {
+                    SocketIOService.getInstance().updateEmployeeAccess(emp.employee_id, emp.assigned_accounts || []);
+                } catch {}
                 this.runOnPinnedDb((db) => {
                     db.endEmployeeSession(emp.employee_id);
                     db.startEmployeeSession(emp.employee_id, clientIp);
@@ -3386,6 +3389,13 @@ class HttpRelayService {
 
     private relayEventToEmployees(channel: string, data: any): void {
         if (!this.running) return;
+
+        // Invalidate short-lived REST GET cache whenever realtime data changes (messages, edits,
+        // recalls, unread counts, bulk syncs) so shared-cookie devices querying /api/query/messages
+        // or /api/query/contacts right after an event never receive stale cached pages missing new messages.
+        if (!isEphemeralRelayChannel(channel)) {
+            this.restApiCache.clear();
+        }
 
         // ─── Socket.IO (the only transport) ──────────────────────
         // Buffered ONCE, together with the recipients (relayAudience.ts: the assigned accounts, the same assigned_accounts as the

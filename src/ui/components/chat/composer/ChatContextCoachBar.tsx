@@ -31,6 +31,9 @@ const CARE_GOALS: Array<{ id: CareGoal; label: string }> = [
 interface ContextAnalysis {
     intent: string;
     stage: string;
+    stageStep?: number;
+    stagePercent?: number;
+    progressDetail?: string;
     sentiment: 'positive' | 'neutral' | 'hesitant' | 'urgent';
     sentimentLabel: string;
     summary: string;
@@ -229,6 +232,9 @@ export default function ChatContextCoachBar({
                 setAnalysis({
                     intent: res.intent,
                     stage: res.stage,
+                    stageStep: res.stageStep,
+                    stagePercent: res.stagePercent,
+                    progressDetail: res.progressDetail,
                     sentiment: res.sentiment,
                     sentimentLabel: res.sentimentLabel,
                     summary: res.summary,
@@ -314,9 +320,15 @@ export default function ChatContextCoachBar({
                             <span className="truncate">{analysis.intent}</span>
                         </span>
                         {analysis.stage && (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted text-foreground/80 border border-border/70 truncate max-w-[140px]">
-                                <BarChartIcon className="h-3 w-3 shrink-0" />
+                            <span
+                                className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-muted text-foreground/85 border border-border/70 truncate max-w-[230px]"
+                                title={analysis.progressDetail || analysis.stage}
+                            >
+                                <BarChartIcon className="h-3 w-3 shrink-0 text-blue-400" />
                                 <span className="truncate">{analysis.stage}</span>
+                                {typeof analysis.stagePercent === 'number' && (
+                                    <span className="text-[9px] font-bold text-blue-400 shrink-0">{analysis.stagePercent}%</span>
+                                )}
                             </span>
                         )}
                         {analysis.sentimentLabel && (
@@ -386,9 +398,28 @@ export default function ChatContextCoachBar({
                 </div>
             </div>
 
-            {/* Expanded coaching + 1-click contextual reply chips */}
+            {/* Expanded coaching + stage progress + 1-click contextual reply chips */}
             {expanded && analysis && (
                 <div className="mt-2 pt-2 border-t border-border/50 space-y-2">
+                    {analysis.progressDetail && (
+                        <div className="rounded-lg bg-blue-500/10 border border-blue-500/25 px-2.5 py-1.5 space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-[10px]">
+                                <span className="font-semibold text-blue-300 flex items-center gap-1">
+                                    <BarChartIcon className="h-3 w-3" />
+                                    Tiến trình tìm hiểu: {analysis.stage}
+                                </span>
+                                {typeof analysis.stagePercent === 'number' && (
+                                    <span className="font-bold text-blue-300">{analysis.stagePercent}%</span>
+                                )}
+                            </div>
+                            {typeof analysis.stagePercent === 'number' && (
+                                <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                                    <div className="h-full rounded-full bg-blue-500 transition-all" style={{ width: `${Math.min(100, analysis.stagePercent)}%` }} />
+                                </div>
+                            )}
+                            <p className="text-foreground/90 leading-relaxed">{analysis.progressDetail}</p>
+                        </div>
+                    )}
                     {analysis.summary && (
                         <p className="text-muted-foreground leading-relaxed">
                             <strong className="text-foreground/90">Tóm tắt:</strong> {analysis.summary}

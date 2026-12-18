@@ -156,15 +156,61 @@ class AIFollowupService {
         return AIFollowupService.instance;
     }
 
+    private started = false;
+
     public start(): void {
-        if (this.timer) return;
-        this.timer = setInterval(() => {
-            void this.processDueSteps();
-        }, 60_000);
-        (this.timer as any)?.unref?.();
-        const init = setTimeout(() => { void this.processDueSteps(); }, 25_000);
-        (init as any)?.unref?.();
-        Logger.log('[AIFollowup] Started contextual 1-3-7-30 day AI follow-up scheduler (60s interval)');
+        if (this.started) return;
+        this.started = true;
+        if (!this.timer) {
+            this.timer = setInterval(() => {
+                void this.processDueSteps();
+            }, 30_000);
+            (this.timer as any)?.unref?.();
+            const init = setTimeout(() => { void this.processDueSteps(); }, 15_000);
+            (init as any)?.unref?.();
+        }
+
+        // Real-time incoming message sync: immediately stop pending follow-ups when customer replies
+        const handleIncomingReply = (ownerId: string, threadId: string, isSelf: boolean) => {
+            if (!ownerId || !threadId || isSelf) return;
+            try {
+                const db = DatabaseService.getInstance();
+                const pending = db.listAIFollowupSteps({ ownerZaloId: ownerId, contactId: threadId, status: 'pending', limit: 20 });
+                let changed = false;
+                for (const step of pending) {
+                    if (step.stop_on_reply) {
+                        db.updateAIFollowupStepStatus(step.id, 'skipped_replied', {
+                            contextSnapshot: 'Khách vừa phản hồi realtime — tự động dừng chuỗi Follow-up',
+                        });
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    db.save();
+                    EventBroadcaster.emit('ai:followupUpdated', {
+                        ownerZaloId: ownerId,
+                        contactId: threadId,
+                        reason: 'customer_replied_realtime',
+                    });
+                }
+            } catch {}
+        };
+
+        EventBroadcaster.onBeforeSend('event:message', (payload: any) => {
+            const ownerId = String(payload?.zaloId || '');
+            const msg = payload?.message;
+            const threadId = String(msg?.threadId || msg?.data?.uidFrom || msg?.data?.idTo || '');
+            handleIncomingReply(ownerId, threadId, Boolean(msg?.isSelf));
+        });
+
+        EventBroadcaster.onBeforeSend('fb:onMessage', (payload: any) => {
+            const ownerId = String(payload?.fbAccountId || payload?.accountId || payload?.zaloId || '');
+            const msg = payload?.message || payload;
+            const threadId = String(msg?.threadId || msg?.thread_id || '');
+            handleIncomingReply(ownerId, threadId, Boolean(msg?.isSelf || msg?.is_sent));
+        });
+
+        Logger.log('[AIFollowup] Started realtime contextual 1-3-7-30 day AI follow-up engine (30s scheduler + live reply sync)');
     }
 
     public stop(): void {
@@ -200,7 +246,7 @@ class AIFollowupService {
             const day = finalDays[i];
             const meta = getStageMeta(day, careGoal);
             const customTpl = params.customTemplates?.[day]?.trim();
-            const templateMessage = customTpl || meta.defaultTemplate;
+            const templateMessage = applyNameVars(customTpl || meta.defaultTemplate, displayName);
             const scheduledAt = triggerSentAt + day * 24 * 60 * 60 * 1000;
             const id = db.upsertAIFollowupStep({
                 owner_zalo_id: params.ownerZaloId,
@@ -265,16 +311,19 @@ class AIFollowupService {
         try {
             const rows = (db as any).query(
                 `SELECT is_sent, content, timestamp FROM messages
-                 WHERE owner_zalo_id = ? AND CAST(thread_id AS TEXT) = ?
-                   AND LENGTH(TRIM(COALESCE(content, ''))) > 0
-                 ORDER BY timestamp DESC, id DESC LIMIT 12`,
+                 WHERE owner_zalo_id = ? AND thread_id = ?
+                 ORDER BY timestamp DESC, id DESC LIMIT 18`,
                 [params.ownerZaloId, String(params.contactId)],
             ) as any[];
-            recentMsgs = (rows || []).reverse().map((r) => ({
-                is_sent: Number(r.is_sent) || 0,
-                content: String(r.content || '').trim(),
-                timestamp: Number(r.timestamp) || 0,
-            }));
+            recentMsgs = (rows || [])
+                .filter((r) => typeof r?.content === 'string' && r.content.trim().length > 0)
+                .slice(0, 12)
+                .reverse()
+                .map((r) => ({
+                    is_sent: Number(r.is_sent) || 0,
+                    content: String(r.content || '').trim(),
+                    timestamp: Number(r.timestamp) || 0,
+                }));
         } catch {}
 
         // Safety check: did the customer opt out?
@@ -306,9 +355,10 @@ class AIFollowupService {
             localLabels = (lblRows || []).map((r) => String(r.name || '')).filter(Boolean);
         } catch {}
 
+        const threadChannel = db.normalizeAIChannel(undefined, params.ownerZaloId);
         const queryText = lastCustomerMsgs.map((m) => m.content).join(' ') || recentMsgs.slice(-3).map((m) => m.content).join(' ');
         const kbSnippets = queryText
-            ? KnowledgeRagService.getInstance().retrieveForQuery(queryText, { topK: 2, maxChars: 1400 })
+            ? KnowledgeRagService.getInstance().retrieveForQuery(queryText, { topK: 2, maxChars: 1400, channel: threadChannel })
             : [];
 
         const fallbackMsg = applyNameVars(params.templateMessage || stage.defaultTemplate, displayName);
@@ -365,7 +415,7 @@ class AIFollowupService {
                         { role: 'user', content: userContent },
                     ],
                     { maxTokens: 450, temperature: 0.55 },
-                    { feature: 'suggestions', accountId: params.ownerZaloId, threadId: String(params.contactId) },
+                    { feature: 'suggestions', accountId: params.ownerZaloId, threadId: String(params.contactId), channel: threadChannel },
                 );
                 const text = String(resp?.result || '').trim().replace(/^["']|["']$/g, '').trim();
                 if (text.length >= 12) {

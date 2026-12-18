@@ -45,7 +45,7 @@ export interface EventBufferOptions {
   createBootId?: () => string;
 }
 
-export const DEFAULT_EVENT_BUFFER_SIZE = 5000;
+export const DEFAULT_EVENT_BUFFER_SIZE = 15_000;
 export const MIN_EVENT_BUFFER_SIZE = 1;
 export const MAX_EVENT_BUFFER_SIZE = 50_000;
 /** First seqId of a stream = start time (ms) × this factor + 1 (Number is safe until around the year 2255). */

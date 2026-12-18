@@ -43,7 +43,7 @@ const ST_CLS: Record<string, string> = {
   active: 'bg-green-500/20 text-green-400', paused: 'bg-yellow-500/20 text-yellow-400',
   done: 'bg-blue-500/20 text-blue-400', draft: 'bg-muted text-muted-foreground',
 };
-const ST_LABEL: Record<string, string> = { active: tr('▶ Chạy'), paused: tr('⏸ Dừng'), done: '✓ Xong', draft: tr('Nháp') };
+const ST_LABEL: Record<string, string> = { active: tr('Đang chạy'), paused: tr('Tạm dừng'), done: tr('Hoàn thành'), draft: tr('Nháp') };
 const EMPTY_FRIEND_REQUESTS: FriendRequestStats = { totalSent: 0, totalReceived: 0, timeline: [] };
 
 /** Account name as in the account filter (AccountMultiDropdown). */
@@ -1081,7 +1081,7 @@ function MessagesTab({ loading, volume, heatmap, periodDays, periodLabel, overvi
             <KPICard icon={<ChartIcon className="w-4 h-4" />} label={tr('Trung vị')} value={fmtDuration(responseTime.medianSeconds)}
               sub={tr('50% trả lời nhanh hơn')} color="cyan" />
             <KPICard icon={<RocketIcon className="w-4 h-4" />} label={tr('Nhanh nhất')} value={fmtDuration(responseTime.minSeconds)} color="green" />
-            <KPICard icon="🐢" label={tr('Chậm nhất')} value={fmtDuration(responseTime.maxSeconds)} color="red" />
+            <KPICard icon={<ClockIcon className="w-4 h-4" />} label={tr('Chậm nhất')} value={fmtDuration(responseTime.maxSeconds)} color="red" />
             <KPICard icon={<ChatIcon className="w-4 h-4" />} label={tr('Hội thoại')} value={responseTime.totalConversations}
               sub={tr('có phản hồi')} color="purple" />
           </div>
@@ -1160,7 +1160,7 @@ function MessagesTab({ loading, volume, heatmap, periodDays, periodLabel, overvi
                 const fastest = active.reduce((a, b) => a.avgSeconds < b.avgSeconds ? a : b);
                 const slowest = active.reduce((a, b) => a.avgSeconds > b.avgSeconds ? a : b);
                 return (
-                  <p className="text-[11px] text-muted-foreground mt-2 text-center">{trx('<0/> Nhanh nhất lúc <1>{{hour}}h</1> ({{v1}}) · 🐢 Chậm nhất lúc <2>{{hour2}}h</2> ({{v3}})', { 0: <RocketIcon className="w-4 h-4 inline" />, 1: <span className="text-green-400 font-semibold" />, hour: fastest.hour, v1: fmtDuration(fastest.avgSeconds), 2: <span className="text-red-400 font-semibold" />, hour2: slowest.hour, v3: fmtDuration(slowest.avgSeconds) })}
+                  <p className="text-[11px] text-muted-foreground mt-2 text-center">{trx('<0/> Nhanh nhất lúc <1>{{hour}}h</1> ({{v1}}) · Chậm nhất lúc <2>{{hour2}}h</2> ({{v3}})', { 0: <RocketIcon className="w-4 h-4 inline" />, 1: <span className="text-green-400 font-semibold" />, hour: fastest.hour, v1: fmtDuration(fastest.avgSeconds), 2: <span className="text-red-400 font-semibold" />, hour2: slowest.hour, v3: fmtDuration(slowest.avgSeconds) })}
                   </p>
                 );
               })()}
@@ -1696,7 +1696,7 @@ function AITab({ loading, aiData, aiModelPie }: {
       <Hint>{tr('Thống kê AI tính trên toàn ứng dụng: nhật ký AI không ghi theo tài khoản nên bộ lọc tài khoản không áp dụng.')}</Hint>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <KPICard icon={<BotIcon className="w-4 h-4" />} label={tr('Tổng requests')} value={aiData.totalRequests} color="blue" />
-        <KPICard icon="🔤" label={tr('Tổng tokens')} value={aiData.totalTokens} color="purple" />
+        <KPICard icon={<ActivityIcon className="w-4 h-4" />} label={tr('Tổng tokens')} value={aiData.totalTokens} color="purple" />
         <KPICard icon={<InboxIcon className="w-4 h-4" />} label={tr('Prompt tokens')} value={aiData.totalPromptTokens} color="cyan" />
         <KPICard icon={<SendIcon className="w-4 h-4" />} label={tr('Completion tokens')} value={aiData.totalCompletionTokens} color="green" />
       </div>

@@ -6,6 +6,7 @@ interface KnowledgeDoc {
     id: number;
     title: string;
     category: string;
+    channel?: string;
     content: string;
     tags: string;
     enabled: number;
@@ -13,6 +14,12 @@ interface KnowledgeDoc {
 }
 
 const CATEGORIES = ['Bảng giá', 'Sản phẩm / Dịch vụ', 'Chính sách & Bảo hành', 'Kịch bản Sale / FAQ', 'Vận hành CSKH', 'general'];
+const CHANNELS = [
+    { id: 'all', label: 'Dùng chung (Tất cả)' },
+    { id: 'zalo', label: 'Zalo riêng' },
+    { id: 'facebook', label: 'Facebook riêng' },
+    { id: 'telegram', label: 'Telegram riêng' },
+];
 
 export default function KnowledgeBaseModal({ onClose }: { onClose: () => void }) {
     const [docs, setDocs] = useState<KnowledgeDoc[]>([]);
@@ -20,6 +27,8 @@ export default function KnowledgeBaseModal({ onClose }: { onClose: () => void })
     const [editingId, setEditingId] = useState<number | null>(null);
     const [title, setTitle] = useState('');
     const [category, setCategory] = useState('Bảng giá');
+    const [docChannel, setDocChannel] = useState('all');
+    const [filterChannel, setFilterChannel] = useState('all');
     const [tags, setTags] = useState('');
     const [content, setContent] = useState('');
     const [saving, setSaving] = useState(false);
@@ -46,6 +55,7 @@ export default function KnowledgeBaseModal({ onClose }: { onClose: () => void })
         setEditingId(null);
         setTitle('');
         setCategory('Bảng giá');
+        setDocChannel(filterChannel !== 'all' ? filterChannel : 'all');
         setTags('');
         setContent('');
     };
@@ -54,6 +64,7 @@ export default function KnowledgeBaseModal({ onClose }: { onClose: () => void })
         setEditingId(d.id);
         setTitle(d.title);
         setCategory(d.category || 'general');
+        setDocChannel(d.channel || 'all');
         setTags(d.tags || '');
         setContent(d.content || '');
     };
@@ -69,6 +80,7 @@ export default function KnowledgeBaseModal({ onClose }: { onClose: () => void })
                 id: editingId || undefined,
                 title: title.trim(),
                 category,
+                channel: docChannel,
                 tags: tags.trim(),
                 content: content.trim(),
                 enabled: 1,
@@ -86,7 +98,7 @@ export default function KnowledgeBaseModal({ onClose }: { onClose: () => void })
     };
 
     const handleImportFile = async () => {
-        const res = await ipc.ai?.importKnowledgeFile?.({ category });
+        const res = await ipc.ai?.importKnowledgeFile?.({ category, channel: docChannel });
         if (res?.cancelled) return;
         if (res?.success) {
             flash(`Đã nhập tệp "${res.title || 'tài liệu'}" vào Kho tri thức`);
@@ -101,6 +113,7 @@ export default function KnowledgeBaseModal({ onClose }: { onClose: () => void })
             id: d.id,
             title: d.title,
             category: d.category,
+            channel: d.channel || 'all',
             tags: d.tags,
             content: d.content,
             enabled: d.enabled ? 0 : 1,
@@ -150,17 +163,31 @@ export default function KnowledgeBaseModal({ onClose }: { onClose: () => void })
                 <div className="flex-1 min-h-0 flex overflow-hidden">
                     {/* Left: List */}
                     <div className="w-72 border-r border-border flex flex-col overflow-hidden">
-                        <div className="px-3 py-2 border-b border-border/60 flex items-center justify-between">
-                            <span className="text-[11px] font-semibold text-muted-foreground">{docs.length} tài liệu</span>
-                            <button type="button" onClick={resetForm} className="text-[11px] text-blue-400 hover:text-blue-300 font-medium">+ Thêm mới</button>
+                        <div className="px-3 py-2 border-b border-border/60 space-y-1.5">
+                            <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-semibold text-muted-foreground">{docs.filter((d) => filterChannel === 'all' || (d.channel || 'all') === filterChannel).length} tài liệu</span>
+                                <button type="button" onClick={resetForm} className="text-[11px] text-blue-400 hover:text-blue-300 font-medium">+ Thêm mới</button>
+                            </div>
+                            <select
+                                value={filterChannel}
+                                onChange={(e) => setFilterChannel(e.target.value)}
+                                className="w-full bg-background border border-input rounded-lg px-2 py-1 text-[10px] text-foreground outline-none"
+                            >
+                                <option value="all">Lọc kênh: Tất cả</option>
+                                <option value="zalo">Zalo riêng</option>
+                                <option value="facebook">Facebook riêng</option>
+                                <option value="telegram">Telegram riêng</option>
+                            </select>
                         </div>
                         <div className="flex-1 overflow-y-auto divide-y divide-border/40">
                             {loading ? (
                                 <p className="text-xs text-muted-foreground text-center py-6">Đang tải...</p>
-                            ) : docs.length === 0 ? (
-                                <p className="text-xs text-muted-foreground text-center py-8 px-4">Chưa có tài liệu nào. Hãy thêm bảng giá hoặc nhập tệp .txt/.md bên phải.</p>
+                            ) : docs.filter((d) => filterChannel === 'all' || (d.channel || 'all') === filterChannel).length === 0 ? (
+                                <p className="text-xs text-muted-foreground text-center py-8 px-4">Chưa có tài liệu nào cho bộ lọc này. Hãy thêm bảng giá hoặc nhập tệp .txt/.md bên phải.</p>
                             ) : (
-                                docs.map((d) => (
+                                docs
+                                    .filter((d) => filterChannel === 'all' || (d.channel || 'all') === filterChannel)
+                                    .map((d) => (
                                     <div
                                         key={d.id}
                                         onClick={() => handleSelectDoc(d)}
@@ -177,11 +204,14 @@ export default function KnowledgeBaseModal({ onClose }: { onClose: () => void })
                                             </button>
                                         </div>
                                         <div className="mt-1 flex items-center justify-between gap-2">
-                                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">{d.category}</span>
+                                            <div className="flex items-center gap-1 min-w-0">
+                                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400 uppercase font-semibold">{d.channel || 'all'}</span>
+                                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground truncate">{d.category}</span>
+                                            </div>
                                             <button
                                                 type="button"
                                                 onClick={(e) => { e.stopPropagation(); void handleToggleEnabled(d); }}
-                                                className={`text-[10px] ${d.enabled ? 'text-emerald-400' : 'text-muted-foreground'}`}
+                                                className={`text-[10px] shrink-0 ${d.enabled ? 'text-emerald-400' : 'text-muted-foreground'}`}
                                             >
                                                 {d.enabled ? '● Đang bật' : '○ Đã tắt'}
                                             </button>
@@ -204,7 +234,17 @@ export default function KnowledgeBaseModal({ onClose }: { onClose: () => void })
                                     className="w-full bg-background border border-input rounded-lg px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-blue-500"
                                 />
                             </div>
-                            <div className="grid grid-cols-2 gap-2">
+                            <div className="grid grid-cols-3 gap-2">
+                                <div>
+                                    <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">Nền tảng áp dụng</label>
+                                    <select
+                                        value={docChannel}
+                                        onChange={(e) => setDocChannel(e.target.value)}
+                                        className="w-full bg-background border border-input rounded-lg px-2 py-1.5 text-xs text-foreground outline-none"
+                                    >
+                                        {CHANNELS.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                                    </select>
+                                </div>
                                 <div>
                                     <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">Danh mục</label>
                                     <select

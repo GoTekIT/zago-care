@@ -1458,12 +1458,13 @@ class DatabaseService {
             CREATE INDEX IF NOT EXISTS idx_conv_assignments_assignee ON conversation_assignments(assignee_id);
         `);
 
-        // Internal AI Knowledge Base documents & Learned Operational Memories (RAG Copilot + Continuous Learning)
+        // Internal AI Knowledge Base documents & Learned Operational Memories (RAG Copilot + Continuous Learning, isolated by channel)
         this.exec(`
             CREATE TABLE IF NOT EXISTS ai_knowledge_docs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 title TEXT NOT NULL,
                 category TEXT NOT NULL DEFAULT 'general',
+                channel TEXT NOT NULL DEFAULT 'all',
                 content TEXT NOT NULL DEFAULT '',
                 tags TEXT NOT NULL DEFAULT '',
                 enabled INTEGER NOT NULL DEFAULT 1,
@@ -1475,6 +1476,7 @@ class DatabaseService {
             CREATE TABLE IF NOT EXISTS ai_learned_memories (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 owner_zalo_id TEXT NOT NULL DEFAULT '',
+                channel TEXT NOT NULL DEFAULT 'zalo',
                 thread_id TEXT NOT NULL DEFAULT '',
                 topic TEXT NOT NULL DEFAULT 'general',
                 question TEXT NOT NULL,
@@ -1487,7 +1489,62 @@ class DatabaseService {
                 updated_at INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_ai_learned_memories_approved ON ai_learned_memories(approved, confidence DESC, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS ai_trained_threads (
+                channel TEXT NOT NULL,
+                owner_zalo_id TEXT NOT NULL,
+                thread_id TEXT NOT NULL,
+                last_msg_ts INTEGER NOT NULL DEFAULT 0,
+                msg_count INTEGER NOT NULL DEFAULT 0,
+                learned_count INTEGER NOT NULL DEFAULT 0,
+                trained_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (channel, owner_zalo_id, thread_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_trained_threads_ch ON ai_trained_threads(channel, trained_at DESC);
+
+            CREATE TABLE IF NOT EXISTS ai_training_progress (
+                channel TEXT PRIMARY KEY,
+                total_threads INTEGER NOT NULL DEFAULT 0,
+                scanned_threads INTEGER NOT NULL DEFAULT 0,
+                total_messages_scanned INTEGER NOT NULL DEFAULT 0,
+                learned_count INTEGER NOT NULL DEFAULT 0,
+                last_msg_timestamp INTEGER NOT NULL DEFAULT 0,
+                last_trained_at INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'idle',
+                current_thread TEXT NOT NULL DEFAULT '',
+                last_summary TEXT NOT NULL DEFAULT ''
+            );
         `);
+        try { this.exec(`ALTER TABLE ai_knowledge_docs ADD COLUMN channel TEXT NOT NULL DEFAULT 'all'`); } catch {}
+        try { this.exec(`ALTER TABLE ai_learned_memories ADD COLUMN channel TEXT NOT NULL DEFAULT 'zalo'`); } catch {}
+        try { this.exec(`CREATE INDEX IF NOT EXISTS idx_ai_learned_memories_ch ON ai_learned_memories(channel, approved, confidence DESC, updated_at DESC)`); } catch {}
+        // Backfill legacy memories to exact channel using accounts/fb_accounts + purge raw JSON media artifacts
+        try {
+            this.exec(`
+                UPDATE ai_learned_memories
+                SET channel = CASE
+                    WHEN EXISTS (SELECT 1 FROM fb_accounts fa WHERE fa.id = ai_learned_memories.owner_zalo_id OR fa.facebook_id = ai_learned_memories.owner_zalo_id) THEN 'facebook'
+                    WHEN COALESCE((SELECT a.channel FROM accounts a WHERE a.zalo_id = ai_learned_memories.owner_zalo_id LIMIT 1), '') LIKE 'telegram%' THEN 'telegram'
+                    WHEN COALESCE((SELECT a.channel FROM accounts a WHERE a.zalo_id = ai_learned_memories.owner_zalo_id LIMIT 1), '') = 'facebook' THEN 'facebook'
+                    ELSE 'zalo'
+                END
+                WHERE owner_zalo_id != ''
+            `);
+            this.exec(`
+                DELETE FROM ai_learned_memories
+                WHERE answer LIKE '{"title":"%' OR answer LIKE '{"params":"%' OR answer LIKE '{"msg":"Tin nhắn đã bị thu hồi%'
+                   OR question LIKE '{"params":"%' OR question LIKE '{"msg":"Tin nhắn đã bị thu hồi%'
+                   OR question LIKE '%ĐÂY LÀ TIN NHẮN TỰ ĐỘNG%' OR question LIKE '%tạm nghỉ%'
+            `);
+            // Purge training cursors & learned rows from logged-out accounts so only active accounts are tracked
+            this.exec(`
+                DELETE FROM ai_trained_threads
+                WHERE owner_zalo_id != ''
+                  AND owner_zalo_id NOT IN (SELECT zalo_id FROM accounts WHERE is_active = 1)
+                  AND owner_zalo_id NOT IN (SELECT id FROM fb_accounts WHERE status = 'connected')
+                  AND owner_zalo_id NOT IN (SELECT facebook_id FROM fb_accounts WHERE status = 'connected' AND facebook_id IS NOT NULL)
+            `);
+        } catch {}
 
         this.exec(`
             CREATE TABLE IF NOT EXISTS platform_rate_limits (
@@ -3007,6 +3064,9 @@ class DatabaseService {
                         assistant_name TEXT DEFAULT '',
                         platform TEXT DEFAULT '',
                         model TEXT DEFAULT '',
+                        channel TEXT NOT NULL DEFAULT '',
+                        account_id TEXT NOT NULL DEFAULT '',
+                        feature TEXT NOT NULL DEFAULT '',
                         prompt_text TEXT DEFAULT '',
                         response_text TEXT DEFAULT '',
                         prompt_tokens INTEGER DEFAULT 0,
@@ -3020,6 +3080,9 @@ class DatabaseService {
                 this.save();
                 Logger.log('[DatabaseService] Migration: created ai_usage_logs table');
             }
+            try { conn().exec(`ALTER TABLE ai_usage_logs ADD COLUMN channel TEXT NOT NULL DEFAULT ''`); } catch {}
+            try { conn().exec(`ALTER TABLE ai_usage_logs ADD COLUMN account_id TEXT NOT NULL DEFAULT ''`); } catch {}
+            try { conn().exec(`ALTER TABLE ai_usage_logs ADD COLUMN feature TEXT NOT NULL DEFAULT ''`); } catch {}
         } catch (err: any) {
             Logger.warn(`[DatabaseService] ai_usage_logs migration: ${err.message}`);
         }
@@ -9064,33 +9127,64 @@ class DatabaseService {
 
     // ─── AI RAG Knowledge Docs ────────────────────────────────────────────
 
-    public listAIKnowledgeDocs(enabledOnly = false): Array<{
-        id: number; title: string; category: string; content: string; tags: string; enabled: number; created_at: number; updated_at: number;
+    public normalizeAIChannel(rawChannel?: string, ownerId?: string): 'zalo' | 'facebook' | 'telegram' {
+        const direct = String(rawChannel || '').trim().toLowerCase();
+        if (direct === 'facebook' || direct === 'fb') return 'facebook';
+        if (direct === 'telegram' || direct === 'telegram_user' || direct === 'telegram_bot' || direct === 'tg') return 'telegram';
+        if (direct === 'zalo') return 'zalo';
+        if (ownerId) {
+            const acctCh = String(this.getAccountChannel(ownerId) || '').trim().toLowerCase();
+            if (acctCh === 'facebook') return 'facebook';
+            if (acctCh.startsWith('telegram')) return 'telegram';
+            if (acctCh === 'zalo') return 'zalo';
+            try {
+                const msgRow = this.queryOne<{ channel?: string }>(
+                    `SELECT channel FROM messages WHERE owner_zalo_id = ? AND LENGTH(COALESCE(channel, '')) > 0 ORDER BY id DESC LIMIT 1`,
+                    [ownerId],
+                );
+                const mCh = String(msgRow?.channel || '').toLowerCase();
+                if (mCh === 'facebook') return 'facebook';
+                if (mCh.startsWith('telegram')) return 'telegram';
+            } catch {}
+        }
+        return 'zalo';
+    }
+
+    public listAIKnowledgeDocs(enabledOnly = false, channel?: string): Array<{
+        id: number; title: string; category: string; channel: string; content: string; tags: string; enabled: number; created_at: number; updated_at: number;
     }> {
         if (!this.initialized) return [];
-        const sql = enabledOnly
-            ? `SELECT * FROM ai_knowledge_docs WHERE enabled = 1 ORDER BY updated_at DESC`
-            : `SELECT * FROM ai_knowledge_docs ORDER BY updated_at DESC`;
-        return this.query<any>(sql);
+        const clauses: string[] = [];
+        const params: any[] = [];
+        if (enabledOnly) clauses.push('enabled = 1');
+        if (channel && channel !== 'all') {
+            const ch = this.normalizeAIChannel(channel);
+            clauses.push(`(COALESCE(NULLIF(channel, ''), 'all') = 'all' OR channel = ?)`);
+            params.push(ch);
+        }
+        const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+        return this.query<any>(`SELECT * FROM ai_knowledge_docs ${where} ORDER BY updated_at DESC`, params);
     }
 
     public saveAIKnowledgeDoc(doc: {
-        id?: number; title: string; category?: string; content: string; tags?: string; enabled?: number | boolean;
+        id?: number; title: string; category?: string; channel?: string; content: string; tags?: string; enabled?: number | boolean;
     }): number {
         if (!this.initialized) return 0;
         const now = Date.now();
         const enabledVal = doc.enabled === undefined ? 1 : (doc.enabled ? 1 : 0);
+        const chRaw = String(doc.channel || 'all').trim().toLowerCase();
+        const chVal = chRaw === 'all' ? 'all' : this.normalizeAIChannel(chRaw);
         if (doc.id) {
             this.run(
-                `UPDATE ai_knowledge_docs SET title=?, category=?, content=?, tags=?, enabled=?, updated_at=? WHERE id=?`,
-                [doc.title.trim(), (doc.category || 'general').trim(), doc.content || '', (doc.tags || '').trim(), enabledVal, now, doc.id],
+                `UPDATE ai_knowledge_docs SET title=?, category=?, channel=?, content=?, tags=?, enabled=?, updated_at=? WHERE id=?`,
+                [doc.title.trim(), (doc.category || 'general').trim(), chVal, doc.content || '', (doc.tags || '').trim(), enabledVal, now, doc.id],
             );
             return doc.id;
         }
         return this.runInsert(
-            `INSERT INTO ai_knowledge_docs (title, category, content, tags, enabled, created_at, updated_at)
-             VALUES (?,?,?,?,?,?,?)`,
-            [doc.title.trim(), (doc.category || 'general').trim(), doc.content || '', (doc.tags || '').trim(), enabledVal, now, now],
+            `INSERT INTO ai_knowledge_docs (title, category, channel, content, tags, enabled, created_at, updated_at)
+             VALUES (?,?,?,?,?,?,?,?)`,
+            [doc.title.trim(), (doc.category || 'general').trim(), chVal, doc.content || '', (doc.tags || '').trim(), enabledVal, now, now],
         );
     }
 
@@ -9099,47 +9193,70 @@ class DatabaseService {
         this.run(`DELETE FROM ai_knowledge_docs WHERE id = ?`, [id]);
     }
 
-    // ─── AI Learned Operational Memories ──────────────────────────────────
+    // ─── AI Learned Operational Memories (strictly isolated by channel) ──
 
-    public listAILearnedMemories(opts?: { approvedOnly?: boolean; limit?: number }): Array<{
-        id: number; owner_zalo_id: string; thread_id: string; topic: string;
+    public listAILearnedMemories(opts?: { approvedOnly?: boolean; channel?: string; ownerZaloId?: string; threadId?: string; activeOnly?: boolean; limit?: number }): Array<{
+        id: number; owner_zalo_id: string; channel: string; thread_id: string; topic: string;
         question: string; answer: string; source: string; confidence: number;
         uses_count: number; approved: number; created_at: number; updated_at: number;
     }> {
         if (!this.initialized) return [];
         const limit = Math.max(1, Math.min(500, Number(opts?.limit) || 200));
-        if (opts?.approvedOnly) {
-            return this.query<any>(
-                `SELECT * FROM ai_learned_memories WHERE approved = 1 ORDER BY confidence DESC, uses_count DESC, updated_at DESC LIMIT ?`,
-                [limit],
-            );
+        const where: string[] = [];
+        const params: any[] = [];
+        if (opts?.approvedOnly) where.push('approved = 1');
+        if (opts?.channel && opts.channel !== 'all') {
+            where.push(`COALESCE(NULLIF(channel, ''), 'zalo') = ?`);
+            params.push(this.normalizeAIChannel(opts.channel));
         }
+        if (opts?.ownerZaloId) {
+            where.push(`owner_zalo_id = ?`);
+            params.push(String(opts.ownerZaloId));
+        }
+        if (opts?.threadId) {
+            where.push(`thread_id = ?`);
+            params.push(String(opts.threadId));
+        }
+        if (opts?.activeOnly !== false && !opts?.ownerZaloId) {
+            where.push(`(
+                owner_zalo_id = ''
+                OR owner_zalo_id IN (SELECT zalo_id FROM accounts WHERE is_active = 1)
+                OR owner_zalo_id IN (SELECT id FROM fb_accounts WHERE status = 'connected')
+                OR owner_zalo_id IN (SELECT facebook_id FROM fb_accounts WHERE status = 'connected' AND facebook_id IS NOT NULL)
+            )`);
+        }
+        const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+        const orderSql = opts?.approvedOnly
+            ? 'ORDER BY confidence DESC, uses_count DESC, updated_at DESC'
+            : 'ORDER BY updated_at DESC';
         return this.query<any>(
-            `SELECT * FROM ai_learned_memories ORDER BY updated_at DESC LIMIT ?`,
-            [limit],
+            `SELECT * FROM ai_learned_memories ${whereSql} ${orderSql} LIMIT ?`,
+            [...params, limit],
         );
     }
 
     public saveAILearnedMemory(mem: {
-        id?: number; owner_zalo_id?: string; thread_id?: string; topic?: string;
+        id?: number; owner_zalo_id?: string; channel?: string; thread_id?: string; topic?: string;
         question: string; answer: string; source?: string; confidence?: number; approved?: number | boolean;
     }): number {
         if (!this.initialized) return 0;
         const now = Date.now();
         const approvedVal = mem.approved === undefined ? 1 : (mem.approved ? 1 : 0);
         const conf = Math.max(0.1, Math.min(1, Number(mem.confidence ?? 0.75)));
+        const resolvedCh = this.normalizeAIChannel(mem.channel, mem.owner_zalo_id);
         if (mem.id) {
             this.run(
-                `UPDATE ai_learned_memories SET topic=?, question=?, answer=?, confidence=?, approved=?, updated_at=? WHERE id=?`,
-                [(mem.topic || 'general').trim(), mem.question.trim(), mem.answer.trim(), conf, approvedVal, now, mem.id],
+                `UPDATE ai_learned_memories SET channel=?, topic=?, question=?, answer=?, confidence=?, approved=?, updated_at=? WHERE id=?`,
+                [resolvedCh, (mem.topic || 'general').trim(), mem.question.trim(), mem.answer.trim(), conf, approvedVal, now, mem.id],
             );
             return mem.id;
         }
         return this.runInsert(
-            `INSERT INTO ai_learned_memories (owner_zalo_id, thread_id, topic, question, answer, source, confidence, uses_count, approved, created_at, updated_at)
-             VALUES (?,?,?,?,?,?,?,0,?,?,?)`,
+            `INSERT INTO ai_learned_memories (owner_zalo_id, channel, thread_id, topic, question, answer, source, confidence, uses_count, approved, created_at, updated_at)
+             VALUES (?,?,?,?,?,?,?,?,0,?,?,?)`,
             [
                 mem.owner_zalo_id || '',
+                resolvedCh,
                 mem.thread_id || '',
                 (mem.topic || 'general').trim(),
                 mem.question.trim(),
@@ -9164,6 +9281,97 @@ class DatabaseService {
     public deleteAILearnedMemory(id: number): void {
         if (!this.initialized) return;
         this.run(`DELETE FROM ai_learned_memories WHERE id = ?`, [id]);
+    }
+
+    // ─── Per-Channel Silent Training Progress & Thread Cursors ─────────────
+
+    public upsertAITrainingProgress(entry: {
+        channel: 'zalo' | 'facebook' | 'telegram';
+        total_threads: number;
+        scanned_threads: number;
+        total_messages_scanned: number;
+        learned_count: number;
+        last_msg_timestamp: number;
+        last_trained_at: number;
+        status: 'idle' | 'running' | 'completed' | 'paused';
+        current_thread?: string;
+        last_summary?: string;
+    }): void {
+        if (!this.initialized) return;
+        this.run(
+            `INSERT INTO ai_training_progress (
+                channel, total_threads, scanned_threads, total_messages_scanned,
+                learned_count, last_msg_timestamp, last_trained_at, status, current_thread, last_summary
+            ) VALUES (?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(channel) DO UPDATE SET
+                total_threads = excluded.total_threads,
+                scanned_threads = excluded.scanned_threads,
+                total_messages_scanned = excluded.total_messages_scanned,
+                learned_count = excluded.learned_count,
+                last_msg_timestamp = excluded.last_msg_timestamp,
+                last_trained_at = excluded.last_trained_at,
+                status = excluded.status,
+                current_thread = excluded.current_thread,
+                last_summary = excluded.last_summary`,
+            [
+                entry.channel,
+                entry.total_threads,
+                entry.scanned_threads,
+                entry.total_messages_scanned,
+                entry.learned_count,
+                entry.last_msg_timestamp,
+                entry.last_trained_at,
+                entry.status,
+                entry.current_thread || '',
+                entry.last_summary || '',
+            ],
+        );
+    }
+
+    public listAITrainingProgress(): any[] {
+        if (!this.initialized) return [];
+        return this.query<any>(`SELECT * FROM ai_training_progress ORDER BY channel ASC`);
+    }
+
+    public markAIThreadTrained(entry: {
+        channel: 'zalo' | 'facebook' | 'telegram';
+        owner_zalo_id: string;
+        thread_id: string;
+        last_msg_ts: number;
+        msg_count: number;
+        learned_count: number;
+    }): void {
+        if (!this.initialized) return;
+        this.run(
+            `INSERT INTO ai_trained_threads (channel, owner_zalo_id, thread_id, last_msg_ts, msg_count, learned_count, trained_at)
+             VALUES (?,?,?,?,?,?,?)
+             ON CONFLICT(channel, owner_zalo_id, thread_id) DO UPDATE SET
+                last_msg_ts = excluded.last_msg_ts,
+                msg_count = excluded.msg_count,
+                learned_count = ai_trained_threads.learned_count + excluded.learned_count,
+                trained_at = excluded.trained_at`,
+            [
+                entry.channel,
+                entry.owner_zalo_id,
+                String(entry.thread_id),
+                entry.last_msg_ts,
+                entry.msg_count,
+                entry.learned_count,
+                Date.now(),
+            ],
+        );
+    }
+
+    public resetAITrainingForChannel(channel?: string): void {
+        if (!this.initialized) return;
+        if (channel && channel !== 'all') {
+            const ch = this.normalizeAIChannel(channel);
+            this.run(`DELETE FROM ai_trained_threads WHERE channel = ?`, [ch]);
+            this.run(`DELETE FROM ai_training_progress WHERE channel = ?`, [ch]);
+        } else {
+            this.run(`DELETE FROM ai_trained_threads`);
+            this.run(`DELETE FROM ai_training_progress`);
+        }
     }
 
     public addCampaignContacts(campaignId: number, ownerZaloId: string, contacts: Array<{ contactId: string; displayName?: string; avatar?: string; phone?: string }>): void {

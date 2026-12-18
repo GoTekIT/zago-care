@@ -1044,17 +1044,18 @@ declare global {
         getConversations:        (params: { zaloId: string; threadId: string }) => Promise<{ success: boolean; conversations: any[]; error?: string }>;
         deleteConversation:      (params: { conversationId: string }) => Promise<{ success: boolean; error?: string }>;
         // RAG Knowledge Base & Inline Copilot
-        listKnowledgeDocs:       (opts?: { enabledOnly?: boolean }) => Promise<{ success: boolean; docs: any[]; error?: string }>;
-        saveKnowledgeDoc:        (doc: { id?: number; title: string; category?: string; content: string; tags?: string; enabled?: number | boolean }) => Promise<{ success: boolean; id?: number; error?: string }>;
+        listKnowledgeDocs:       (opts?: { enabledOnly?: boolean; channel?: string }) => Promise<{ success: boolean; docs: any[]; error?: string }>;
+        saveKnowledgeDoc:        (doc: { id?: number; title: string; category?: string; channel?: string; content: string; tags?: string; enabled?: number | boolean }) => Promise<{ success: boolean; id?: number; error?: string }>;
         deleteKnowledgeDoc:      (params: { id: number }) => Promise<{ success: boolean; error?: string }>;
-        importKnowledgeFile:     (params?: { filePath?: string; category?: string }) => Promise<{ success: boolean; cancelled?: boolean; id?: number; title?: string; chars?: number; error?: string }>;
+        importKnowledgeFile:     (params?: { filePath?: string; category?: string; channel?: string }) => Promise<{ success: boolean; cancelled?: boolean; id?: number; title?: string; chars?: number; error?: string }>;
         suggestCopilotReply:     (params: { zaloId: string; threadId: string; assistantId?: string; instruction?: string }) => Promise<{
           success: boolean; drafts: string[];
           sources: Array<{ id: string; title: string; category: string; score: number; excerpt: string }>;
-          usedAi: boolean; assistantName?: string; error?: string;
+          usedAi: boolean; assistantName?: string; stage?: string; progressDetail?: string; error?: string;
         }>;
         analyzeContext:          (params: { zaloId: string; threadId: string; assistantId?: string; allowWebAi?: boolean }) => Promise<{
-          success: boolean; intent: string; stage: string; sentiment: 'positive' | 'neutral' | 'hesitant' | 'urgent';
+          success: boolean; intent: string; stage: string; stageStep?: number; stagePercent?: number; progressDetail?: string;
+          sentiment: 'positive' | 'neutral' | 'hesitant' | 'urgent';
           sentimentLabel: string; summary: string; staffAdvice: string; suggestedLabel: string;
           drafts: string[]; sources: Array<{ id: string; title: string; category: string; score: number; excerpt: string }>;
           customerQuestion: string; usedAi: boolean; assistantName?: string; error?: string;
@@ -1067,24 +1068,37 @@ declare global {
         webLogout:               (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => Promise<{ success: boolean; session?: any; error?: string }>;
         webSyncAssistant:        (params: { provider: 'claude' | 'gemini' | 'codex' | 'chatgpt'; modelId?: string; setAsDefault?: boolean }) => Promise<{ success: boolean; assistantId?: string; error?: string }>;
         webTestSession:          (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => Promise<{ success: boolean; latencyMs: number; model: string; sample?: string; error?: string }>;
-        webImportCookies:        (params: { provider: 'claude' | 'gemini' | 'codex' | 'chatgpt'; rawCookies: string }) => Promise<{ success: boolean; importedCount: number; session?: any; error?: string }>;
+        webImportCookies:        (params: { provider: 'claude' | 'gemini' | 'codex' | 'chatgpt'; rawCookies: string }) => Promise<{ success: boolean; importedCount: number; session?: any; syncedAssistantId?: string; detectedApiPlatform?: string; error?: string }>;
         webOpenExternal:         (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => Promise<{ success: boolean; error?: string }>;
+        webQuickClipboard:       (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => Promise<{ success: boolean; importedCount: number; session?: any; syncedAssistantId?: string; detectedApiPlatform?: string; error?: string }>;
+        webSyncFromPartition:    (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => Promise<{ success: boolean; loggedIn: boolean; session?: any; error?: string }>;
+        // Local Official AI CLI (Codex / Claude / Gemini — Device Code, zero Cloudflare)
+        cliListStatuses:         () => Promise<{ success: boolean; statuses: any[]; error?: string }>;
+        cliStartDeviceAuth:      (provider: 'codex' | 'claude' | 'gemini') => Promise<{ success: boolean; provider: string; verificationUrl?: string; userCode?: string; rawOutput?: string; message?: string; error?: string }>;
+        cliSyncAssistant:        (params: { provider: 'codex' | 'claude' | 'gemini'; modelId?: string; setAsDefault?: boolean }) => Promise<{ success: boolean; assistantId?: string; error?: string }>;
+        cliTest:                 (params: { provider: 'codex' | 'claude' | 'gemini'; modelId?: string }) => Promise<{ success: boolean; latencyMs: number; model?: string; sample?: string; totalTokens?: number; error?: string }>;
         // Continuous Operational AI Learning
-        learningList:            (opts?: { approvedOnly?: boolean; limit?: number }) => Promise<{ success: boolean; memories: any[]; stats?: any; error?: string }>;
+        learningList:            (opts?: { approvedOnly?: boolean; channel?: string; limit?: number }) => Promise<{ success: boolean; memories: any[]; stats?: any; error?: string }>;
         learningSave:            (mem: any) => Promise<{ success: boolean; id?: number; error?: string }>;
         learningDelete:          (params: { id: number }) => Promise<{ success: boolean; error?: string }>;
         learningSetAutoLearn:    (enabled: boolean) => Promise<{ success: boolean; enabled?: boolean; error?: string }>;
-        learningTrainNow:        () => Promise<{ success: boolean; scannedThreads: number; learnedCount: number; state?: any; error?: string }>;
+        learningTrainNow:        (params?: { channel?: 'all' | 'zalo' | 'facebook' | 'telegram' }) => Promise<{ success: boolean; scannedThreads: number; learnedCount: number; state?: any; error?: string }>;
+        learningResetTraining:   (params?: { channel?: string }) => Promise<{ success: boolean; stats?: any; error?: string }>;
+        getUsageDashboard:       (opts?: { days?: number; channel?: string }) => Promise<{ success: boolean; quota?: any; today?: any; month?: any; byChannel?: any[]; byAssistant?: any[]; byFeature?: any[]; dailySeries?: any[]; recentLogs?: any[]; failover?: any; error?: string }>;
+        getUsageQuota:           () => Promise<{ success: boolean; quota?: any; error?: string }>;
+        saveUsageQuota:          (cfg: { dailyTokenLimit?: number; monthlyTokenLimit?: number; dailyRequestLimit?: number; perAssistantDailyTokenLimit?: number; warnAtPercent?: number; blockWhenExceeded?: boolean; autoFailoverOnQuota?: boolean }) => Promise<{ success: boolean; quota?: any; error?: string }>;
+        clearUsageCooldown:      (params?: { assistantId?: string }) => Promise<{ success: boolean; error?: string }>;
+        systemAutoSetup:         () => Promise<{ success: boolean; primaryName?: string; backupCount: number; linkedFallback: boolean; message: string }>;
         learningDistillThread:   (params: { zaloId: string; threadId: string; assistantId?: string }) => Promise<{ success: boolean; learnedCount: number; items: any[]; usedAi: boolean; error?: string }>;
         learningRecordFeedback:  (params: { zaloId: string; threadId: string; customerQuestion: string; finalAnswer: string; edited?: boolean; memoryId?: number }) => Promise<{ success: boolean; id?: number }>;
         learningPromoteToKb:     (params: { id: number }) => Promise<{ success: boolean; docId?: number }>;
-        learningProposeActions:  (params?: { zaloId?: string }) => Promise<{ success: boolean; usedAi: boolean; proposals: Array<{ id: string; kind: 'quick_reply' | 'knowledge_doc' | 'campaign_template' | 'label'; title: string; reason: string; payload: Record<string, any> }>; error?: string }>;
+        learningProposeActions:  (params?: { zaloId?: string; channel?: string }) => Promise<{ success: boolean; usedAi: boolean; proposals: Array<{ id: string; kind: 'quick_reply' | 'knowledge_doc' | 'campaign_template' | 'label'; title: string; reason: string; payload: Record<string, any> }>; error?: string }>;
         learningApplyProposal:   (params: { kind: 'quick_reply' | 'knowledge_doc' | 'campaign_template' | 'label'; payload: Record<string, any>; zaloId?: string }) => Promise<{ success: boolean; message: string; createdId?: number | string }>;
         learningStaffCoaching:   (params?: { zaloId?: string }) => Promise<{
           success: boolean; usedAi: boolean; assistantName?: string; metrics?: any;
           summary?: string; strengths?: string[]; bottlenecks?: string[]; coachingTips?: string[]; priorityActions?: string[]; error?: string;
         }>;
-        systemAsk:               (params: { prompt: string; assistantId?: string; context?: string; useRag?: boolean; history?: Array<{ role: 'user' | 'assistant'; content: string }> }) => Promise<{ success: boolean; result?: string; assistantName?: string; platform?: string; model?: string; sources?: any[]; error?: string }>;
+        systemAsk:               (params: { prompt: string; assistantId?: string; context?: string; channel?: string; useRag?: boolean; history?: Array<{ role: 'user' | 'assistant'; content: string }> }) => Promise<{ success: boolean; result?: string; assistantName?: string; platform?: string; model?: string; failoverFrom?: string; sources?: any[]; error?: string }>;
         generateCampaignVariants:(params: { goal: string; currentText?: string; count?: number; assistantId?: string }) => Promise<{ success: boolean; variants: string[]; followup: string; assistantName?: string; error?: string }>;
         // AI Contextual Follow-up (1 / 3 / 7 / 30 days customer care)
         followupEnroll:          (params: {
