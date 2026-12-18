@@ -3,7 +3,7 @@ import DataAccessor from '@/lib/data/DataAccessor';
 import ipc from '@/lib/ipc';
 import { toLocalMediaUrl } from '@/lib/media/localMedia';
 import { Spinner } from '@/components/common/PageLoading';
-import { AlertIcon, ChartIcon, ChatIcon, ClipboardListIcon, EditIcon, LightningIcon, PauseIcon, RocketIcon, SendIcon, ShuffleIcon, TagIcon, UserCheckIcon, UsersIcon } from '@/components/common/icons';
+import { AlertIcon, CalendarIcon, ChartIcon, ChatIcon, ClipboardListIcon, ClockIcon, EditIcon, FlameIcon, LightningIcon, PauseIcon, RefreshIcon, RocketIcon, SendIcon, ShuffleIcon, SparklesIcon, TagIcon, UserCheckIcon, UsersIcon } from '@/components/common/icons';
 import { parseMarkup } from '../../../../services/crm/message-markup';
 import { type Channel } from '../../../../configs/channels/channelConfig';
 import { COMBINE_FALLBACK_LABEL, planBlockSend, type CampaignSendOptions } from '../../../../shared/crm/campaignSendPlan';
@@ -75,6 +75,9 @@ interface CampaignFormData {
   followup_delay_hours?: number;
   followup_message?: string;
   followup_stop_on_reply?: number;
+  followup_schedule_days?: string;
+  followup_ai_enabled?: number;
+  followup_care_goal?: string;
 }
 
 interface CampaignCreateModalProps {
@@ -761,6 +764,17 @@ export default function CampaignCreateModal({
   const [warmupStartLimit, setWarmupStartLimit] = useState(() => Math.max(1, Number(initialData?.warmup_start_limit) || 15));
   const [warmupDailyStep, setWarmupDailyStep] = useState(() => Math.max(0, Number(initialData?.warmup_daily_step) || 10));
   const [followupEnabled, setFollowupEnabled] = useState(() => Number(initialData?.followup_enabled) === 1);
+  const [followupMode, setFollowupMode] = useState<'ai_sequence' | 'single'>(() =>
+    (initialData?.followup_schedule_days || Number(initialData?.followup_ai_enabled) === 1) ? 'ai_sequence' : (initialData?.followup_enabled ? 'single' : 'ai_sequence'),
+  );
+  const [followupScheduleDays, setFollowupScheduleDays] = useState<number[]>(() => {
+    const raw = String(initialData?.followup_schedule_days || '').trim();
+    if (!raw) return [1, 3, 7, 30];
+    const parsed = raw.split(/[\s,]+/).map(Number).filter((n) => Number.isFinite(n) && n >= 1);
+    return parsed.length > 0 ? parsed : [1, 3, 7, 30];
+  });
+  const [followupAiEnabled, setFollowupAiEnabled] = useState(() => initialData?.followup_ai_enabled === undefined ? true : Number(initialData.followup_ai_enabled) === 1);
+  const [followupCareGoal, setFollowupCareGoal] = useState<string>(() => initialData?.followup_care_goal || 'customer_care');
   const [followupDelayHours, setFollowupDelayHours] = useState(() => Math.max(1, Number(initialData?.followup_delay_hours) || 24));
   const [followupStopOnReply, setFollowupStopOnReply] = useState(() => initialData?.followup_stop_on_reply === undefined ? true : Number(initialData.followup_stop_on_reply) !== 0);
   const [followupMessage, setFollowupMessage] = useState(() => initialData?.followup_message || '');
@@ -798,9 +812,9 @@ export default function CampaignCreateModal({
         if (res.followup && !followupMessage.trim()) {
           setFollowupMessage(res.followup);
         }
-        flashTemplateNotice(`✨ AI (${res.assistantName || 'Trợ lý AI'}) đã tạo ${newBlocks.length} biến thể chống spam!`);
+        flashTemplateNotice(`AI (${res.assistantName || 'Trợ lý AI'}) đã tạo ${newBlocks.length} biến thể chống spam!`);
       } else {
-        flashTemplateNotice(res?.error || 'Chưa cấu hình AI — bấm ✨ AI Hub trên thanh tiêu đề để đăng nhập Claude/Gemini/Codex');
+        flashTemplateNotice(res?.error || 'Chưa cấu hình AI — bấm AI Hub trên thanh tiêu đề để đăng nhập Claude/Gemini/Codex');
       }
     } catch (err: any) {
       flashTemplateNotice(err?.message || 'Lỗi tạo nội dung AI');
@@ -1120,6 +1134,9 @@ export default function CampaignCreateModal({
       followup_delay_hours: followupDelayHours,
       followup_message: followupMessage.trim(),
       followup_stop_on_reply: followupStopOnReply ? 1 : 0,
+      followup_schedule_days: followupEnabled && followupMode === 'ai_sequence' ? followupScheduleDays.join(',') : '',
+      followup_ai_enabled: followupEnabled && followupMode === 'ai_sequence' && followupAiEnabled ? 1 : 0,
+      followup_care_goal: followupCareGoal,
     });
     setSaving(false);
     onClose();
@@ -1305,9 +1322,11 @@ export default function CampaignCreateModal({
               </div>
             )}
 
-            {/* ⏱ Delay between contacts */}
+            {/* Delay between contacts */}
             <div>
-              <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider block mb-1.5">{tr('⏱ Delay giữa các liên hệ')}</label>
+              <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1 mb-1.5">
+                <ClockIcon className="w-3.5 h-3.5" /> {tr('Delay giữa các liên hệ')}
+              </label>
               <div className="grid grid-cols-2 gap-1">
                 {DELAY_PRESETS.map(p => {
                   const active = !customDelayMode && delayMin === p.min && delayMax === p.max;
@@ -1350,15 +1369,17 @@ export default function CampaignCreateModal({
                 </div>
               )}
               <p className="text-[10px] text-muted-foreground mt-1">
-                {trx('⏱ Ngẫu nhiên <0>{{v1}}</0> giữa các liên hệ', { 0: <span className="text-muted-foreground font-medium" />, v1: fmtDelayRange(...effectiveContactDelayRange(delayMin, delayMax)) })}
+                {trx('Ngẫu nhiên <0>{{v1}}</0> giữa các liên hệ', { 0: <span className="text-muted-foreground font-medium" />, v1: fmtDelayRange(...effectiveContactDelayRange(delayMin, delayMax)) })}
                 {customDelayMode && <> {trx('· tối thiểu {{CAMPAIGN_MIN_CONTACT_DELAY_SECONDS}} giây', { CAMPAIGN_MIN_CONTACT_DELAY_SECONDS })}</>}
               </p>
             </div>
 
-            {/* ⏱ Delay between messages (only when sending several messages / contact) */}
+            {/* Delay between messages (only when sending several messages / contact) */}
             {hasMultiSend && (
               <div>
-                <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider block mb-1.5">{tr('⏱ Delay giữa các tin nhắn')}</label>
+                <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1 mb-1.5">
+                  <ClockIcon className="w-3.5 h-3.5" /> {tr('Delay giữa các tin nhắn')}
+                </label>
                 <div className="grid grid-cols-2 gap-1">
                   {PC_DELAY_PRESETS.map(p => {
                     const active = !customPcDelayMode && pcDelayMin === p.min && pcDelayMax === p.max;
@@ -1396,8 +1417,8 @@ export default function CampaignCreateModal({
                 )}
                 <p className="text-[10px] text-muted-foreground mt-1">
                   {pcDelayMin > 0 || pcDelayMax > 0
-                    ? tr('⏱ Ngẫu nhiên {{v1}} giữa các tin nhắn', { v1: fmtDelayRange(pcDelayMin, pcDelayMax) })
-                    : tr('⏱ Gửi liên tiếp (mặc định ~1s)')}
+                    ? tr('Ngẫu nhiên {{v1}} giữa các tin nhắn', { v1: fmtDelayRange(pcDelayMin, pcDelayMax) })
+                    : tr('Gửi liên tiếp (mặc định ~1s)')}
                 </p>
               </div>
             )}
@@ -1453,7 +1474,7 @@ export default function CampaignCreateModal({
               </div>
               <p className="text-[10px] text-muted-foreground mt-1">
                 {maxThreads > 1
-                  ? tr('⚡ Chạy song song {{maxThreads}} luồng cùng lúc trong chiến dịch này (và vẫn chạy độc lập song song với các chiến dịch khác)', { maxThreads })
+                  ? tr('Chạy song song {{maxThreads}} luồng cùng lúc trong chiến dịch này (và vẫn chạy độc lập song song với các chiến dịch khác)', { maxThreads })
                   : tr('Chạy 1 luồng trong chiến dịch này · tự động chạy song song với các chiến dịch đang bật khác')}
               </p>
             </div>
@@ -1501,8 +1522,9 @@ export default function CampaignCreateModal({
             {/* Group 1: Multi-Account Rotation & Failover (Zalo) */}
             {zaloCampaign && otherZaloAccounts.length > 0 && (
               <div className="border border-border/70 rounded-lg p-2.5 space-y-1.5">
-                <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider block">
-                  🔄 Luân phiên nick Zalo ({rotationAccountIds.length})
+                <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1">
+                  <RefreshIcon className="w-3.5 h-3.5 text-blue-400" />
+                  Luân phiên nick Zalo ({rotationAccountIds.length})
                 </label>
                 <div className="max-h-24 overflow-y-auto space-y-1">
                   {otherZaloAccounts.map((acc: any) => {
@@ -1533,14 +1555,15 @@ export default function CampaignCreateModal({
 
             {/* Group 1: Warm-up (Nuôi nick tăng dần) */}
             <div className="border border-border/70 rounded-lg p-2.5 space-y-1.5">
-              <label className="flex items-center gap-2 cursor-pointer text-[11px] font-semibold text-foreground/90 select-none">
+              <label className="flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-foreground/90 select-none">
                 <input
                   type="checkbox"
                   checked={warmupEnabled}
                   onChange={(e) => setWarmupEnabled(e.target.checked)}
                   className="accent-blue-500 w-3.5 h-3.5"
                 />
-                🔥 Warm-up tăng dần
+                <FlameIcon className="w-3.5 h-3.5 text-orange-400" />
+                Warm-up tăng dần
               </label>
               {warmupEnabled && (
                 <div className="grid grid-cols-2 gap-1.5 pt-1">
@@ -1575,34 +1598,110 @@ export default function CampaignCreateModal({
               </p>
             </div>
 
-            {/* Group 1: Auto Follow-up Drip Sequence */}
+            {/* Group 1 & AI: Auto Follow-up Drip Sequence (1-3-7-30 days AI contextual care OR single delay) */}
             <div className="border border-border/70 rounded-lg p-2.5 space-y-1.5">
-              <label className="flex items-center gap-2 cursor-pointer text-[11px] font-semibold text-foreground/90 select-none">
+              <label className="flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-foreground/90 select-none">
                 <input
                   type="checkbox"
                   checked={followupEnabled}
                   onChange={(e) => setFollowupEnabled(e.target.checked)}
                   className="accent-blue-500 w-3.5 h-3.5"
                 />
-                ⏱ Tự động Follow-up
+                <CalendarIcon className="w-3.5 h-3.5 text-purple-400" />
+                AI Follow-up chăm sóc (1-3-7-30 ngày)
               </label>
               {followupEnabled && (
-                <div className="space-y-1.5 pt-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[10px] text-muted-foreground">Sau</span>
-                    <select
-                      value={followupDelayHours}
-                      onChange={(e) => setFollowupDelayHours(Number(e.target.value))}
-                      className="bg-card border border-input rounded px-1.5 py-0.5 text-[11px] text-foreground outline-none"
+                <div className="space-y-2 pt-1">
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setFollowupMode('ai_sequence')}
+                      className={`py-1 rounded border text-[10px] font-semibold transition-colors ${
+                        followupMode === 'ai_sequence'
+                          ? 'border-purple-500 bg-purple-500/15 text-purple-300'
+                          : 'border-input text-muted-foreground hover:text-foreground'
+                      }`}
                     >
-                      <option value={2}>2 giờ</option>
-                      <option value={6}>6 giờ</option>
-                      <option value={12}>12 giờ</option>
-                      <option value={24}>24 giờ</option>
-                      <option value={48}>48 giờ</option>
-                      <option value={72}>72 giờ</option>
-                    </select>
+                      Chuỗi 1-3-7-30 ngày
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFollowupMode('single')}
+                      className={`py-1 rounded border text-[10px] font-semibold transition-colors ${
+                        followupMode === 'single'
+                          ? 'border-blue-500 bg-blue-500/15 text-blue-300'
+                          : 'border-input text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Nhắc 1 lần (giờ)
+                    </button>
                   </div>
+
+                  {followupMode === 'ai_sequence' ? (
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap gap-1">
+                        {[1, 3, 7, 30].map((d) => {
+                          const on = followupScheduleDays.includes(d);
+                          return (
+                            <button
+                              key={d}
+                              type="button"
+                              onClick={() =>
+                                setFollowupScheduleDays((prev) => {
+                                  if (prev.includes(d) && prev.length === 1) return prev;
+                                  return prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d].sort((a, b) => a - b);
+                                })
+                              }
+                              className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                                on ? 'border-blue-500 bg-blue-500/15 text-blue-300' : 'border-input text-muted-foreground'
+                              }`}
+                            >
+                              Ngày {d}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <select
+                        value={followupCareGoal}
+                        onChange={(e) => {
+                          setFollowupCareGoal(e.target.value);
+                          if (e.target.value === 'post_purchase') setFollowupStopOnReply(false);
+                        }}
+                        className="w-full bg-card border border-input rounded px-2 py-1 text-[10px] text-foreground outline-none"
+                      >
+                        <option value="customer_care">Chăm sóc & Tư vấn ưu tiên công việc khách</option>
+                        <option value="post_purchase">Chăm sóc sau mua / Khách cũ định kỳ</option>
+                        <option value="lead_nurture">Nuôi dưỡng khách đang cân nhắc</option>
+                        <option value="reactivation">Tái kết nối khách lâu ngày</option>
+                      </select>
+                      <label className="flex items-center gap-1.5 cursor-pointer text-[10px] text-purple-300 select-none">
+                        <input
+                          type="checkbox"
+                          checked={followupAiEnabled}
+                          onChange={(e) => setFollowupAiEnabled(e.target.checked)}
+                          className="accent-purple-500 w-3 h-3"
+                        />
+                        AI tự phân tích ngữ cảnh hội thoại để soạn tin từng mốc
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] text-muted-foreground">Sau</span>
+                      <select
+                        value={followupDelayHours}
+                        onChange={(e) => setFollowupDelayHours(Number(e.target.value))}
+                        className="bg-card border border-input rounded px-1.5 py-0.5 text-[11px] text-foreground outline-none"
+                      >
+                        <option value={2}>2 giờ</option>
+                        <option value={6}>6 giờ</option>
+                        <option value={12}>12 giờ</option>
+                        <option value={24}>24 giờ</option>
+                        <option value={48}>48 giờ</option>
+                        <option value={72}>72 giờ</option>
+                      </select>
+                    </div>
+                  )}
+
                   <label className="flex items-center gap-1.5 cursor-pointer text-[10px] text-muted-foreground select-none">
                     <input
                       type="checkbox"
@@ -1610,13 +1709,15 @@ export default function CampaignCreateModal({
                       onChange={(e) => setFollowupStopOnReply(e.target.checked)}
                       className="accent-blue-500 w-3 h-3"
                     />
-                    Tự hủy nếu khách đã trả lời
+                    Tự hủy các mốc còn lại nếu khách đã trả lời
                   </label>
                   <textarea
                     value={followupMessage}
                     onChange={(e) => setFollowupMessage(e.target.value)}
-                    rows={3}
-                    placeholder="VD: Dạ anh/chị {name} đã kịp xem thông tin bên em gửi chưa ạ?"
+                    rows={2}
+                    placeholder={followupMode === 'ai_sequence'
+                      ? 'Ghi chú / mẫu khung tùy chọn cho mốc Ngày 1 (để trống để AI tự soạn chuẩn theo ngữ cảnh)...'
+                      : 'VD: Dạ anh/chị {name} đã kịp xem thông tin bên em gửi chưa ạ?'}
                     className="w-full bg-card border border-input rounded-lg px-2 py-1.5 text-[11px] text-foreground placeholder-subtle-foreground resize-none outline-none focus:border-blue-500"
                   />
                 </div>
@@ -1666,9 +1767,10 @@ export default function CampaignCreateModal({
                       disabled={aiGeneratingCopy}
                       onClick={() => void handleAiGenerateVariants()}
                       title="Dùng AI (Claude / Gemini / Codex / API) tự viết 3 biến thể nội dung tự nhiên chống spam & gợi ý Follow-up"
-                      className="flex-shrink-0 ml-1 px-2.5 h-7 rounded-lg border border-purple-500/40 bg-purple-500/15 text-purple-300 hover:bg-purple-500/25 text-[11px] font-semibold disabled:opacity-50 transition-colors"
+                      className="inline-flex items-center gap-1 flex-shrink-0 ml-1 px-2.5 h-7 rounded-lg border border-purple-500/40 bg-purple-500/15 text-purple-300 hover:bg-purple-500/25 text-[11px] font-semibold disabled:opacity-50 transition-colors"
                     >
-                      {aiGeneratingCopy ? '⏳ AI đang viết...' : '✨ AI Viết 3 biến thể'}
+                      <SparklesIcon className="w-3.5 h-3.5" />
+                      {aiGeneratingCopy ? 'AI đang viết...' : 'AI Viết 3 biến thể'}
                     </button>
                   </div>
                   {/* Mode toggle (only when multiple blocks) */}

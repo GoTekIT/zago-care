@@ -9,7 +9,7 @@ import ipc from '@/lib/ipc';
 import ZaloLabelBadge from '../tags/ZaloLabelBadge';
 import LoadFailedNotice from '../LoadFailedNotice';
 import { formatPhone } from '@/lib/contacts/phoneUtils';
-import { CloudIcon, HardDriveIcon, LinkIcon, TagIcon, UserCheckIcon, UsersIcon } from '@/components/common/icons';
+import { AlertIcon, CheckIcon, CloseIcon, CloudIcon, HardDriveIcon, LightningIcon, LinkIcon, SearchIcon, SparklesIcon, StopCircleIcon, TagIcon, UserCheckIcon, UsersIcon } from '@/components/common/icons';
 import { CHANNEL } from '@/lib/channels/channelHelper';
 import { getCapability, type Channel } from '../../../../configs/channels/channelConfig';
 import { tr } from '../../../../shared/i18n';
@@ -831,38 +831,56 @@ export default function TargetSelector({ zaloId, channel = CHANNEL.ZALO, allLabe
                         <button
                           type="button"
                           onClick={handleCancelPhonePrecheck}
-                          className="px-2 py-1 rounded-md bg-red-500/15 border border-red-500/40 text-red-400 text-[10px] font-medium hover:bg-red-500/25"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-red-500/15 border border-red-500/40 text-red-400 text-[10px] font-medium hover:bg-red-500/25"
                         >
-                          ⏹ Dừng ({precheckSummary?.checked || 0}/{phoneList.length})
+                          <StopCircleIcon className="h-3 w-3" />
+                          Dừng ({precheckSummary?.checked || 0}/{phoneList.length})
                         </button>
                       ) : (
                         <button
                           type="button"
                           onClick={handleRunPhonePrecheck}
-                          className="px-2 py-1 rounded-md bg-blue-500/15 border border-blue-500/40 text-blue-400 text-[10px] font-medium hover:bg-blue-500/25"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-blue-500/15 border border-blue-500/40 text-blue-400 text-[10px] font-medium hover:bg-blue-500/25"
                         >
-                          🔍 Lọc & Kiểm tra Zalo
+                          <SearchIcon className="h-3 w-3" />
+                          Lọc & Kiểm tra Zalo
                         </button>
                       )}
                       {!prechecking && precheckSummary && precheckSummary.valid > 0 && (precheckSummary.notFound > 0 || precheckSummary.recentlyMessaged > 0) && (
                         <button
                           type="button"
                           onClick={handleKeepValidPhonesOnly}
-                          className="px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 text-[10px] font-medium hover:bg-emerald-500/25"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 text-[10px] font-medium hover:bg-emerald-500/25"
                         >
-                          ✨ Chỉ giữ {precheckSummary.valid} SĐT hợp lệ
+                          <SparklesIcon className="h-3 w-3" />
+                          Chỉ giữ {precheckSummary.valid} SĐT hợp lệ
                         </button>
                       )}
                     </div>
                   )}
                   {precheckSummary && (
                     <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">✓ {precheckSummary.valid} có Zalo</span>
-                      {precheckSummary.notFound > 0 && <span className="px-1.5 py-0.5 rounded bg-red-500/15 text-red-400">✕ {precheckSummary.notFound} chưa có Zalo</span>}
-                      {precheckSummary.recentlyMessaged > 0 && <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">↺ {precheckSummary.recentlyMessaged} đã gửi gần đây</span>}
-                      {precheckSummary.fromCache > 0 && <span className="px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-300">⚡ {precheckSummary.fromCache} từ cache</span>}
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">
+                        <CheckIcon className="h-2.5 w-2.5" /> {precheckSummary.valid} có Zalo
+                      </span>
+                      {precheckSummary.notFound > 0 && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-500/15 text-red-400">
+                          <CloseIcon className="h-2.5 w-2.5" /> {precheckSummary.notFound} chưa có Zalo
+                        </span>
+                      )}
+                      {precheckSummary.recentlyMessaged > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">{precheckSummary.recentlyMessaged} đã gửi gần đây</span>
+                      )}
+                      {precheckSummary.fromCache > 0 && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-300">
+                          <LightningIcon className="h-2.5 w-2.5" /> {precheckSummary.fromCache} từ cache
+                        </span>
+                      )}
                       {precheckSummary.rateLimited && (
-                        <span className="text-amber-400 font-medium">⚠️ {precheckSummary.rateLimitMessage || 'Đã tạm dừng do chạm giới hạn tra cứu Zalo'}</span>
+                        <span className="inline-flex items-center gap-1 text-amber-400 font-medium">
+                          <AlertIcon className="h-3 w-3 shrink-0" />
+                          {precheckSummary.rateLimitMessage || 'Đã tạm dừng do chạm giới hạn tra cứu Zalo'}
+                        </span>
                       )}
                     </div>
                   )}

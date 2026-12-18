@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import ipc from '@/lib/ipc';
+import { EyeIcon, KeyboardIcon, UserIcon } from '@/components/common/icons';
 
 interface AgentEntry {
     agentId: string;
@@ -104,14 +105,16 @@ export default function TeamPresencePill({ zaloId, threadId }: { zaloId?: string
                     title={`${typingAgent.agentName} đang soạn tin trong hội thoại này — tránh trả lời đè`}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[11px] font-medium animate-pulse max-w-[170px] truncate"
                 >
-                    ⌨️ {typingAgent.agentName} đang nhập...
+                    <KeyboardIcon className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{typingAgent.agentName} đang nhập...</span>
                 </span>
             ) : viewingAgents.length > 0 ? (
                 <span
                     title={viewingAgents.map((a) => a.agentName).join(', ') + ' đang mở hội thoại này'}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-500/15 border border-blue-500/30 text-blue-300 text-[11px] font-medium max-w-[165px] truncate"
                 >
-                    👁 {viewingAgents[0].agentName}{viewingAgents.length > 1 ? ` +${viewingAgents.length - 1}` : ''} đang xem
+                    <EyeIcon className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{viewingAgents[0].agentName}{viewingAgents.length > 1 ? ` +${viewingAgents.length - 1}` : ''} đang xem</span>
                 </span>
             ) : null}
 
@@ -132,7 +135,8 @@ export default function TeamPresencePill({ zaloId, threadId }: { zaloId?: string
                         : 'border-dashed border-input text-muted-foreground hover:text-foreground hover:border-border-strong'
                 }`}
             >
-                👤 {assignment ? assignment.assignee_name : 'Nhận chăm sóc'}
+                <UserIcon className="h-3 w-3 shrink-0" />
+                <span className="truncate">{assignment ? assignment.assignee_name : 'Nhận chăm sóc'}</span>
             </button>
         </div>
     );

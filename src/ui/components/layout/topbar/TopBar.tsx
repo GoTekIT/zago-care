@@ -22,7 +22,8 @@ import { useQuickErpAccess } from '@/hooks/erp/useQuickErpAccess';
 import { useUpcomingEvents } from '@/hooks/erp/useUpcomingEvents';
 import NotificationCenter from '@/components/erp/notifications/NotificationCenter';
 import { Spinner } from '@/components/common/PageLoading';
-import { AlertIcon, BellOffIcon, KeyIcon, MonitorIcon, PluginIcon, RefreshIcon, StarIcon } from '@/components/common/icons';
+import { AlertIcon, BellOffIcon, BookOpenIcon, KeyIcon, MonitorIcon, PluginIcon, RefreshIcon, SparklesIcon, StarIcon } from '@/components/common/icons';
+import { RenderErrorBoundary } from '@/components/app/RenderErrorBoundary';
 import { useInAppNotifyStore } from '@/store/chat/inAppNotifyStore';
 import { summarizeInAppNotify } from '@/lib/chat/notifications/inAppNotify';
 import FeatureLauncherPanel from './FeatureLauncherPanel';
@@ -61,6 +62,12 @@ export default function TopBar() {
   const [featurePanelOpen, setFeaturePanelOpen] = useState(false);
   const [globalAiOpen, setGlobalAiOpen] = useState(false);
   const [lockScreenEnabled, setLockScreenEnabled] = useState(false);
+
+  useEffect(() => {
+    const openAi = () => setGlobalAiOpen(true);
+    window.addEventListener('zago:openAiHub', openAi);
+    return () => window.removeEventListener('zago:openAiHub', openAi);
+  }, []);
 
   // More dropdown (guide + bug report + font size)
   const [moreOpen, setMoreOpen] = useState(false);
@@ -911,17 +918,28 @@ export default function TopBar() {
           )}
         </div>
 
+        {/* Onboarding Guide trigger button */}
+        <button
+          onClick={() => window.dispatchEvent(new CustomEvent('zago:openOnboarding'))}
+          className="h-7 px-2 mx-0.5 rounded-lg text-[11px] font-medium flex items-center gap-1 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+          title={tr('Hướng dẫn sử dụng nhanh cho người mới')}
+        >
+          <BookOpenIcon className="h-3.5 w-3.5" />
+          <span className="hidden xl:inline">{tr('Hướng dẫn')}</span>
+        </button>
+
         {/* Global AI Hub button — available on every screen */}
         <button
           onClick={() => setGlobalAiOpen((v) => !v)}
-          className={`h-7 px-2.5 mx-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition-colors border ${
+          className={`h-7 px-2.5 mx-1 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 transition-colors border ${
             globalAiOpen
               ? 'bg-purple-600 border-purple-500 text-white'
               : 'border-purple-500/35 bg-purple-500/10 text-purple-400 hover:bg-purple-500/20'
           }`}
           title={tr('Zago AI Hub — Đăng nhập Claude / Gemini / Codex / API & Trợ lý AI toàn hệ thống')}
         >
-          ✨ AI Hub
+          <SparklesIcon className="h-3.5 w-3.5" />
+          <span>AI Hub</span>
         </button>
 
         {/* Theme toggle */}
@@ -1154,7 +1172,9 @@ export default function TopBar() {
         )}
       </div>
       {featurePanelOpen && <FeatureLauncherPanel onClose={() => setFeaturePanelOpen(false)} />}
-      <GlobalAICopilotDrawer open={globalAiOpen} onClose={() => setGlobalAiOpen(false)} />
+      <RenderErrorBoundary name="global-ai-hub" variant="panel" onClose={() => setGlobalAiOpen(false)}>
+        <GlobalAICopilotDrawer open={globalAiOpen} onClose={() => setGlobalAiOpen(false)} />
+      </RenderErrorBoundary>
     </div>
     </>
   );

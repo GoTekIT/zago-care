@@ -8,7 +8,7 @@ import {
   type PlatformRateLimitRecord,
   type PlatformRateLimitType,
 } from '../../../../shared/crm/platformRateLimit';
-import { AlertIcon, ClockIcon, RefreshIcon, ShieldIcon, TrashIcon } from '@/components/common/icons';
+import { AlertIcon, CheckIcon, ClockIcon, LightningIcon, RefreshIcon, RepeatIcon, ShieldIcon, SkipForwardIcon, TrashIcon } from '@/components/common/icons';
 import { Button } from '@/components/ui';
 import { showConfirm } from '@/components/common/ConfirmDialog';
 import { tr, appLocale } from '../../../../shared/i18n';
@@ -126,7 +126,7 @@ export default function PlatformLimitPanel() {
       const res = await DataAccessor.resetRateLimit({ zaloId: activeAccountId, resumeCampaigns: true });
       await loadLimits();
       if (res?.success) {
-        flashNotice(`⚡ Đã reset giới hạn (hồi đầy ${res.tokens ?? 60}/60 lượt/giờ${res.resumedCampaigns ? `, tiếp tục ${res.resumedCampaigns} chiến dịch` : ''}) — sẵn sàng chạy ngay!`);
+        flashNotice(`Đã reset giới hạn (hồi đầy ${res.tokens ?? 60}/60 lượt/giờ${res.resumedCampaigns ? `, tiếp tục ${res.resumedCampaigns} chiến dịch` : ''}) — sẵn sàng chạy ngay!`);
       } else {
         flashNotice(res?.error || 'Không thể reset giới hạn');
       }
@@ -147,7 +147,7 @@ export default function PlatformLimitPanel() {
       });
       await loadLimits();
       if (res?.success) {
-        flashNotice(`⏭ Đã bỏ qua & reset giới hạn "${it.campaign_name || 'Toàn tài khoản'}" — hệ thống tiếp tục thực thi ngay!`);
+        flashNotice(`Đã bỏ qua & reset giới hạn "${it.campaign_name || 'Toàn tài khoản'}" — hệ thống tiếp tục thực thi ngay!`);
       }
     } finally {
       setBusyKey(null);
@@ -171,9 +171,9 @@ export default function PlatformLimitPanel() {
       });
       await loadLimits();
       if (res?.success && res.retried > 0) {
-        flashNotice(`🔁 Đã đưa ${res.retried} liên hệ lỗi của "${it.campaign_name || `#${it.campaign_id}`}" vào hàng chờ gửi lại ngay!`);
+        flashNotice(`Đã đưa ${res.retried} liên hệ lỗi của "${it.campaign_name || `#${it.campaign_id}`}" vào hàng chờ gửi lại ngay!`);
       } else {
-        flashNotice(`ℹ️ Chiến dịch "${it.campaign_name || `#${it.campaign_id}`}" không còn liên hệ lỗi để gửi lại (đã reset giới hạn).`);
+        flashNotice(`Chiến dịch "${it.campaign_name || `#${it.campaign_id}`}" không còn liên hệ lỗi để gửi lại (đã reset giới hạn).`);
       }
     } finally {
       setBusyKey(null);
@@ -198,11 +198,12 @@ export default function PlatformLimitPanel() {
             <Button
               variant="primary"
               size="sm"
+              leftIcon={<LightningIcon className="h-3.5 w-3.5" />}
               onClick={() => void handleResetAllAndResume()}
               disabled={!activeAccountId || busyKey !== null}
               title="Reset toàn bộ hạn mức/giờ (60/60), giới hạn ngày, cooldown và cho chạy tiếp chiến dịch ngay lập tức"
             >
-              {busyKey === 'all' ? '⏳ Đang reset...' : '⚡ Reset giới hạn & Tiếp tục ngay'}
+              {busyKey === 'all' ? 'Đang reset...' : 'Reset giới hạn & Tiếp tục ngay'}
             </Button>
             <Button variant="outline" size="sm" leftIcon={<RefreshIcon className="h-3.5 w-3.5" />} onClick={() => void loadLimits()} disabled={loading}>
               {tr('Làm mới')}
@@ -273,20 +274,22 @@ export default function PlatformLimitPanel() {
                       type="button"
                       disabled={busyKey !== null}
                       onClick={() => void handleSkipSingleLimit(it)}
-                      className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-400 hover:bg-emerald-500/25 disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-400 hover:bg-emerald-500/25 disabled:opacity-50"
                       title="Bỏ qua cảnh báo giới hạn này, reset cooldown và tiếp tục chạy ngay"
                     >
-                      {busyKey === `skip-${it.id}` ? '...' : '⏭ Bỏ qua & Tiếp tục'}
+                      <SkipForwardIcon className="h-3 w-3" />
+                      {busyKey === `skip-${it.id}` ? '...' : 'Bỏ qua & Tiếp tục'}
                     </button>
                     {it.campaign_id ? (
                       <button
                         type="button"
                         disabled={busyKey !== null}
                         onClick={() => void handleRetryCampaignErrors(it)}
-                        className="rounded-lg border border-blue-500/40 bg-blue-500/15 px-2.5 py-1 text-[11px] font-semibold text-blue-400 hover:bg-blue-500/25 disabled:opacity-50"
+                        className="inline-flex items-center gap-1 rounded-lg border border-blue-500/40 bg-blue-500/15 px-2.5 py-1 text-[11px] font-semibold text-blue-400 hover:bg-blue-500/25 disabled:opacity-50"
                         title="Đưa toàn bộ liên hệ bị lỗi trong chiến dịch này về hàng chờ và gửi lại ngay"
                       >
-                        {busyKey === `retry-${it.id}` ? '...' : '🔁 Gửi lại lỗi'}
+                        <RepeatIcon className="h-3 w-3" />
+                        {busyKey === `retry-${it.id}` ? '...' : 'Gửi lại lỗi'}
                       </button>
                     ) : null}
                   </div>
@@ -404,7 +407,8 @@ export default function PlatformLimitPanel() {
                           </span>
                         ) : it.reset_at > 0 ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-green-500/15 px-2 py-0.5 text-[11px] font-medium text-green-400">
-                            ✓ {tr('Đã reset')}
+                            <CheckIcon className="h-3 w-3" />
+                            {tr('Đã reset')}
                           </span>
                         ) : (
                           <span className="text-[11px] text-muted-foreground">{tr('Đã ghi nhận')}</span>
@@ -417,10 +421,11 @@ export default function PlatformLimitPanel() {
                               type="button"
                               disabled={busyKey !== null}
                               onClick={() => void handleSkipSingleLimit(it)}
-                              className="rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-400 hover:bg-emerald-500/20 disabled:opacity-50"
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-400 hover:bg-emerald-500/20 disabled:opacity-50"
                               title="Bỏ qua giới hạn & chạy tiếp ngay"
                             >
-                              {busyKey === `skip-${it.id}` ? '...' : '⏭ Bỏ qua / Reset'}
+                              <SkipForwardIcon className="h-3 w-3" />
+                              {busyKey === `skip-${it.id}` ? '...' : 'Bỏ qua / Reset'}
                             </button>
                           )}
                           {it.campaign_id ? (
@@ -428,10 +433,11 @@ export default function PlatformLimitPanel() {
                               type="button"
                               disabled={busyKey !== null}
                               onClick={() => void handleRetryCampaignErrors(it)}
-                              className="rounded-md border border-blue-500/35 bg-blue-500/10 px-2 py-1 text-[11px] font-medium text-blue-400 hover:bg-blue-500/20 disabled:opacity-50"
+                              className="inline-flex items-center gap-1 rounded-md border border-blue-500/35 bg-blue-500/10 px-2 py-1 text-[11px] font-medium text-blue-400 hover:bg-blue-500/20 disabled:opacity-50"
                               title="Gửi lại các liên hệ lỗi của chiến dịch này"
                             >
-                              {busyKey === `retry-${it.id}` ? '...' : '🔁 Gửi lại lỗi'}
+                              <RepeatIcon className="h-3 w-3" />
+                              {busyKey === `retry-${it.id}` ? '...' : 'Gửi lại lỗi'}
                             </button>
                           ) : null}
                         </div>

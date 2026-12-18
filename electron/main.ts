@@ -41,6 +41,7 @@ import { registerCollaborationIpc } from './ipc/collaboration/collabIpc';
 import TeamCollaborationService from '../src/services/collaboration/TeamCollaborationService';
 import LarkAlertService from '../src/services/notifications/LarkAlertService';
 import AILearningService from '../src/services/ai/AILearningService';
+import AIFollowupService from '../src/services/ai/AIFollowupService';
 import { setupRealtimeUpdater } from './app/realtimeUpdater';
 import ApiPlatform from '../src/services/api/ApiPlatform';
 import WorkspaceManager from '../src/utils/app/WorkspaceManager';
@@ -496,30 +497,53 @@ function createWindow() {
     devRendererSuspended = false;
   });
 
-  // ── Renderer crash recovery ────────────────────────────────────────────
-  // When the renderer process crashes or the OS kills it (OOM) → white screen,
-  // the X button is blocked by the close handler → the user has to open Task Manager.
-  // Fix: automatically reload the renderer; if it still crashes → quit completely.
-  let crashCount = 0;
+  // ── Renderer crash recovery (sliding 5-minute window so normal long-running sessions never hard-quit) ──
+  const recentRendererCrashes: number[] = [];
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     // Logger (not console): visible in Settings → Logs of the installed build
     Logger.error(`[main] Renderer process gone: ${details.reason} (exitCode=${details.exitCode})`);
-    crashCount++;
-    if (crashCount <= 2 && mainWindow && !mainWindow.isDestroyed()) {
-      Logger.warn(`[main] Attempting renderer reload (attempt ${crashCount})...`);
-      setTimeout(() => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          if (isDev) {
-            mainWindow.loadURL('http://localhost:27799');
-          } else {
-            mainWindow.loadFile(path.join(__dirname, '../../dist/index.html'));
-          }
+    if (details.reason === 'clean-exit') return;
+    const now = Date.now();
+    // Keep only crashes in the last 5 minutes
+    while (recentRendererCrashes.length > 0 && now - recentRendererCrashes[0] > 5 * 60 * 1000) {
+      recentRendererCrashes.shift();
+    }
+    recentRendererCrashes.push(now);
+
+    const reloadMainWindow = () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (isDev) {
+          mainWindow.loadURL('http://localhost:27799');
+        } else {
+          mainWindow.loadFile(path.join(__dirname, '../../dist/index.html'));
         }
-      }, 1500);
-    } else {
-      console.error(`[main] Renderer crashed ${crashCount} times - quitting app`);
-      isQuitting = true;
-      app.quit();
+      }
+    };
+
+    if (recentRendererCrashes.length <= 3 && mainWindow && !mainWindow.isDestroyed()) {
+      Logger.warn(`[main] Attempting renderer reload (attempt ${recentRendererCrashes.length}/3 in 5m)...`);
+      setTimeout(reloadMainWindow, 1500);
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
+      Logger.error(`[main] Renderer crashed ${recentRendererCrashes.length} times within 5 minutes — offering recovery dialog`);
+      recentRendererCrashes.length = 0;
+      dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: 'Zago Care — Khôi phục giao diện',
+        message: 'Giao diện vừa gặp sự cố bộ nhớ hoặc đồ hoạ.',
+        detail: 'Bạn có muốn tải lại giao diện ngay (dữ liệu và kết nối Zalo vẫn được giữ nguyên) hay thoát ứng dụng?',
+        buttons: ['Tải lại giao diện', 'Thoát ứng dụng'],
+        defaultId: 0,
+        cancelId: 1,
+      }).then(({ response }) => {
+        if (response === 0) {
+          reloadMainWindow();
+        } else {
+          isQuitting = true;
+          app.quit();
+        }
+      }).catch(() => {
+        reloadMainWindow();
+      });
     }
   });
 
@@ -1825,6 +1849,7 @@ app.whenReady().then(async () => {
     TeamCollaborationService.getInstance().start();
     LarkAlertService.getInstance().start();
     AILearningService.getInstance().start();
+    AIFollowupService.getInstance().start();
   }, 3000);
   // Initialize ERP Calendar reminders scheduler
   setTimeout(() => {
@@ -1997,22 +2022,49 @@ app.on('before-quit', (event) => {
     const { stopAllPollers } = require('../src/services/workflow/TelegramBotPollingService');
     stopAllPollers();
   } catch {}
+  try {
+    CRMQueueService.getInstance().stopFollowupScheduler?.();
+  } catch {}
+  try {
+    TeamCollaborationService.getInstance().stop?.();
+  } catch {}
+  try {
+    LarkAlertService.getInstance().stop?.();
+  } catch {}
+  try {
+    const AIWebLoginService = require('../src/services/ai/AIWebLoginService').default;
+    AIWebLoginService.getInstance().destroyAllWindows?.();
+  } catch {}
+  try {
+    AIFollowupService.getInstance().stop();
+  } catch {}
 });
 
 // ─── Last-resort: ensure DB is closed before process exits ──────────────────
 // Covers edge cases where before-quit didn't fire (e.g. process.kill, NSIS force-quit)
 app.on('will-quit', () => {
+  try {
+    const AIWebLoginService = require('../src/services/ai/AIWebLoginService').default;
+    AIWebLoginService.getInstance().destroyAllWindows?.();
+  } catch {}
+  try {
+    AIFollowupService.getInstance().stop();
+  } catch {}
   try { DatabaseService.getInstance().close(); } catch {}
 });
 
 // ─── Global error handlers ──────────────────────────────────────────────────
 // With no handlers → an unhandled error in the main process = a silent hang,
 // the app keeps running in the background while the renderer has died → the user sees a blank window / nothing displayed.
-process.on('uncaughtException', (error) => {
+process.on('uncaughtException', (error: any) => {
+  const msg = error?.stack || error?.message || String(error);
   console.error('[main] Uncaught exception:', error);
+  try { Logger.error(`[main] Uncaught exception: ${msg}`); } catch {}
   // Do not crash the app - log it and continue
 });
 
-process.on('unhandledRejection', (reason) => {
+process.on('unhandledRejection', (reason: any) => {
+  const msg = reason?.stack || reason?.message || String(reason);
   console.error('[main] Unhandled rejection:', reason);
+  try { Logger.error(`[main] Unhandled rejection: ${msg}`); } catch {}
 });

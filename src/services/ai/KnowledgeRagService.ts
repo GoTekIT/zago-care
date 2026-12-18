@@ -452,6 +452,7 @@ class KnowledgeRagService {
         zaloId: string;
         threadId: string;
         assistantId?: string;
+        allowWebAi?: boolean;
     }): Promise<{
         success: boolean;
         intent: string;
@@ -468,7 +469,7 @@ class KnowledgeRagService {
         assistantName?: string;
         error?: string;
     }> {
-        const { zaloId, threadId, assistantId } = params;
+        const { zaloId, threadId, assistantId, allowWebAi = true } = params;
         const db = DatabaseService.getInstance();
 
         // 1. Gather full context from SQLite (messages, contact profile, notes, labels, campaign history)
@@ -551,7 +552,10 @@ class KnowledgeRagService {
         const sources = this.retrieveForQuery(queryText, { topK: 3, maxChars: 2400, assistantId: assistant?.id });
 
         // 4. Deep AI context analysis when an assistant is enabled
-        if (assistant && recentMsgs.length > 0) {
+        // Skip spawning hidden Chromium web-AI windows during silent automatic chat switching (prevents OOM/RAM spikes);
+        // API assistants run immediately, and Web-AI assistants run when user clicks "Phân tích" (allowWebAi = true).
+        const isWebAssistant = Boolean(assistant?.platform && String(assistant.platform).startsWith('web_'));
+        if (assistant && recentMsgs.length > 0 && (!isWebAssistant || allowWebAi)) {
             try {
                 const AIAssistantService = require('./AIAssistantService').default;
                 const aiSvc = AIAssistantService.getInstance();

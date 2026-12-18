@@ -4,6 +4,28 @@ import { useAppStore } from '@/store/app/appStore';
 import { useAccountStore } from '@/store/accounts/accountStore';
 import AIWebLoginPanel from '@/components/integration/ai/AIWebLoginPanel';
 import KnowledgeBaseModal from '@/components/chat/composer/KnowledgeBaseModal';
+import {
+    AlertIcon,
+    BarChartIcon,
+    BookOpenIcon,
+    CalendarIcon,
+    CheckCircleIcon,
+    CheckIcon,
+    ClockIcon,
+    CloseIcon,
+    EditIcon,
+    FlameIcon,
+    GraduationCapIcon,
+    LightningIcon,
+    LockIcon,
+    MessageSquareIcon,
+    RefreshIcon,
+    RepeatIcon,
+    SendIcon,
+    ShieldIcon,
+    SparklesIcon,
+    TrendingUpIcon,
+} from '@/components/common/icons';
 
 interface ChatMsg {
     role: 'user' | 'assistant';
@@ -13,16 +35,16 @@ interface ChatMsg {
 }
 
 const QUICK_PROMPTS = [
-    { label: '✍️ Viết 3 mẫu tin Zalo chống spam', prompt: 'Viết 3 biến thể tin nhắn Zalo giới thiệu sản phẩm/dịch vụ tự nhiên, thân thiện, có chèn {name}, tránh bị Zalo đánh spam.' },
-    { label: '🔁 Kịch bản Follow-up 24h', prompt: 'Viết 2 mẫu tin nhắn chăm sóc lại khách hàng sau 24 giờ chưa trả lời, lịch sự và tạo động lực phản hồi.' },
-    { label: '🛡️ Xử lý khách từ chối giá cao', prompt: 'Đề xuất 3 cách trả lời khéo léo khi khách hàng chê giá cao trên Zalo, tập trung vào giá trị & ưu đãi.' },
-    { label: '📊 Gợi ý tối ưu tỷ lệ gửi chiến dịch', prompt: 'Đề xuất chiến lược chia lịch giãn cách, warm-up nick Zalo và luân phiên nhiều tài khoản để đạt tỷ lệ gửi cao nhất.' },
+    { id: 'zalo_variants', label: 'Viết 3 mẫu tin Zalo chống spam', prompt: 'Viết 3 biến thể tin nhắn Zalo giới thiệu sản phẩm/dịch vụ tự nhiên, thân thiện, có chèn {name}, tránh bị Zalo đánh spam.' },
+    { id: 'followup_1_3_7_30', label: 'Kịch bản Follow-up 1-3-7-30 ngày', prompt: 'Viết chuỗi kịch bản chăm sóc khách hàng tự động theo mốc 1 ngày, 3 ngày, 7 ngày và 30 ngày lịch sự, ưu tiên giá trị chăm sóc và tăng tỷ lệ phản hồi.' },
+    { id: 'objection_price', label: 'Xử lý khách từ chối giá cao', prompt: 'Đề xuất 3 cách trả lời khéo léo khi khách hàng chê giá cao trên Zalo, tập trung vào giá trị & ưu đãi.' },
+    { id: 'campaign_opt', label: 'Gợi ý tối ưu tỷ lệ gửi chiến dịch', prompt: 'Đề xuất chiến lược chia lịch giãn cách, warm-up nick Zalo và luân phiên nhiều tài khoản để đạt tỷ lệ gửi cao nhất.' },
 ];
 
 export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
     const activeView = useAppStore((s) => s.view);
     const activeAccountId = useAccountStore((s) => s.activeAccountId);
-    const [tab, setTab] = useState<'chat' | 'coaching' | 'accounts'>('chat');
+    const [tab, setTab] = useState<'chat' | 'coaching' | 'followups' | 'accounts'>('chat');
     const [assistants, setAssistants] = useState<any[]>([]);
     const [selectedAssistantId, setSelectedAssistantId] = useState<string>('');
     const [messages, setMessages] = useState<ChatMsg[]>([]);
@@ -33,7 +55,21 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
     const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
     const [coaching, setCoaching] = useState<any>(null);
     const [loadingCoaching, setLoadingCoaching] = useState(false);
+    const [followupItems, setFollowupItems] = useState<any[]>([]);
+    const [loadingFollowups, setLoadingFollowups] = useState(false);
+    const [busyFollowupId, setBusyFollowupId] = useState<number | null>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
+
+    const loadFollowups = useCallback(async () => {
+        if (!ipc.ai?.followupList) return;
+        setLoadingFollowups(true);
+        try {
+            const res = await ipc.ai.followupList({ ownerZaloId: activeAccountId || undefined, limit: 100 });
+            if (res?.success) setFollowupItems(res.items || []);
+        } finally {
+            setLoadingFollowups(false);
+        }
+    }, [activeAccountId]);
 
     const runStaffCoaching = useCallback(async () => {
         if (!ipc.ai?.learningStaffCoaching) return;
@@ -101,12 +137,12 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
                     ...prev,
                     {
                         role: 'assistant',
-                        content: `⚠️ ${res?.error || 'Chưa kết nối được AI. Hãy chuyển sang tab "🔐 Tài khoản AI & Tự học" để đăng nhập Claude / Gemini / Codex hoặc nhập API key.'}`,
+                        content: res?.error || 'Chưa kết nối được AI. Hãy chuyển sang tab "Đăng nhập AI & Tự học" để đăng nhập Claude / Gemini / Codex hoặc nhập API key.',
                     },
                 ]);
             }
         } catch (err: any) {
-            setMessages((prev) => [...prev, { role: 'assistant', content: `⚠️ Lỗi: ${err?.message || String(err)}` }]);
+            setMessages((prev) => [...prev, { role: 'assistant', content: `Lỗi: ${err?.message || String(err)}` }]);
         } finally {
             setSending(false);
         }
@@ -129,7 +165,8 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
                     <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-2 bg-muted/20 flex-shrink-0">
                         <div className="min-w-0">
                             <h3 className="text-sm font-bold text-foreground flex items-center gap-1.5">
-                                ✨ Zago AI Hub — Ứng dụng Toàn hệ thống
+                                <SparklesIcon className="h-4 w-4 text-purple-400 shrink-0" />
+                                Zago AI Hub — Ứng dụng Toàn hệ thống
                             </h3>
                             <p className="text-[11px] text-muted-foreground truncate">
                                 Dùng trực tiếp Claude / Gemini / Codex / ChatGPT (Login) hoặc API Model từ mọi màn hình
@@ -139,16 +176,17 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
                             <button
                                 type="button"
                                 onClick={() => setShowKbModal(true)}
-                                className="px-2.5 py-1.5 rounded-lg border border-input bg-muted/50 text-[11px] font-medium hover:bg-muted"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-input bg-muted/50 text-[11px] font-medium hover:bg-muted"
                             >
-                                📚 Kho tri thức
+                                <BookOpenIcon className="h-3.5 w-3.5" />
+                                Kho tri thức
                             </button>
                             <button
                                 type="button"
                                 onClick={onClose}
                                 className="w-7 h-7 rounded-lg flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground"
                             >
-                                ✕
+                                <CloseIcon className="h-4 w-4" />
                             </button>
                         </div>
                     </div>
@@ -159,29 +197,42 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
                             <button
                                 type="button"
                                 onClick={() => setTab('chat')}
-                                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                                     tab === 'chat' ? 'bg-purple-600 text-white' : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                                 }`}
                             >
-                                💬 Trợ lý AI
+                                <MessageSquareIcon className="h-3.5 w-3.5" />
+                                Trợ lý AI
                             </button>
                             <button
                                 type="button"
                                 onClick={() => { setTab('coaching'); if (!coaching) void runStaffCoaching(); }}
-                                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                                     tab === 'coaching' ? 'bg-emerald-600 text-white' : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                                 }`}
                             >
-                                📈 Phân tích & Huấn luyện Nhân sự
+                                <TrendingUpIcon className="h-3.5 w-3.5" />
+                                Phân tích & Huấn luyện
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => { setTab('followups'); void loadFollowups(); }}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                                    tab === 'followups' ? 'bg-indigo-600 text-white' : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                                }`}
+                            >
+                                <CalendarIcon className="h-3.5 w-3.5" />
+                                Follow-up 1-3-7-30
                             </button>
                             <button
                                 type="button"
                                 onClick={() => setTab('accounts')}
-                                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                                     tab === 'accounts' ? 'bg-blue-600 text-white' : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                                 }`}
                             >
-                                🔐 Đăng nhập AI & Tự học
+                                <LockIcon className="h-3.5 w-3.5" />
+                                Tài khoản AI & Tự học
                             </button>
                         </div>
 
@@ -208,21 +259,24 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
                                 {messages.length === 0 ? (
                                     <div className="space-y-4 py-4">
                                         <div className="rounded-xl border border-purple-500/25 bg-purple-500/5 p-4 text-xs space-y-1.5">
-                                            <p className="font-semibold text-foreground">
-                                                {assistants.length > 0
-                                                    ? `✅ Sẵn sàng hoạt động với ${assistants.length} cấu hình AI (Login / API)`
-                                                    : '⚡ Chưa kết nối tài khoản AI nào'}
+                                            <p className="font-semibold text-foreground flex items-center gap-1.5">
+                                                {assistants.length > 0 ? (
+                                                    <><CheckCircleIcon className="h-3.5 w-3.5 text-emerald-400" /> Sẵn sàng hoạt động với {assistants.length} cấu hình AI (Login / API)</>
+                                                ) : (
+                                                    <><LightningIcon className="h-3.5 w-3.5 text-amber-400" /> Chưa kết nối tài khoản AI nào</>
+                                                )}
                                             </p>
                                             <p className="text-muted-foreground leading-relaxed">
-                                                Bạn có thể hỏi bất kỳ nghiệp vụ nào (soạn chiến dịch Zalo, viết kịch bản follow-up, phân tích xử lý từ chối, tạo SOP...) — AI sẽ tự tra cứu Kho tri thức & Trí nhớ tự học của doanh nghiệp.
+                                                Bạn có thể hỏi bất kỳ nghiệp vụ nào (soạn chiến dịch Zalo, viết kịch bản follow-up 1-3-7-30 ngày, phân tích xử lý từ chối, tạo SOP...) — AI sẽ tự tra cứu Kho tri thức & Trí nhớ tự học của doanh nghiệp.
                                             </p>
                                             {assistants.length === 0 && (
                                                 <button
                                                     type="button"
                                                     onClick={() => setTab('accounts')}
-                                                    className="mt-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
+                                                    className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
                                                 >
-                                                    🔐 Đăng nhập Claude / Gemini / Codex hoặc nhập API ngay →
+                                                    <LockIcon className="h-3.5 w-3.5" />
+                                                    Đăng nhập Claude / Gemini / Codex hoặc nhập API ngay
                                                 </button>
                                             )}
                                         </div>
@@ -232,12 +286,16 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
                                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                                 {QUICK_PROMPTS.map((q) => (
                                                     <button
-                                                        key={q.label}
+                                                        key={q.id}
                                                         type="button"
                                                         onClick={() => void handleSend(q.prompt)}
-                                                        className="text-left p-2.5 rounded-xl border border-border bg-background/60 hover:border-purple-500/50 hover:bg-purple-500/5 text-xs text-foreground/90 transition-colors"
+                                                        className="flex items-center gap-2 text-left p-2.5 rounded-xl border border-border bg-background/60 hover:border-purple-500/50 hover:bg-purple-500/5 text-xs text-foreground/90 transition-colors"
                                                     >
-                                                        {q.label}
+                                                        {q.id === 'zalo_variants' && <EditIcon className="h-3.5 w-3.5 text-purple-400 shrink-0" />}
+                                                        {q.id === 'followup_1_3_7_30' && <RepeatIcon className="h-3.5 w-3.5 text-blue-400 shrink-0" />}
+                                                        {q.id === 'objection_price' && <ShieldIcon className="h-3.5 w-3.5 text-emerald-400 shrink-0" />}
+                                                        {q.id === 'campaign_opt' && <BarChartIcon className="h-3.5 w-3.5 text-amber-400 shrink-0" />}
+                                                        <span>{q.label}</span>
                                                     </button>
                                                 ))}
                                             </div>
@@ -259,14 +317,16 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
                                                 <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
                                                     {m.meta && <span>{m.meta}</span>}
                                                     {m.sources && m.sources.length > 0 && (
-                                                        <span className="text-blue-400">📚 {m.sources.length} nguồn RAG</span>
+                                                        <span className="inline-flex items-center gap-1 text-blue-400">
+                                                            <BookOpenIcon className="h-3 w-3" /> {m.sources.length} nguồn RAG
+                                                        </span>
                                                     )}
                                                     <button
                                                         type="button"
                                                         onClick={() => handleCopy(m.content, idx)}
-                                                        className="text-foreground/70 hover:text-foreground underline"
+                                                        className="inline-flex items-center gap-0.5 text-foreground/70 hover:text-foreground underline"
                                                     >
-                                                        {copiedIdx === idx ? '✓ Đã copy' : 'Copy'}
+                                                        {copiedIdx === idx ? <><CheckIcon className="h-3 w-3 text-emerald-400" /> Đã copy</> : 'Copy'}
                                                     </button>
                                                 </div>
                                             )}
@@ -274,7 +334,9 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
                                     ))
                                 )}
                                 {sending && (
-                                    <div className="text-xs text-purple-300 animate-pulse">✨ AI đang suy nghĩ & tra cứu Kho tri thức...</div>
+                                    <div className="inline-flex items-center gap-1.5 text-xs text-purple-300 animate-pulse">
+                                        <SparklesIcon className="h-3.5 w-3.5" /> AI đang suy nghĩ & tra cứu Kho tri thức...
+                                    </div>
                                 )}
                             </div>
 
@@ -323,7 +385,10 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
                         <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
                             <div className="flex items-center justify-between gap-2">
                                 <div>
-                                    <h4 className="font-bold text-foreground text-sm">📈 AI Phân tích Vận hành & Hỗ trợ Nhân sự (7 ngày)</h4>
+                                    <h4 className="font-bold text-foreground text-sm flex items-center gap-1.5">
+                                        <TrendingUpIcon className="h-4 w-4 text-emerald-400" />
+                                        AI Phân tích Vận hành & Hỗ trợ Nhân sự (7 ngày)
+                                    </h4>
                                     <p className="text-[11px] text-muted-foreground">
                                         AI đọc dữ liệu tin nhắn, SLA, chiến dịch & trí nhớ đã học để phát hiện điểm nghẽn và huấn luyện đội ngũ.
                                     </p>
@@ -332,14 +397,18 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
                                     type="button"
                                     disabled={loadingCoaching}
                                     onClick={() => void runStaffCoaching()}
-                                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold disabled:opacity-50 shrink-0"
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold disabled:opacity-50 shrink-0"
                                 >
-                                    {loadingCoaching ? '⏳ Đang phân tích...' : '🔄 Phân tích mới'}
+                                    <RefreshIcon className={`h-3.5 w-3.5 ${loadingCoaching ? 'animate-spin' : ''}`} />
+                                    {loadingCoaching ? 'Đang phân tích...' : 'Phân tích mới'}
                                 </button>
                             </div>
 
                             {loadingCoaching && !coaching ? (
-                                <div className="py-12 text-center text-muted-foreground animate-pulse">✨ AI đang tổng hợp dữ liệu vận hành 7 ngày & đưa ra khuyến nghị cho nhân sự...</div>
+                                <div className="py-12 flex items-center justify-center gap-2 text-muted-foreground animate-pulse">
+                                    <SparklesIcon className="h-4 w-4 text-purple-400" />
+                                    AI đang tổng hợp dữ liệu vận hành 7 ngày & đưa ra khuyến nghị cho nhân sự...
+                                </div>
                             ) : coaching ? (
                                 <>
                                     {coaching.metrics && (
@@ -374,7 +443,9 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
 
                                     {coaching.priorityActions?.length > 0 && (
                                         <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 space-y-1.5">
-                                            <p className="text-[11px] font-bold text-amber-300">🔥 Việc cần làm ngay hôm nay</p>
+                                            <p className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
+                                                <FlameIcon className="h-3.5 w-3.5" /> Việc cần làm ngay hôm nay
+                                            </p>
                                             <ul className="list-disc pl-4 space-y-1 text-foreground/90">
                                                 {coaching.priorityActions.map((it: string, i: number) => <li key={i}>{it}</li>)}
                                             </ul>
@@ -384,7 +455,9 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                         {coaching.strengths?.length > 0 && (
                                             <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3 space-y-1">
-                                                <p className="text-[11px] font-bold text-emerald-400">✅ Điểm mạnh đội ngũ</p>
+                                                <p className="text-[11px] font-bold text-emerald-400 flex items-center gap-1.5">
+                                                    <CheckCircleIcon className="h-3.5 w-3.5" /> Điểm mạnh đội ngũ
+                                                </p>
                                                 <ul className="list-disc pl-4 space-y-1 text-muted-foreground">
                                                     {coaching.strengths.map((it: string, i: number) => <li key={i}>{it}</li>)}
                                                 </ul>
@@ -392,7 +465,9 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
                                         )}
                                         {coaching.bottlenecks?.length > 0 && (
                                             <div className="rounded-xl border border-red-500/25 bg-red-500/5 p-3 space-y-1">
-                                                <p className="text-[11px] font-bold text-red-400">⚠️ Điểm nghẽn cần gỡ</p>
+                                                <p className="text-[11px] font-bold text-red-400 flex items-center gap-1.5">
+                                                    <AlertIcon className="h-3.5 w-3.5" /> Điểm nghẽn cần gỡ
+                                                </p>
                                                 <ul className="list-disc pl-4 space-y-1 text-muted-foreground">
                                                     {coaching.bottlenecks.map((it: string, i: number) => <li key={i}>{it}</li>)}
                                                 </ul>
@@ -402,7 +477,9 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
 
                                     {coaching.coachingTips?.length > 0 && (
                                         <div className="rounded-xl border border-purple-500/25 bg-purple-500/5 p-3 space-y-1.5">
-                                            <p className="text-[11px] font-bold text-purple-300">🎓 Gợi ý huấn luyện & tối ưu kịch bản cho nhân sự</p>
+                                            <p className="text-[11px] font-bold text-purple-300 flex items-center gap-1.5">
+                                                <GraduationCapIcon className="h-3.5 w-3.5" /> Gợi ý huấn luyện & tối ưu kịch bản cho nhân sự
+                                            </p>
                                             <ul className="list-disc pl-4 space-y-1 text-foreground/90">
                                                 {coaching.coachingTips.map((it: string, i: number) => <li key={i}>{it}</li>)}
                                             </ul>
@@ -410,7 +487,111 @@ export default function GlobalAICopilotDrawer({ open, onClose }: { open: boolean
                                     )}
                                 </>
                             ) : (
-                                <p className="text-muted-foreground text-center py-8">Bấm "🔄 Phân tích mới" để AI tổng hợp dữ liệu vận hành.</p>
+                                <p className="text-muted-foreground text-center py-8">Bấm "Phân tích mới" để AI tổng hợp dữ liệu vận hành.</p>
+                            )}
+                        </div>
+                    ) : tab === 'followups' ? (
+                        <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                                <div>
+                                    <h4 className="font-bold text-foreground text-sm flex items-center gap-1.5">
+                                        <CalendarIcon className="h-4 w-4 text-indigo-400" />
+                                        Tiến trình AI Follow-up Chăm sóc Khách hàng (1 · 3 · 7 · 30 ngày)
+                                    </h4>
+                                    <p className="text-[11px] text-muted-foreground">
+                                        AI tự đọc lịch sử chat, nhãn CRM & Kho tri thức trước khi gửi từng mốc để chăm sóc tự nhiên, tự dừng nếu khách đã trả lời hoặc từ chối.
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    disabled={loadingFollowups}
+                                    onClick={() => void loadFollowups()}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-input bg-muted/50 hover:bg-muted text-xs font-medium shrink-0"
+                                >
+                                    <RefreshIcon className={`h-3.5 w-3.5 ${loadingFollowups ? 'animate-spin' : ''}`} />
+                                    Làm mới
+                                </button>
+                            </div>
+
+                            {loadingFollowups && followupItems.length === 0 ? (
+                                <p className="text-center text-muted-foreground py-10 animate-pulse">Đang tải danh sách lịch Follow-up...</p>
+                            ) : followupItems.length === 0 ? (
+                                <div className="rounded-xl border border-dashed border-border p-6 text-center space-y-1.5 text-muted-foreground">
+                                    <CalendarIcon className="h-7 w-7 mx-auto opacity-40" />
+                                    <p className="font-medium text-foreground/80">Chưa có lịch AI Follow-up 1-3-7-30 ngày nào</p>
+                                    <p className="text-[11px]">
+                                        Bạn có thể bật ngay trong khung Chat (nút <strong>Follow-up 1-3-7-30</strong> trên thanh AI Ngữ cảnh) hoặc bật khi tạo Chiến dịch CRM.
+                                    </p>
+                                </div>
+                            ) : (
+                                <div className="space-y-2">
+                                    {followupItems.map((it) => (
+                                        <div key={it.id} className="rounded-xl border border-border bg-background/60 p-3 space-y-1.5">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <div className="flex items-center gap-1.5 min-w-0">
+                                                    <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 font-semibold text-[10px]">
+                                                        Ngày {it.step_day}
+                                                    </span>
+                                                    <span className="font-semibold text-foreground truncate max-w-[180px]">
+                                                        {it.display_name || it.contact_id}
+                                                    </span>
+                                                    <span className="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
+                                                        <ClockIcon className="h-3 w-3" />
+                                                        {it.scheduled_at ? new Date(it.scheduled_at).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'}
+                                                    </span>
+                                                </div>
+                                                <div className="flex items-center gap-1.5">
+                                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                                                        it.status === 'sent' ? 'bg-emerald-500/15 text-emerald-400'
+                                                            : it.status === 'pending' ? 'bg-blue-500/15 text-blue-300'
+                                                                : it.status === 'skipped_replied' ? 'bg-amber-500/15 text-amber-300'
+                                                                    : 'bg-muted text-muted-foreground'
+                                                    }`}>
+                                                        {it.status === 'sent' ? 'Đã gửi' : it.status === 'pending' ? 'Đang hẹn' : it.status === 'skipped_replied' ? 'Khách đã trả lời' : it.status === 'cancelled' ? 'Đã huỷ' : 'Lỗi'}
+                                                    </span>
+                                                    {it.status === 'pending' && (
+                                                        <>
+                                                            <button
+                                                                type="button"
+                                                                disabled={busyFollowupId !== null}
+                                                                onClick={async () => {
+                                                                    setBusyFollowupId(it.id);
+                                                                    try {
+                                                                        await ipc.ai?.followupSendNow?.({ id: it.id });
+                                                                        await loadFollowups();
+                                                                    } finally { setBusyFollowupId(null); }
+                                                                }}
+                                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 text-[10px] font-semibold disabled:opacity-40"
+                                                            >
+                                                                <SendIcon className="h-3 w-3" /> Gửi ngay
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                disabled={busyFollowupId !== null}
+                                                                onClick={async () => {
+                                                                    setBusyFollowupId(it.id);
+                                                                    try {
+                                                                        await ipc.ai?.followupCancelStep?.({ id: it.id });
+                                                                        await loadFollowups();
+                                                                    } finally { setBusyFollowupId(null); }
+                                                                }}
+                                                                className="px-2 py-0.5 rounded-md border border-border text-muted-foreground hover:text-red-400 text-[10px] disabled:opacity-40"
+                                                            >
+                                                                Huỷ
+                                                            </button>
+                                                        </>
+                                                    )}
+                                                </div>
+                                            </div>
+                                            <p className="text-[11px] text-muted-foreground line-clamp-2">
+                                                {it.generated_message || it.template_message || it.step_label}
+                                            </p>
+                                            {it.context_snapshot && (
+                                                <p className="text-[10px] text-purple-300/80">{it.context_snapshot}</p>
+                                            )}
+                                        </div>
+                                    ))}
+                                </div>
                             )}
                         </div>
                     ) : (

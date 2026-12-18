@@ -34,6 +34,18 @@ window.addEventListener('drop', (event) => {
   if (!event.defaultPrevented) event.preventDefault();
 });
 
+// Capture uncaught renderer errors / rejected promises into Settings → Logs instead of failing silently
+window.addEventListener('error', (event) => {
+  const err = event.error;
+  const msg = err?.stack || err?.message || event.message || 'Unknown renderer error';
+  Logger.error(`[renderer] Uncaught error: ${String(msg).slice(0, 600)}`);
+});
+window.addEventListener('unhandledrejection', (event) => {
+  const reason: any = event.reason;
+  const msg = reason?.stack || reason?.message || String(reason || 'Unhandled rejection');
+  Logger.error(`[renderer] Unhandled rejection: ${String(msg).slice(0, 600)}`);
+});
+
 // A render error that no inner boundary catches would make React unmount everything (blank window): show a reload screen
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

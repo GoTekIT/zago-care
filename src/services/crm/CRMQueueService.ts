@@ -1266,21 +1266,48 @@ class CRMQueueService {
                 });
 
                 // Schedule Auto Follow-up Drip if enabled on campaign (1-on-1 contacts only)
-                if (!isGroup && Number(campaignData?.followup_enabled) === 1 && (campaignData?.followup_message || '').trim()) {
-                    const delayHours = Math.max(0.25, Number(campaignData.followup_delay_hours) || 24);
-                    const followupText = substitute(campaignData.followup_message || '').trim();
-                    if (followupText) {
-                        const nowMs = Date.now();
-                        db.scheduleCRMFollowup({
-                            campaign_id: campaignId,
-                            owner_zalo_id: sendingZaloId,
-                            contact_id: effectiveContactId,
-                            display_name: effectiveDisplayName || '',
-                            channel,
-                            trigger_sent_at: nowMs,
-                            scheduled_at: nowMs + Math.round(delayHours * 3600 * 1000),
-                            message: followupText,
-                        });
+                if (!isGroup && Number(campaignData?.followup_enabled) === 1) {
+                    const scheduleDaysRaw = String((campaignData as any).followup_schedule_days || '').trim();
+                    const aiFollowupEnabled = Number((campaignData as any).followup_ai_enabled) === 1;
+                    const careGoal = ((campaignData as any).followup_care_goal || 'customer_care') as any;
+                    if (scheduleDaysRaw || aiFollowupEnabled) {
+                        try {
+                            const AIFollowupService = require('../ai/AIFollowupService').default;
+                            const { parseScheduleDays, DEFAULT_FOLLOWUP_DAYS } = require('../ai/AIFollowupService');
+                            const days = parseScheduleDays(scheduleDaysRaw);
+                            const customTpl = substitute(campaignData.followup_message || '').trim();
+                            AIFollowupService.getInstance().enrollSequence({
+                                ownerZaloId: sendingZaloId,
+                                contactId: effectiveContactId,
+                                displayName: effectiveDisplayName || '',
+                                channel,
+                                campaignId,
+                                days: days.length > 0 ? days : [...DEFAULT_FOLLOWUP_DAYS],
+                                careGoal,
+                                useAiContext: aiFollowupEnabled,
+                                stopOnReply: Number(campaignData.followup_stop_on_reply ?? 1) === 1,
+                                customTemplates: customTpl ? { [(days[0] || 1)]: customTpl } : undefined,
+                                triggerSentAt: Date.now(),
+                            });
+                        } catch (fuErr: any) {
+                            Logger.warn(`[CRMQueue] AI follow-up sequence enroll error: ${fuErr?.message || fuErr}`);
+                        }
+                    } else if ((campaignData?.followup_message || '').trim()) {
+                        const delayHours = Math.max(0.25, Number(campaignData.followup_delay_hours) || 24);
+                        const followupText = substitute(campaignData.followup_message || '').trim();
+                        if (followupText) {
+                            const nowMs = Date.now();
+                            db.scheduleCRMFollowup({
+                                campaign_id: campaignId,
+                                owner_zalo_id: sendingZaloId,
+                                contact_id: effectiveContactId,
+                                display_name: effectiveDisplayName || '',
+                                channel,
+                                trigger_sent_at: nowMs,
+                                scheduled_at: nowMs + Math.round(delayHours * 3600 * 1000),
+                                message: followupText,
+                            });
+                        }
                     }
                 }
             }

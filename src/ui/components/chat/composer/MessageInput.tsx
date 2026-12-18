@@ -37,6 +37,7 @@ import AccountAssignmentPopup from './AccountAssignmentPopup';
 import AiSuggestionMenu from './AiSuggestionMenu';
 import RagCopilotButton from './RagCopilotButton';
 import ChatContextCoachBar from './ChatContextCoachBar';
+import { RenderErrorBoundary } from '@/components/app/RenderErrorBoundary';
 import {SendCardModal} from '../groups/GroupModals';
 import {CreatePollDialog} from '../polls/CreatePollDialog';
 import {NoteViewModal} from '../groups/NoteViewModal';
@@ -3236,21 +3237,23 @@ export default function MessageInput() {
         </div>
       )}
 
-      {/* Auto Context Analyzer & Staff Coaching bar */}
+      {/* Auto Context Analyzer, Staff Coaching & AI Follow-up 1-3-7-30 bar */}
       {!commentMode && activeAccountId && activeThreadId && (
-        <ChatContextCoachBar
-          zaloId={activeAccountId}
-          threadId={activeThreadId}
-          onInsertDraft={(draft) => {
-            const el = textareaRef.current;
-            if (el) {
-              el.innerText = draft;
-              el.focus();
-              el.dispatchEvent(new Event('input', { bubbles: true }));
-            }
-            setText(draft);
-          }}
-        />
+        <RenderErrorBoundary name="chat-context-coach" variant="inline" resetKeys={[activeAccountId, activeThreadId]}>
+          <ChatContextCoachBar
+            zaloId={activeAccountId}
+            threadId={activeThreadId}
+            onInsertDraft={(draft) => {
+              const el = textareaRef.current;
+              if (el) {
+                el.innerText = draft;
+                el.focus();
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+              }
+              setText(draft);
+            }}
+          />
+        </RenderErrorBoundary>
       )}
 
       {/* Reply preview */}

@@ -1053,7 +1053,7 @@ declare global {
           sources: Array<{ id: string; title: string; category: string; score: number; excerpt: string }>;
           usedAi: boolean; assistantName?: string; error?: string;
         }>;
-        analyzeContext:          (params: { zaloId: string; threadId: string; assistantId?: string }) => Promise<{
+        analyzeContext:          (params: { zaloId: string; threadId: string; assistantId?: string; allowWebAi?: boolean }) => Promise<{
           success: boolean; intent: string; stage: string; sentiment: 'positive' | 'neutral' | 'hesitant' | 'urgent';
           sentimentLabel: string; summary: string; staffAdvice: string; suggestedLabel: string;
           drafts: string[]; sources: Array<{ id: string; title: string; category: string; score: number; excerpt: string }>;
@@ -1083,6 +1083,21 @@ declare global {
         }>;
         systemAsk:               (params: { prompt: string; assistantId?: string; context?: string; useRag?: boolean; history?: Array<{ role: 'user' | 'assistant'; content: string }> }) => Promise<{ success: boolean; result?: string; assistantName?: string; platform?: string; model?: string; sources?: any[]; error?: string }>;
         generateCampaignVariants:(params: { goal: string; currentText?: string; count?: number; assistantId?: string }) => Promise<{ success: boolean; variants: string[]; followup: string; assistantName?: string; error?: string }>;
+        // AI Contextual Follow-up (1 / 3 / 7 / 30 days customer care)
+        followupEnroll:          (params: {
+          ownerZaloId: string; contactId: string; displayName?: string; channel?: string; campaignId?: number;
+          days?: number[]; careGoal?: 'customer_care' | 'post_purchase' | 'lead_nurture' | 'reactivation';
+          useAiContext?: boolean; stopOnReply?: boolean; customTemplates?: Record<number, string>;
+        }) => Promise<{ success: boolean; sequenceKey: string; scheduledCount: number; steps: any[]; error?: string }>;
+        followupPreview:         (params: {
+          ownerZaloId: string; contactId: string; displayName?: string; stepDay: number;
+          careGoal?: 'customer_care' | 'post_purchase' | 'lead_nurture' | 'reactivation';
+          templateMessage?: string; useAiContext?: boolean;
+        }) => Promise<{ success: boolean; message: string; contextSnapshot: string; usedAi: boolean; assistantName?: string; shouldCancelOptOut?: boolean; error?: string }>;
+        followupList:            (opts?: { ownerZaloId?: string; contactId?: string; status?: string; limit?: number }) => Promise<{ success: boolean; items: any[]; error?: string }>;
+        followupCancelStep:      (params: { id: number }) => Promise<{ success: boolean; error?: string }>;
+        followupCancelSequence:  (params: { ownerZaloId: string; contactId: string; sequenceKey: string }) => Promise<{ success: boolean; cancelled: number; error?: string }>;
+        followupSendNow:         (params: { id: number }) => Promise<{ success: boolean; message?: string; status?: string; error?: string }>;
       };
       collab: {
         setPresence: (params: { zaloId: string; threadId: string; state: 'viewing' | 'typing' | 'leave'; agentId?: string; agentName?: string }) => Promise<{ success: boolean; agents: any[] }>;

@@ -1,6 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import ipc from '@/lib/ipc';
 import { SettingsSection } from '../settingsUi';
+import {
+    AlertIcon,
+    BarChartIcon,
+    ClockIcon,
+    InboxIcon,
+    MegaphoneIcon,
+    MessageSquareIcon,
+    WifiOffIcon,
+} from '@/components/common/icons';
 
 interface LarkConfig {
     enabled: boolean;
@@ -67,7 +76,7 @@ export default function LarkAlertsSettings() {
         setTesting(true);
         try {
             const res = await ipc.lark?.testAlert?.({ webhookUrl: cfg.webhookUrl });
-            flash(res?.success ? '✅ Đã gửi tin nhắn thử nghiệm tới Lark Bot thành công!' : `❌ Lỗi gửi Lark: ${res?.error || 'Không xác định'}`);
+            flash(res?.success ? 'Đã gửi tin nhắn thử nghiệm tới Lark Bot thành công!' : `Lỗi gửi Lark: ${res?.error || 'Không xác định'}`);
         } finally {
             setTesting(false);
         }
@@ -78,7 +87,7 @@ export default function LarkAlertsSettings() {
         try {
             const res = await ipc.lark?.sendDailyReportNow?.();
             if (res?.snapshot) setKpi(res.snapshot);
-            flash(res?.success ? '📊 Đã gửi báo cáo KPI hôm nay qua Lark Bot!' : `❌ Lỗi gửi báo cáo: ${res?.error || 'Không xác định'}`);
+            flash(res?.success ? 'Đã gửi báo cáo KPI hôm nay qua Lark Bot!' : `Lỗi gửi báo cáo: ${res?.error || 'Không xác định'}`);
         } finally {
             setSendingReport(false);
         }
@@ -88,7 +97,7 @@ export default function LarkAlertsSettings() {
         <>
             {/* Round-Robin Team Assignment */}
             <SettingsSection
-                title="👥 Chia hội thoại tự động (Round-Robin — Đội Sale 10 máy)"
+                title="Chia hội thoại tự động (Round-Robin — Đội Sale 10 máy)"
                 description="Tự động phân bổ khách nhắn mới theo vòng tròn cho các nhân sự / máy đang online, chống trả lời đè."
             >
                 <div className="space-y-3 text-xs">
@@ -121,7 +130,7 @@ export default function LarkAlertsSettings() {
             {/* Lark Bot SLA & Daily KPI */}
             {cfg && (
                 <SettingsSection
-                    title="🚨 Cảnh báo Lark Bot SLA & Báo cáo KPI tự động"
+                    title="Cảnh báo Lark Bot SLA & Báo cáo KPI tự động"
                     description="Nhận cảnh báo tức thì qua Lark khi khách chờ quá hạn SLA, Zalo mất kết nối, chạm giới hạn nền tảng, và tổng hợp KPI cuối ngày."
                 >
                     <div className="space-y-3 text-xs">
@@ -174,7 +183,8 @@ export default function LarkAlertsSettings() {
                                         onChange={(e) => handleSaveLark({ slaEnabled: e.target.checked })}
                                         className="accent-blue-500"
                                     />
-                                    <span>⏰ Cảnh báo khách chờ quá</span>
+                                    <ClockIcon className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                                    <span>Cảnh báo khách chờ quá</span>
                                 </div>
                                 <div className="flex items-center gap-1">
                                     <input
@@ -197,7 +207,8 @@ export default function LarkAlertsSettings() {
                                         onChange={(e) => handleSaveLark({ dailyReportEnabled: e.target.checked })}
                                         className="accent-blue-500"
                                     />
-                                    <span>📊 Báo cáo KPI mỗi ngày lúc</span>
+                                    <BarChartIcon className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+                                    <span>Báo cáo KPI mỗi ngày lúc</span>
                                 </div>
                                 <div className="flex items-center gap-1">
                                     <input
@@ -219,7 +230,8 @@ export default function LarkAlertsSettings() {
                                     onChange={(e) => handleSaveLark({ disconnectAlertEnabled: e.target.checked })}
                                     className="accent-blue-500"
                                 />
-                                <span>🔴 Báo ngay khi Zalo mất kết nối / xung đột phiên</span>
+                                <WifiOffIcon className="h-3.5 w-3.5 text-red-400 shrink-0" />
+                                <span>Báo ngay khi Zalo mất kết nối / xung đột phiên</span>
                             </label>
 
                             <label className="flex items-center gap-2 p-2.5 rounded-lg border border-border/70 bg-muted/20 cursor-pointer">
@@ -229,7 +241,8 @@ export default function LarkAlertsSettings() {
                                     onChange={(e) => handleSaveLark({ rateLimitAlertEnabled: e.target.checked })}
                                     className="accent-blue-500"
                                 />
-                                <span>⚠️ Báo ngay khi chạm giới hạn nền tảng / tự dừng chiến dịch</span>
+                                <AlertIcon className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                                <span>Báo ngay khi chạm giới hạn nền tảng / tự dừng chiến dịch</span>
                             </label>
                         </div>
 
@@ -237,18 +250,19 @@ export default function LarkAlertsSettings() {
                             <div className="rounded-xl border border-border/70 bg-muted/30 p-3 flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
                                     <span>Hôm nay ({kpi.dateLabel}):</span>
-                                    <span>📩 Khách đến <strong className="text-foreground">{kpi.incomingMessages}</strong></span>
-                                    <span>💬 Đã trả lời <strong className="text-foreground">{kpi.outgoingMessages}</strong></span>
-                                    <span>📣 Chiến dịch <strong className="text-emerald-400">{kpi.campaignSent}</strong>/{kpi.campaignSent + kpi.campaignFailed}</span>
-                                    <span>⏰ Quá SLA <strong className={kpi.overdueSlaCount > 0 ? 'text-red-400' : 'text-foreground'}>{kpi.overdueSlaCount}</strong></span>
+                                    <span className="inline-flex items-center gap-1"><InboxIcon className="h-3 w-3 text-blue-400" /> Khách đến <strong className="text-foreground">{kpi.incomingMessages}</strong></span>
+                                    <span className="inline-flex items-center gap-1"><MessageSquareIcon className="h-3 w-3 text-emerald-400" /> Đã trả lời <strong className="text-foreground">{kpi.outgoingMessages}</strong></span>
+                                    <span className="inline-flex items-center gap-1"><MegaphoneIcon className="h-3 w-3 text-purple-400" /> Chiến dịch <strong className="text-emerald-400">{kpi.campaignSent}</strong>/{kpi.campaignSent + kpi.campaignFailed}</span>
+                                    <span className="inline-flex items-center gap-1"><ClockIcon className="h-3 w-3 text-amber-400" /> Quá SLA <strong className={kpi.overdueSlaCount > 0 ? 'text-red-400' : 'text-foreground'}>{kpi.overdueSlaCount}</strong></span>
                                 </div>
                                 <button
                                     type="button"
                                     disabled={sendingReport}
                                     onClick={handleSendKpiNow}
-                                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium disabled:opacity-50"
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium disabled:opacity-50"
                                 >
-                                    {sendingReport ? 'Đang gửi...' : '📊 Gửi báo cáo KPI ngay'}
+                                    <BarChartIcon className="h-3.5 w-3.5" />
+                                    {sendingReport ? 'Đang gửi...' : 'Gửi báo cáo KPI ngay'}
                                 </button>
                             </div>
                         )}

@@ -1,0 +1,532 @@
+import DatabaseService from '../database/DatabaseService';
+import ConnectionManager from '../../utils/connection/ConnectionManager';
+import FacebookConnectionManager from '../../utils/connection/FacebookConnectionManager';
+import EventBroadcaster from '../event/EventBroadcaster';
+import KnowledgeRagService from './KnowledgeRagService';
+import Logger from '../../utils/Logger';
+import { sendCampaignBlock } from '../crm/campaignBlockSender';
+import { DEFAULT_CAMPAIGN_SEND_OPTIONS } from '../../shared/crm/campaignSendPlan';
+import { automationsPausedAfterRestore } from '../cloudflare/restoreGate';
+
+export type FollowupCareGoal = 'customer_care' | 'post_purchase' | 'lead_nurture' | 'reactivation';
+
+export interface FollowupStageMeta {
+    day: number;
+    label: string;
+    objective: string;
+    defaultTemplate: string;
+}
+
+export const DEFAULT_FOLLOWUP_DAYS = [1, 3, 7, 30] as const;
+
+export const CARE_GOAL_META: Record<FollowupCareGoal, { label: string; description: string; defaultStopOnReply: boolean }> = {
+    customer_care: {
+        label: 'Chăm sóc & Tư vấn (1-3-7-30 ngày)',
+        description: 'Ưu tiên hỏi thăm, giải đáp thắc mắc, trao giá trị và đồng hành tự nhiên theo ngữ cảnh cuộc trò chuyện.',
+        defaultStopOnReply: true,
+    },
+    post_purchase: {
+        label: 'Chăm sóc sau mua / Khách cũ (1-3-7-30 ngày)',
+        description: 'Hỏi thăm trải nghiệm sử dụng, hướng dẫn tối ưu công việc và giữ kết nối định kỳ kể cả khi khách đã từng trả lời.',
+        defaultStopOnReply: false,
+    },
+    lead_nurture: {
+        label: 'Nuôi dưỡng khách đang cân nhắc (1-3-7-30 ngày)',
+        description: 'Gỡ băn khoăn, chia sẻ case study / giải pháp tối ưu phù hợp nhu cầu và mời hỗ trợ 1-1 nhẹ nhàng.',
+        defaultStopOnReply: true,
+    },
+    reactivation: {
+        label: 'Tái kết nối khách lâu ngày (1-3-7-30 ngày)',
+        description: 'Hỏi thăm công việc, cập nhật tiện ích mới và đề xuất hỗ trợ nhanh gọn, không làm phiền.',
+        defaultStopOnReply: true,
+    },
+};
+
+export function getStageMeta(day: number, careGoal: FollowupCareGoal = 'customer_care'): FollowupStageMeta {
+    if (day <= 1) {
+        return {
+            day,
+            label: `Ngày ${day} — Hỏi thăm & hỗ trợ ngay`,
+            objective: careGoal === 'post_purchase'
+                ? 'Xác nhận khách đã bắt đầu sử dụng thuận lợi chưa, sẵn sàng hỗ trợ cài đặt/thao tác ngay nếu gặp vướng mắc.'
+                : 'Hỏi thăm nhẹ nhàng xem khách đã kịp xem thông tin vừa trao đổi chưa và có điểm nào cần làm rõ thêm.',
+            defaultTemplate: careGoal === 'post_purchase'
+                ? 'Dạ em chào anh/chị {name} ạ, không biết hôm nay anh/chị bắt đầu sử dụng có chỗ nào cần em hướng dẫn nhanh thêm không ạ? Em luôn sẵn sàng hỗ trợ mình ngay nhé!'
+                : 'Dạ em chào anh/chị {name} ạ, không biết anh/chị đã kịp xem thông tin bên em gửi chưa ạ? Nếu có phần nào cần làm rõ thêm để phù hợp công việc mình, anh/chị cứ nhắn em hỗ trợ ngay nhé!',
+        };
+    }
+    if (day <= 3) {
+        return {
+            day,
+            label: `Ngày ${day} — Trao giá trị & gỡ băn khoăn`,
+            objective: careGoal === 'post_purchase'
+                ? 'Chia sẻ 1 mẹo sử dụng hiệu quả nhất để tối ưu công việc hằng ngày, hỏi thăm cảm nhận sau 3 ngày.'
+                : 'Dựa vào nội dung khách từng quan tâm, chia sẻ thêm gợi ý thực tế hoặc giải đáp nhẹ nhàng điểm khách hay băn khoăn.',
+            defaultTemplate: careGoal === 'post_purchase'
+                ? 'Dạ anh/chị {name} ơi, sau vài ngày trải nghiệm anh/chị thấy quy trình hiện tại đã tiện hơn chưa ạ? Nếu muốn tối ưu thêm bước nào cho tiết kiệm thời gian, em hỗ trợ tinh chỉnh giúp mình nhé!'
+                : 'Dạ em chào anh/chị {name}, em gửi thêm chút lưu ý nhỏ để anh/chị dễ cân nhắc giải pháp tiết kiệm thời gian và chi phí nhất cho bên mình ạ. Anh/chị cần em gửi bảng so sánh gọn trong 1 phút không ạ?',
+        };
+    }
+    if (day <= 7) {
+        return {
+            day,
+            label: `Ngày ${day} — Đề xuất phương án tối ưu`,
+            objective: careGoal === 'post_purchase'
+                ? 'Kiểm tra kết quả sau 1 tuần sử dụng, lắng nghe góp ý cải thiện và đề xuất tính năng hỗ trợ công việc tốt hơn.'
+                : 'Hỏi thăm tiến độ công việc tuần này, đề xuất 1 phương án gọn nhất phù hợp đúng nhu cầu/ngân sách khách từng nêu.',
+            defaultTemplate: careGoal === 'post_purchase'
+                ? 'Dạ đã tròn 1 tuần đồng hành, em hỏi thăm anh/chị {name} xem mọi thứ vận hành ổn định hết chưa ạ? Có điểm nào cần bên em nâng cấp hoặc hỗ trợ đội ngũ thêm anh/chị cứ nhắn em nhé!'
+                : 'Dạ em chào anh/chị {name}, tuần này công việc bên mình thuận lợi chứ ạ? Nếu anh/chị vẫn đang tìm phương án tối ưu hơn, em xin phép gợi ý nhanh 1 gói gọn nhẹ dễ triển khai để anh/chị tham khảo nhé!',
+        };
+    }
+    return {
+        day,
+        label: `Ngày ${day} — Chăm sóc dài hạn & tái kết nối`,
+        objective: 'Giữ quan hệ ấm áp sau 1 tháng, hỏi thăm tình hình công việc gần đây, chia sẻ cập nhật hữu ích hoặc ưu đãi tri ân mà không gây áp lực.',
+        defaultTemplate: careGoal === 'post_purchase'
+            ? 'Dạ em chào anh/chị {name} ạ! Sau 1 tháng sử dụng, bên em gửi lời hỏi thăm sức khỏe & công việc của anh/chị. Nếu cần bảo trì, nâng cấp hay hỗ trợ thêm cho nhân sự mới, anh/chị cứ nhắn em bất cứ lúc nào nhé!'
+            : 'Dạ em chào anh/chị {name}, lâu rồi em chưa hỏi thăm công việc bên mình ạ. Gần đây bên em có thêm một số cập nhật tối ưu hơn nhiều cho khách hàng — khi nào anh/chị cần hỗ trợ hay trao đổi thêm cứ nhắn em nhé, chúc anh/chị tháng mới thật nhiều thuận lợi!',
+    };
+}
+
+export function parseScheduleDays(input?: string | number[]): number[] {
+    if (Array.isArray(input)) {
+        const nums = input.map((n) => Math.round(Number(n))).filter((n) => Number.isFinite(n) && n >= 1 && n <= 365);
+        return Array.from(new Set(nums)).sort((a, b) => a - b);
+    }
+    const raw = String(input || '').trim();
+    if (!raw) return [];
+    const nums = raw
+        .split(/[\s,;/]+/)
+        .map((s) => Math.round(Number(s)))
+        .filter((n) => Number.isFinite(n) && n >= 1 && n <= 365);
+    return Array.from(new Set(nums)).sort((a, b) => a - b);
+}
+
+const OPT_OUT_PATTERNS = [
+    /không\s+(?:có\s+)?nhu\s+cầu/i,
+    /khong\s+(?:co\s+)?nhu\s+cau/i,
+    /đừng\s+nhắn/i,
+    /dung\s+nhan/i,
+    /ngừng\s+nhắn/i,
+    /không\s+cần\s+nữa/i,
+    /khong\s+can\s+nua/i,
+    /làm\s+phiền/i,
+    /lam\s+phien/i,
+    /\b(?:stop|unsubscribe|spam|hủy nhận tin|huỷ nhận tin)\b/i,
+];
+
+function isCustomerOptOut(text: string): boolean {
+    const s = String(text || '').trim();
+    if (!s) return false;
+    return OPT_OUT_PATTERNS.some((re) => re.test(s));
+}
+
+function applyNameVars(tpl: string, displayName: string): string {
+    const safeName = (displayName || '').trim() || 'bạn';
+    return tpl
+        .replace(/\{name\}|\{ten\}|\{\{name\}\}/gi, safeName)
+        .replace(/\s+\n/g, '\n')
+        .trim();
+}
+
+export interface EnrollFollowupParams {
+    ownerZaloId: string;
+    contactId: string;
+    displayName?: string;
+    channel?: string;
+    campaignId?: number;
+    days?: number[];
+    careGoal?: FollowupCareGoal;
+    useAiContext?: boolean;
+    stopOnReply?: boolean;
+    customTemplates?: Record<number, string>;
+    triggerSentAt?: number;
+}
+
+class AIFollowupService {
+    private static instance: AIFollowupService;
+    private timer: ReturnType<typeof setInterval> | null = null;
+    private running = false;
+
+    public static getInstance(): AIFollowupService {
+        if (!AIFollowupService.instance) {
+            AIFollowupService.instance = new AIFollowupService();
+        }
+        return AIFollowupService.instance;
+    }
+
+    public start(): void {
+        if (this.timer) return;
+        this.timer = setInterval(() => {
+            void this.processDueSteps();
+        }, 60_000);
+        (this.timer as any)?.unref?.();
+        const init = setTimeout(() => { void this.processDueSteps(); }, 25_000);
+        (init as any)?.unref?.();
+        Logger.log('[AIFollowup] Started contextual 1-3-7-30 day AI follow-up scheduler (60s interval)');
+    }
+
+    public stop(): void {
+        if (this.timer) {
+            clearInterval(this.timer);
+            this.timer = null;
+        }
+    }
+
+    /** Enroll a customer into a multi-day (default 1, 3, 7, 30 days) contextual AI care sequence. */
+    public enrollSequence(params: EnrollFollowupParams): { success: boolean; sequenceKey: string; scheduledCount: number; steps: any[] } {
+        const db = DatabaseService.getInstance();
+        const days = parseScheduleDays(params.days?.length ? params.days : [...DEFAULT_FOLLOWUP_DAYS]);
+        const finalDays = days.length > 0 ? days : [...DEFAULT_FOLLOWUP_DAYS];
+        const careGoal: FollowupCareGoal = params.careGoal && CARE_GOAL_META[params.careGoal] ? params.careGoal : 'customer_care';
+        const stopOnReply = params.stopOnReply !== undefined
+            ? Boolean(params.stopOnReply)
+            : CARE_GOAL_META[careGoal].defaultStopOnReply;
+        const useAiContext = params.useAiContext !== false;
+        const now = Date.now();
+        const triggerSentAt = params.triggerSentAt || now;
+        const campaignId = Number(params.campaignId) || 0;
+        const sequenceKey = campaignId > 0
+            ? `camp_${campaignId}`
+            : `care_${careGoal}_${Math.floor(now / 1000)}`;
+
+        const contact = db.getContactById(params.ownerZaloId, String(params.contactId));
+        const displayName = (params.displayName || contact?.alias || contact?.display_name || '').trim();
+        const channel = params.channel || 'zalo';
+
+        const createdSteps: any[] = [];
+        for (let i = 0; i < finalDays.length; i++) {
+            const day = finalDays[i];
+            const meta = getStageMeta(day, careGoal);
+            const customTpl = params.customTemplates?.[day]?.trim();
+            const templateMessage = customTpl || meta.defaultTemplate;
+            const scheduledAt = triggerSentAt + day * 24 * 60 * 60 * 1000;
+            const id = db.upsertAIFollowupStep({
+                owner_zalo_id: params.ownerZaloId,
+                contact_id: String(params.contactId),
+                display_name: displayName,
+                channel,
+                campaign_id: campaignId,
+                sequence_key: sequenceKey,
+                step_index: i + 1,
+                step_day: day,
+                step_label: meta.label,
+                care_goal: careGoal,
+                use_ai_context: useAiContext ? 1 : 0,
+                stop_on_reply: stopOnReply ? 1 : 0,
+                template_message: templateMessage,
+                trigger_sent_at: triggerSentAt,
+                scheduled_at: scheduledAt,
+            });
+            createdSteps.push({
+                id,
+                step_index: i + 1,
+                step_day: day,
+                step_label: meta.label,
+                scheduled_at: scheduledAt,
+                template_message: templateMessage,
+            });
+        }
+        db.save();
+        EventBroadcaster.emit('ai:followupUpdated', {
+            ownerZaloId: params.ownerZaloId,
+            contactId: String(params.contactId),
+            sequenceKey,
+        });
+        return { success: true, sequenceKey, scheduledCount: createdSteps.length, steps: createdSteps };
+    }
+
+    /** Generate a contextual care message for a specific day milestone (used for both live preview and scheduled dispatch). */
+    public async draftContextualMessage(params: {
+        ownerZaloId: string;
+        contactId: string;
+        displayName?: string;
+        stepDay: number;
+        careGoal?: FollowupCareGoal;
+        templateMessage?: string;
+        useAiContext?: boolean;
+        allowWebAi?: boolean;
+    }): Promise<{
+        message: string;
+        contextSnapshot: string;
+        usedAi: boolean;
+        assistantName?: string;
+        shouldCancelOptOut?: boolean;
+    }> {
+        const db = DatabaseService.getInstance();
+        const careGoal: FollowupCareGoal = params.careGoal && CARE_GOAL_META[params.careGoal] ? params.careGoal : 'customer_care';
+        const stage = getStageMeta(params.stepDay, careGoal);
+        const contact = db.getContactById(params.ownerZaloId, String(params.contactId));
+        const displayName = (params.displayName || contact?.alias || contact?.display_name || '').trim();
+
+        // Read recent 12 messages + notes + labels
+        let recentMsgs: Array<{ is_sent: number; content: string; timestamp: number }> = [];
+        try {
+            const rows = (db as any).query(
+                `SELECT is_sent, content, timestamp FROM messages
+                 WHERE owner_zalo_id = ? AND CAST(thread_id AS TEXT) = ?
+                   AND LENGTH(TRIM(COALESCE(content, ''))) > 0
+                 ORDER BY timestamp DESC, id DESC LIMIT 12`,
+                [params.ownerZaloId, String(params.contactId)],
+            ) as any[];
+            recentMsgs = (rows || []).reverse().map((r) => ({
+                is_sent: Number(r.is_sent) || 0,
+                content: String(r.content || '').trim(),
+                timestamp: Number(r.timestamp) || 0,
+            }));
+        } catch {}
+
+        // Safety check: did the customer opt out?
+        const lastCustomerMsgs = recentMsgs.filter((m) => m.is_sent === 0).slice(-3);
+        if (lastCustomerMsgs.some((m) => isCustomerOptOut(m.content))) {
+            return {
+                message: '',
+                contextSnapshot: 'Khách hàng đã báo không có nhu cầu / từ chối nhận tin — tự động dừng chuỗi để giữ uy tín tài khoản.',
+                usedAi: false,
+                shouldCancelOptOut: true,
+            };
+        }
+
+        let crmNotes: string[] = [];
+        let localLabels: string[] = [];
+        try {
+            crmNotes = (db.getCRMNotes(params.ownerZaloId, String(params.contactId)) || [])
+                .slice(0, 3)
+                .map((n: any) => String(n.content || '').trim())
+                .filter(Boolean);
+        } catch {}
+        try {
+            const lblRows = (db as any).query(
+                `SELECT l.name FROM local_label_threads lt
+                 JOIN local_labels l ON l.id = lt.label_id
+                 WHERE lt.owner_zalo_id = ? AND CAST(lt.thread_id AS TEXT) = ?`,
+                [params.ownerZaloId, String(params.contactId)],
+            ) as any[];
+            localLabels = (lblRows || []).map((r) => String(r.name || '')).filter(Boolean);
+        } catch {}
+
+        const queryText = lastCustomerMsgs.map((m) => m.content).join(' ') || recentMsgs.slice(-3).map((m) => m.content).join(' ');
+        const kbSnippets = queryText
+            ? KnowledgeRagService.getInstance().retrieveForQuery(queryText, { topK: 2, maxChars: 1400 })
+            : [];
+
+        const fallbackMsg = applyNameVars(params.templateMessage || stage.defaultTemplate, displayName);
+        const contextSummaryShort = [
+            `Mốc Ngày ${params.stepDay} (${CARE_GOAL_META[careGoal].label})`,
+            localLabels.length ? `Nhãn: ${localLabels.join(', ')}` : '',
+            lastCustomerMsgs.length ? `Tin khách gần nhất: "${lastCustomerMsgs[lastCustomerMsgs.length - 1].content.slice(0, 90)}"` : 'Chưa có phản hồi mới từ khách',
+        ].filter(Boolean).join(' · ');
+
+        if (params.useAiContext === false) {
+            return { message: fallbackMsg, contextSnapshot: contextSummaryShort, usedAi: false };
+        }
+
+        // Try active AI assistant (API Model always; Web-AI when allowWebAi !== false)
+        try {
+            const AIAssistantService = require('./AIAssistantService').default;
+            const aiSvc = AIAssistantService.getInstance();
+            const mappedId = aiSvc.getAccountAssistant(params.ownerZaloId);
+            let assistant = (mappedId ? aiSvc.getAssistant(mappedId) : null) || aiSvc.getDefaultAssistant();
+            if (!assistant?.enabled) {
+                assistant = aiSvc.listAssistants().find((a: any) => a.enabled) || null;
+            }
+            const isWeb = Boolean(assistant?.platform && String(assistant.platform).startsWith('web_'));
+            if (assistant?.enabled && (!isWeb || params.allowWebAi !== false)) {
+                const transcript = recentMsgs
+                    .map((m) => `${m.is_sent ? 'Nhân viên' : 'Khách'}: ${m.content.slice(0, 280)}`)
+                    .join('\n') || '(Chưa có lịch sử chat chi tiết)';
+                const kbBlock = kbSnippets.length > 0
+                    ? `\nKHO TRI THỨC NỘI BỘ (chỉ dùng thông tin có thật tại đây, không bịa đặt):\n` +
+                      kbSnippets.map((s, idx) => `[${idx + 1}] ${s.title}: ${s.excerpt}`).join('\n')
+                    : '';
+
+                const systemPrompt =
+                    `Bạn là chuyên viên Chăm sóc Khách hàng tận tâm của doanh nghiệp trên Zalo.\n` +
+                    `Hãy viết DUY NHẤT 1 tin nhắn Follow-up chăm sóc khách hàng cho mốc **Ngày ${params.stepDay}** (${stage.label}).\n` +
+                    `Mục tiêu chăm sóc: ${stage.objective}\n` +
+                    `Nguyên tắc bắt buộc:\n` +
+                    `- Ưu tiên chăm sóc khách hàng, tối ưu công việc của khách, thái độ ấm áp chân thành, KHÔNG ép mua, KHÔNG văn mẫu cứng nhắc.\n` +
+                    `- Dựa sát vào lịch sử chat / ghi chú CRM / nhãn của khách để cá nhân hoá tự nhiên.\n` +
+                    `- Độ dài 2–4 câu ngắn gọn (khoảng 180–420 ký tự), xưng "em" - "anh/chị ${displayName || ''}".\n` +
+                    `- Chỉ trả về nội dung tin nhắn thuần để gửi ngay (không thêm tiêu đề, dấu ngoặc kép hay giải thích).`;
+
+                const userContent =
+                    `Khách hàng: ${displayName || 'Anh/Chị'}\n` +
+                    (localLabels.length ? `Nhãn hiện tại: ${localLabels.join(', ')}\n` : '') +
+                    (crmNotes.length ? `Ghi chú CRM: ${crmNotes.join(' | ')}\n` : '') +
+                    (params.templateMessage ? `Gợi ý khung nội dung: ${params.templateMessage}\n` : '') +
+                    `\n[LỊCH SỬ HỘI THOẠI GẦN NHẤT]\n${transcript}${kbBlock}`;
+
+                const resp = await aiSvc.chatRaw(
+                    assistant.id,
+                    [
+                        { role: 'system', content: systemPrompt },
+                        { role: 'user', content: userContent },
+                    ],
+                    { maxTokens: 450, temperature: 0.55 },
+                    { feature: 'suggestions', accountId: params.ownerZaloId, threadId: String(params.contactId) },
+                );
+                const text = String(resp?.result || '').trim().replace(/^["']|["']$/g, '').trim();
+                if (text.length >= 12) {
+                    return {
+                        message: text,
+                        contextSnapshot: `${contextSummaryShort} · AI: ${assistant.name}`,
+                        usedAi: true,
+                        assistantName: assistant.name,
+                    };
+                }
+            }
+        } catch (err: any) {
+            Logger.warn(`[AIFollowup] AI contextual drafting fallback: ${err?.message || err}`);
+        }
+
+        return {
+            message: fallbackMsg,
+            contextSnapshot: `${contextSummaryShort} · Mẫu chăm sóc theo mốc`,
+            usedAi: false,
+        };
+    }
+
+    /** Process due 1-3-7-30 day AI follow-up steps cleanly on background timer. */
+    public async processDueSteps(): Promise<void> {
+        if (this.running || automationsPausedAfterRestore()) return;
+        this.running = true;
+        try {
+            const db = DatabaseService.getInstance();
+            const due = db.getDueAIFollowupSteps(Date.now(), 15);
+            if (!due.length) return;
+
+            for (const step of due) {
+                try {
+                    await this.executeStep(step, false);
+                } catch (err: any) {
+                    Logger.warn(`[AIFollowup] Step #${step.id} error: ${err?.message || err}`);
+                    db.updateAIFollowupStepStatus(step.id, 'failed', { error: err?.message || String(err) });
+                }
+            }
+            db.save();
+        } catch (err: any) {
+            Logger.warn(`[AIFollowup] processDueSteps error: ${err?.message || err}`);
+        } finally {
+            this.running = false;
+        }
+    }
+
+    /** Send a specific scheduled step immediately (manual trigger from UI or scheduler). */
+    public async sendStepNow(id: number): Promise<{ success: boolean; message?: string; status?: string; error?: string }> {
+        const db = DatabaseService.getInstance();
+        const step = db.getAIFollowupStepById(id);
+        if (!step) return { success: false, error: 'Không tìm thấy bước Follow-up này' };
+        return await this.executeStep(step, true);
+    }
+
+    private async executeStep(step: any, forceManual: boolean): Promise<{ success: boolean; message?: string; status?: string; error?: string }> {
+        const db = DatabaseService.getInstance();
+
+        // 1. Check stop-on-reply logic (unless forced manually by staff)
+        if (!forceManual && Number(step.stop_on_reply) === 1) {
+            if (db.hasIncomingReplySince(step.owner_zalo_id, step.contact_id, Number(step.trigger_sent_at) || 0)) {
+                db.cancelRemainingSequenceSteps(step.owner_zalo_id, step.contact_id, step.sequence_key, 'skipped_replied');
+                EventBroadcaster.emit('ai:followupUpdated', { ownerZaloId: step.owner_zalo_id, contactId: step.contact_id });
+                Logger.log(`[AIFollowup] Sequence ${step.sequence_key} (${step.contact_id}) skipped — customer already replied`);
+                return { success: true, status: 'skipped_replied' };
+            }
+        }
+
+        // 2. Draft contextual care message using AI + conversation history + Knowledge Base
+        const drafted = await this.draftContextualMessage({
+            ownerZaloId: step.owner_zalo_id,
+            contactId: step.contact_id,
+            displayName: step.display_name,
+            stepDay: Number(step.step_day) || 1,
+            careGoal: (step.care_goal || 'customer_care') as FollowupCareGoal,
+            templateMessage: step.template_message,
+            useAiContext: Number(step.use_ai_context) === 1,
+            allowWebAi: forceManual, // Background scheduler uses fast API models or fallback; manual trigger allows Web AI too
+        });
+
+        if (drafted.shouldCancelOptOut) {
+            db.cancelRemainingSequenceSteps(step.owner_zalo_id, step.contact_id, step.sequence_key, 'cancelled');
+            db.updateAIFollowupStepStatus(step.id, 'cancelled', {
+                contextSnapshot: drafted.contextSnapshot,
+                error: 'Khách từ chối nhận tin',
+            });
+            EventBroadcaster.emit('ai:followupUpdated', { ownerZaloId: step.owner_zalo_id, contactId: step.contact_id });
+            return { success: false, status: 'cancelled', error: drafted.contextSnapshot };
+        }
+
+        const textToSend = (drafted.message || '').trim();
+        if (!textToSend) {
+            db.updateAIFollowupStepStatus(step.id, 'failed', { error: 'Nội dung follow-up trống' });
+            return { success: false, error: 'Nội dung follow-up trống' };
+        }
+
+        // 3. Send via unified multi-channel campaign block sender (Zalo / Facebook / Telegram Bot / Telegram User)
+        const channel = String(step.channel || 'zalo').toLowerCase();
+        let api: any = null;
+        if (channel === 'zalo') {
+            api = ConnectionManager.getConnection(step.owner_zalo_id)?.api;
+            if (!api) {
+                return {
+                    success: false,
+                    error: forceManual
+                        ? 'Tài khoản Zalo đang ngoại tuyến — hãy kết nối lại rồi thử gửi.'
+                        : 'Tài khoản Zalo đang ngoại tuyến',
+                };
+            }
+        } else if (channel === 'facebook') {
+            const fb = FacebookConnectionManager.get(step.owner_zalo_id);
+            if (!fb?.isConnected?.()) {
+                return { success: false, error: 'Tài khoản Facebook đang ngoại tuyến' };
+            }
+        }
+
+        await sendCampaignBlock(
+            { text: textToSend, images: [], videos: [], files: [] },
+            textToSend,
+            {
+                channel: channel as any,
+                accountId: step.owner_zalo_id,
+                threadId: String(step.contact_id),
+                threadType: 0,
+                zaloApi: api,
+                options: DEFAULT_CAMPAIGN_SEND_OPTIONS,
+            },
+        );
+
+        // 4. Mark sent + log to CRM send history
+        const now = Date.now();
+        db.updateAIFollowupStepStatus(step.id, 'sent', {
+            sentAt: now,
+            generatedMessage: textToSend,
+            contextSnapshot: drafted.contextSnapshot,
+        });
+        db.saveSendLog({
+            owner_zalo_id: step.owner_zalo_id,
+            channel: channel as any,
+            contact_id: step.contact_id,
+            display_name: step.display_name || '',
+            phone: '',
+            contact_type: 'user',
+            campaign_id: Number(step.campaign_id) || undefined,
+            message: `[AI Follow-up Ngày ${step.step_day}] ${textToSend}`,
+            status: 'sent',
+            error: '',
+            send_type: 'ai_followup',
+            sent_at: now,
+        });
+        db.save();
+
+        EventBroadcaster.emit('ai:followupUpdated', {
+            ownerZaloId: step.owner_zalo_id,
+            contactId: step.contact_id,
+            id: step.id,
+            status: 'sent',
+        });
+        Logger.log(`[AIFollowup] Sent Day ${step.step_day} contextual care message to ${step.contact_id} (AI=${drafted.usedAi})`);
+        return { success: true, status: 'sent', message: textToSend };
+    }
+}
+
+export default AIFollowupService;

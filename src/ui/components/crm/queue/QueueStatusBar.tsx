@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { ClockIcon, LightningIcon, ShieldIcon } from '@/components/common/icons';
 import { tr, appLocale } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
 
@@ -68,8 +69,9 @@ export default function QueueStatusBar({ status, maxTokens: maxTokensProp = 60, 
             </span>
           )}
           {(status.activeThreads ?? 0) > 0 && (
-            <span className="rounded-full bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-400 tabular-nums">
-              {trx('⚡ {{v1}} luồng', { v1: status.activeThreads })}
+            <span className="inline-flex items-center gap-1 rounded-full bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-400 tabular-nums">
+              <LightningIcon className="h-2.5 w-2.5" />
+              {trx('{{v1}} luồng', { v1: status.activeThreads })}
             </span>
           )}
         </span>
@@ -89,8 +91,9 @@ export default function QueueStatusBar({ status, maxTokens: maxTokensProp = 60, 
 
       {/* Elapsed since last send */}
       {status.lastSentAt > 0 && elapsedSec > 0 && (
-        <span className="text-muted-foreground flex-shrink-0">
-          {trx('⏱ Gửi lần cuối: <0>{{v1}}</0> trước', { 0: <span className="text-blue-400 font-medium" />, v1: fmtElapsed(elapsedSec) })}
+        <span className="inline-flex items-center gap-1 text-muted-foreground flex-shrink-0">
+          <ClockIcon className="h-3 w-3" />
+          {trx('Gửi lần cuối: <0>{{v1}}</0> trước', { 0: <span className="text-blue-400 font-medium" />, v1: fmtElapsed(elapsedSec) })}
         </span>
       )}
 
@@ -100,20 +103,22 @@ export default function QueueStatusBar({ status, maxTokens: maxTokensProp = 60, 
           <button
             type="button"
             onClick={onResetLimits}
-            className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-400 hover:bg-emerald-500/25 transition-colors"
+            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-400 hover:bg-emerald-500/25 transition-colors"
             title={tr('Reset hạn mức/giờ (60/60) & giới hạn ngày để tiếp tục chạy ngay không cần chờ')}
           >
-            ⚡ {tr('Reset & Chạy tiếp')}
+            <LightningIcon className="h-3 w-3" />
+            {tr('Reset & Chạy tiếp')}
           </button>
         )}
         {onOpenLimits && (
           <button
             type="button"
             onClick={onOpenLimits}
-            className="rounded-md border border-border bg-muted/60 px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:border-primary/50 transition-colors"
+            className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/60 px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:border-primary/50 transition-colors"
             title={tr('Xem lịch sử giới hạn nền tảng & thời gian reset')}
           >
-            {tr('🛡 Lịch sử giới hạn')}
+            <ShieldIcon className="h-3 w-3" />
+            {tr('Lịch sử giới hạn')}
           </button>
         )}
         {status.lastSentAt > 0 && (

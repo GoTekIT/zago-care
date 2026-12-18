@@ -1,6 +1,26 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import ipc from '@/lib/ipc';
 import { useAccountStore } from '@/store/accounts/accountStore';
+import {
+    BookOpenIcon,
+    BotIcon,
+    BrainIcon,
+    CheckIcon,
+    CloseIcon,
+    CpuIcon,
+    ExternalLinkIcon,
+    FlaskIcon,
+    KeyIcon,
+    LightningIcon,
+    LockIcon,
+    MegaphoneIcon,
+    RefreshIcon,
+    RepeatIcon,
+    SparklesIcon,
+    TagIcon,
+    UploadIcon,
+    UserIcon,
+} from '@/components/common/icons';
 
 interface WebSession {
     provider: 'claude' | 'gemini' | 'codex' | 'chatgpt';
@@ -15,12 +35,19 @@ interface WebSession {
     lastCheckedAt: number;
 }
 
-const PROVIDER_STYLE: Record<string, { badgeBg: string; title: string; subtitle: string; glyph: string }> = {
-    claude:  { badgeBg: 'bg-amber-600',   title: 'Claude (Anthropic)',      subtitle: 'claude.ai · Free / Pro / Max',         glyph: 'C' },
-    gemini:  { badgeBg: 'bg-blue-600',    title: 'Google Gemini',           subtitle: 'gemini.google.com · Free / Pro',       glyph: '✦' },
-    codex:   { badgeBg: 'bg-slate-700',   title: 'Codex (OpenAI)',          subtitle: 'chatgpt.com/codex · Plus / Pro / Team', glyph: '⚡' },
-    chatgpt: { badgeBg: 'bg-emerald-600', title: 'ChatGPT (OpenAI)',        subtitle: 'chatgpt.com · Free / Plus / Pro',      glyph: 'G' },
+const PROVIDER_STYLE: Record<string, { badgeBg: string; title: string; subtitle: string }> = {
+    claude:  { badgeBg: 'bg-amber-600',   title: 'Claude (Anthropic)',      subtitle: 'claude.ai · Free / Pro / Max' },
+    gemini:  { badgeBg: 'bg-blue-600',    title: 'Google Gemini',           subtitle: 'gemini.google.com · Free / Pro' },
+    codex:   { badgeBg: 'bg-slate-700',   title: 'Codex (OpenAI)',          subtitle: 'chatgpt.com/codex · Plus / Pro / Team' },
+    chatgpt: { badgeBg: 'bg-emerald-600', title: 'ChatGPT (OpenAI)',        subtitle: 'chatgpt.com · Free / Plus / Pro' },
 };
+
+function ProviderGlyph({ provider }: { provider: string }) {
+    if (provider === 'gemini') return <SparklesIcon className="h-4 w-4" />;
+    if (provider === 'codex') return <CpuIcon className="h-4 w-4" />;
+    if (provider === 'claude') return <BrainIcon className="h-4 w-4" />;
+    return <BotIcon className="h-4 w-4" />;
+}
 
 const QUICK_API_PLATFORMS = [
     { id: 'openai',     label: 'OpenAI / Codex API', defaultModel: 'gpt-5.4-mini' },
@@ -30,12 +57,19 @@ const QUICK_API_PLATFORMS = [
     { id: 'openrouter', label: 'OpenRouter API', defaultModel: 'openrouter/auto' },
 ];
 
-const PROPOSAL_KIND_LABEL: Record<string, { icon: string; label: string; tone: string }> = {
-    quick_reply: { icon: '⚡', label: 'Tin nhắn nhanh', tone: 'bg-emerald-500/15 text-emerald-400' },
-    knowledge_doc: { icon: '📚', label: 'Kho tri thức SOP', tone: 'bg-blue-500/15 text-blue-400' },
-    campaign_template: { icon: '📣', label: 'Mẫu chiến dịch', tone: 'bg-purple-500/15 text-purple-400' },
-    label: { icon: '🏷️', label: 'Nhãn khách hàng', tone: 'bg-amber-500/15 text-amber-400' },
+const PROPOSAL_KIND_LABEL: Record<string, { label: string; tone: string }> = {
+    quick_reply: { label: 'Tin nhắn nhanh', tone: 'bg-emerald-500/15 text-emerald-400' },
+    knowledge_doc: { label: 'Kho tri thức SOP', tone: 'bg-blue-500/15 text-blue-400' },
+    campaign_template: { label: 'Mẫu chiến dịch', tone: 'bg-purple-500/15 text-purple-400' },
+    label: { label: 'Nhãn khách hàng', tone: 'bg-amber-500/15 text-amber-400' },
 };
+
+function ProposalKindIcon({ kind }: { kind: string }) {
+    if (kind === 'quick_reply') return <LightningIcon className="h-3 w-3" />;
+    if (kind === 'campaign_template') return <MegaphoneIcon className="h-3 w-3" />;
+    if (kind === 'label') return <TagIcon className="h-3 w-3" />;
+    return <BookOpenIcon className="h-3 w-3" />;
+}
 
 export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSynced?: () => void }) {
     const activeZaloId = useAccountStore((s) => s.activeAccountId) || undefined;
@@ -110,7 +144,7 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
             const res = await ipc.ai?.webDetectModels?.(provider);
             if (res?.success && res.session) {
                 await loadSessions();
-                flash(`✓ Đã quét ${res.session.models?.length || 0} model cho ${PROVIDER_STYLE[provider].title}`);
+                flash(`Đã quét ${res.session.models?.length || 0} model cho ${PROVIDER_STYLE[provider].title}`);
             } else {
                 flash(res?.error || 'Không quét được model');
             }
@@ -133,7 +167,7 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                 setAsDefault: true,
             });
             if (res?.success) {
-                flash(`✓ Đã đồng bộ ${PROVIDER_STYLE[s.provider].title} (${s.selectedModel}) làm Trợ lý AI mặc định`);
+                flash(`Đã đồng bộ ${PROVIDER_STYLE[s.provider].title} (${s.selectedModel}) làm Trợ lý AI mặc định`);
                 onAssistantSynced?.();
             } else {
                 flash(res?.error || 'Không đồng bộ được trợ lý');
@@ -159,9 +193,9 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
         try {
             const res = await ipc.ai?.webTestSession?.(provider);
             if (res?.success) {
-                flash(`✅ ${PROVIDER_STYLE[provider].title} hoạt động tốt (${res.latencyMs}ms · model: ${res.model}): "${res.sample}"`);
+                flash(`${PROVIDER_STYLE[provider].title} hoạt động tốt (${res.latencyMs}ms · model: ${res.model}): "${res.sample}"`);
             } else {
-                flash(`⚠️ ${PROVIDER_STYLE[provider].title} chưa phản hồi: ${res?.error || 'Kiểm tra lại đăng nhập'}`);
+                flash(`${PROVIDER_STYLE[provider].title} chưa phản hồi: ${res?.error || 'Kiểm tra lại đăng nhập'}`);
             }
         } finally {
             setBusyProvider(null);
@@ -188,7 +222,7 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
             });
             if (res?.success) {
                 setApiKey('');
-                flash(`✓ Đã kết nối API Model ${apiModel} làm Trợ lý AI mặc định toàn hệ thống`);
+                flash(`Đã kết nối API Model ${apiModel} làm Trợ lý AI mặc định toàn hệ thống`);
                 onAssistantSynced?.();
             } else {
                 flash(res?.error || 'Không lưu được API Model');
@@ -209,7 +243,7 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
             const res = await ipc.ai?.learningProposeActions?.({ zaloId: activeZaloId });
             if (res?.success) {
                 setProposals(res.proposals || []);
-                flash(`✨ AI đã phân tích vận hành và đề xuất ${res.proposals?.length || 0} tính năng có thể tự tạo ngay`);
+                flash(`AI đã phân tích vận hành và đề xuất ${res.proposals?.length || 0} tính năng có thể tự tạo ngay`);
             } else {
                 flash(res?.error || 'Chưa tạo được đề xuất');
             }
@@ -226,7 +260,7 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
         });
         if (res?.success) {
             setAppliedIds((prev) => new Set(prev).add(p.id));
-            flash(`✓ ${res.message}`);
+            flash(res.message);
         } else {
             flash(res?.message || 'Không áp dụng được đề xuất');
         }
@@ -235,7 +269,7 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
     const handlePromoteMemory = async (id: number) => {
         const res = await ipc.ai?.learningPromoteToKb?.({ id });
         if (res?.success) {
-            flash('✓ Đã đẩy tri thức vào Kho tri thức RAG chính thức');
+            flash('Đã đẩy tri thức vào Kho tri thức RAG chính thức');
             await loadLearning();
         }
     };
@@ -253,20 +287,22 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                     <button
                         type="button"
                         onClick={() => setTab('login')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                             tab === 'login' ? 'bg-blue-600 text-white' : 'text-muted-foreground hover:text-foreground hover:bg-muted'
                         }`}
                     >
-                        🔐 Đăng nhập Tài khoản AI (Không cần API)
+                        <LockIcon className="h-3.5 w-3.5" />
+                        Đăng nhập Tài khoản AI (Không cần API)
                     </button>
                     <button
                         type="button"
                         onClick={() => { setTab('learning'); void loadLearning(); }}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                             tab === 'learning' ? 'bg-purple-600 text-white' : 'text-muted-foreground hover:text-foreground hover:bg-muted'
                         }`}
                     >
-                        🧠 AI Tự học & Tự tạo Tính năng ({learningStats?.totalMemories || memories.length})
+                        <BrainIcon className="h-3.5 w-3.5" />
+                        AI Tự học & Tự tạo Tính năng ({learningStats?.totalMemories || memories.length})
                     </button>
                 </div>
                 {notice && (
@@ -289,8 +325,8 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                 <div key={s.provider} className="rounded-xl border border-border bg-background/60 p-3.5 flex flex-col gap-2.5">
                                     <div className="flex items-start justify-between gap-2">
                                         <div className="flex items-center gap-2.5 min-w-0">
-                                            <div className={`w-9 h-9 rounded-lg ${st.badgeBg} text-white flex items-center justify-center font-bold text-sm flex-shrink-0`}>
-                                                {st.glyph}
+                                            <div className={`w-9 h-9 rounded-lg ${st.badgeBg} text-white flex items-center justify-center flex-shrink-0`}>
+                                                <ProviderGlyph provider={s.provider} />
                                             </div>
                                             <div className="min-w-0">
                                                 <p className="text-xs font-semibold text-foreground truncate">{st.title}</p>
@@ -306,7 +342,12 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
 
                                     {s.loggedIn && (s.accountLabel || s.planLabel) && (
                                         <div className="text-[11px] text-muted-foreground flex items-center gap-1.5 flex-wrap">
-                                            {s.accountLabel && <span className="truncate max-w-[180px]">👤 {s.accountLabel}</span>}
+                                            {s.accountLabel && (
+                                                <span className="inline-flex items-center gap-1 truncate max-w-[180px]">
+                                                    <UserIcon className="h-3 w-3 shrink-0" />
+                                                    <span className="truncate">{s.accountLabel}</span>
+                                                </span>
+                                            )}
                                             {s.planLabel && <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400 text-[10px] font-semibold">{s.planLabel}</span>}
                                         </div>
                                     )}
@@ -334,9 +375,10 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                                 type="button"
                                                 disabled={isBusy}
                                                 onClick={() => handleOpenLogin(s.provider)}
-                                                className="flex-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium disabled:opacity-50"
+                                                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium disabled:opacity-50"
                                             >
-                                                {isBusy ? 'Đang mở...' : '🔑 Đăng nhập tài khoản'}
+                                                <KeyIcon className="h-3.5 w-3.5" />
+                                                {isBusy ? 'Đang mở...' : 'Đăng nhập tài khoản'}
                                             </button>
                                         ) : (
                                             <>
@@ -344,36 +386,38 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                                     type="button"
                                                     disabled={isBusy}
                                                     onClick={() => handleSyncAssistant(s)}
-                                                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium disabled:opacity-50"
+                                                    className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium disabled:opacity-50"
                                                 >
-                                                    ✨ Dùng làm Trợ lý AI
+                                                    <SparklesIcon className="h-3 w-3" />
+                                                    Dùng làm Trợ lý AI
                                                 </button>
                                                 <button
                                                     type="button"
                                                     disabled={isBusy}
                                                     onClick={() => void handleTestWebSession(s.provider)}
                                                     title="Gửi câu kiểm tra trực tiếp để xác nhận tài khoản AI đang phản hồi thật"
-                                                    className="px-2 py-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 text-[11px] font-medium text-emerald-400 hover:bg-emerald-500/20 disabled:opacity-50"
+                                                    className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 text-[11px] font-medium text-emerald-400 hover:bg-emerald-500/20 disabled:opacity-50"
                                                 >
-                                                    {isBusy ? '...' : '🧪 Thử'}
+                                                    <FlaskIcon className="h-3 w-3" />
+                                                    {isBusy ? '...' : 'Thử'}
                                                 </button>
                                                 <button
                                                     type="button"
                                                     disabled={isBusy}
                                                     onClick={() => handleDetectModels(s.provider)}
                                                     title="Quét lại danh sách model khả dụng"
-                                                    className="px-2 py-1.5 rounded-lg border border-input text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50"
+                                                    className="inline-flex items-center justify-center p-1.5 rounded-lg border border-input text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50"
                                                 >
-                                                    🔄
+                                                    <RefreshIcon className={`h-3.5 w-3.5 ${isBusy ? 'animate-spin' : ''}`} />
                                                 </button>
                                                 <button
                                                     type="button"
                                                     disabled={isBusy}
                                                     onClick={() => handleOpenLogin(s.provider)}
                                                     title="Mở cửa sổ trình duyệt tài khoản AI"
-                                                    className="px-2 py-1.5 rounded-lg border border-input text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50"
+                                                    className="inline-flex items-center justify-center p-1.5 rounded-lg border border-input text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50"
                                                 >
-                                                    ↗
+                                                    <ExternalLinkIcon className="h-3.5 w-3.5" />
                                                 </button>
                                                 <button
                                                     type="button"
@@ -394,7 +438,10 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
 
                     {/* Quick API Model connector */}
                     <div className="rounded-xl border border-border bg-muted/20 p-3.5 space-y-2">
-                        <p className="text-[11px] font-semibold text-foreground">🔑 Hoặc kết nối nhanh qua API Model (OpenAI / Codex / Claude / Gemini / OpenRouter)</p>
+                        <p className="text-[11px] font-semibold text-foreground flex items-center gap-1.5">
+                            <KeyIcon className="h-3.5 w-3.5 text-blue-400" />
+                            Hoặc kết nối nhanh qua API Model (OpenAI / Codex / Claude / Gemini / OpenRouter)
+                        </p>
                         <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
                             <select
                                 value={apiPlatform}
@@ -454,20 +501,21 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                 />
                                 Tự động học ngầm từ cách nhân sự trả lời khách
                             </label>
-                            <span className="text-[11px] px-2 py-0.5 rounded-md bg-purple-500/15 text-purple-300">
-                                📚 {learningStats?.totalMemories || 0} tri thức đã học
+                            <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-purple-500/15 text-purple-300">
+                                <BookOpenIcon className="h-3 w-3" /> {learningStats?.totalMemories || 0} tri thức đã học
                             </span>
-                            <span className="text-[11px] px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-300">
-                                ♻️ {learningStats?.totalReuses || 0} lần tái sử dụng
+                            <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-300">
+                                <RepeatIcon className="h-3 w-3" /> {learningStats?.totalReuses || 0} lần tái sử dụng
                             </span>
                         </div>
                         <button
                             type="button"
                             disabled={proposing}
                             onClick={handleGenerateProposals}
-                            className="px-3.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold disabled:opacity-50 transition-colors"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold disabled:opacity-50 transition-colors"
                         >
-                            {proposing ? '⏳ AI đang phân tích vận hành...' : '✨ AI Tự đề xuất & Tự tạo tính năng vận hành'}
+                            <SparklesIcon className="h-3.5 w-3.5" />
+                            {proposing ? 'AI đang phân tích vận hành...' : 'AI Tự đề xuất & Tự tạo tính năng vận hành'}
                         </button>
                     </div>
 
@@ -484,20 +532,20 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                     return (
                                         <div key={p.id} className="rounded-xl border border-purple-500/30 bg-purple-500/5 p-3 flex flex-col gap-1.5">
                                             <div className="flex items-center justify-between gap-2">
-                                                <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${meta.tone}`}>
-                                                    {meta.icon} {meta.label}
+                                                <span className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-semibold ${meta.tone}`}>
+                                                    <ProposalKindIcon kind={p.kind} /> {meta.label}
                                                 </span>
                                                 <button
                                                     type="button"
                                                     disabled={applied}
                                                     onClick={() => handleApplyProposal(p)}
-                                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
                                                         applied
                                                             ? 'bg-emerald-500/15 text-emerald-400 cursor-default'
                                                             : 'bg-purple-600 hover:bg-purple-500 text-white'
                                                     }`}
                                                 >
-                                                    {applied ? '✓ Đã tạo' : '⚡ Áp dụng 1-click'}
+                                                    {applied ? <><CheckIcon className="h-3 w-3" /> Đã tạo</> : <><LightningIcon className="h-3 w-3" /> Áp dụng 1-click</>}
                                                 </button>
                                             </div>
                                             <p className="text-xs font-semibold text-foreground">{p.title}</p>
@@ -516,7 +564,7 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                         </p>
                         {memories.length === 0 ? (
                             <p className="text-xs text-muted-foreground py-4 text-center rounded-xl border border-dashed border-border">
-                                Chưa có tri thức nào được học. Khi nhân sự trả lời khách hoặc nhấn nút "🧠 AI Học hội thoại" trong khung chat, AI sẽ tự động tích lũy tại đây.
+                                Chưa có tri thức nào được học. Khi nhân sự trả lời khách hoặc nhấn nút "AI Học hội thoại" trong khung chat, AI sẽ tự động tích lũy tại đây.
                             </p>
                         ) : (
                             <div className="max-h-64 overflow-y-auto space-y-2 pr-1">
@@ -531,16 +579,16 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                                 <button
                                                     type="button"
                                                     onClick={() => handlePromoteMemory(m.id)}
-                                                    className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25"
+                                                    className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25"
                                                 >
-                                                    ⬆️ Đẩy vào Kho tri thức
+                                                    <UploadIcon className="h-3 w-3" /> Đẩy vào Kho tri thức
                                                 </button>
                                                 <button
                                                     type="button"
                                                     onClick={() => handleDeleteMemory(m.id)}
-                                                    className="text-[10px] text-muted-foreground hover:text-red-400 px-1"
+                                                    className="inline-flex items-center justify-center text-muted-foreground hover:text-red-400 p-0.5"
                                                 >
-                                                    ✕
+                                                    <CloseIcon className="h-3 w-3" />
                                                 </button>
                                             </div>
                                         </div>

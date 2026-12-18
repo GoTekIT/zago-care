@@ -315,7 +315,7 @@ class LarkAlertService {
                 `SELECT
                     SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS sent_cnt,
                     SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS fail_cnt
-                 FROM crm_send_logs WHERE sent_at >= ?`,
+                 FROM crm_send_log WHERE sent_at >= ?`,
                 [startOfDay],
             );
             campaignSent = Number(campRow?.sent_cnt) || 0;

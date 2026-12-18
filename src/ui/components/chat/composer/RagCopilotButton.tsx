@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import ipc from '@/lib/ipc';
 import KnowledgeBaseModal from './KnowledgeBaseModal';
+import { BookOpenIcon, BrainIcon, CloseIcon, SparklesIcon } from '@/components/common/icons';
 
 interface Props {
     zaloId?: string | null;
@@ -35,8 +36,8 @@ export default function RagCopilotButton({ zaloId, threadId, onInsertDraft }: Pr
                 setSources(res.sources || []);
                 setMetaText(
                     res.usedAi
-                        ? `✨ Tạo bởi ${res.assistantName || 'Trợ lý AI'}${res.sources?.length ? ` + ${res.sources.length} nguồn tri thức` : ''}`
-                        : (res.sources?.length ? `📚 Trích xuất trực tiếp từ ${res.sources.length} nguồn Kho tri thức (Offline)` : ''),
+                        ? `Tạo bởi ${res.assistantName || 'Trợ lý AI'}${res.sources?.length ? ` + ${res.sources.length} nguồn tri thức` : ''}`
+                        : (res.sources?.length ? `Trích xuất trực tiếp từ ${res.sources.length} nguồn Kho tri thức (Offline)` : ''),
                 );
                 if (res.error) setErrorText(res.error);
             } else {
@@ -67,7 +68,7 @@ export default function RagCopilotButton({ zaloId, threadId, onInsertDraft }: Pr
                 threadId: String(threadId),
             });
             if (res?.success && res.learnedCount > 0) {
-                setLearnNotice(`🧠 AI đã tự học thêm ${res.learnedCount} tình huống CSKH từ hội thoại này!`);
+                setLearnNotice(`AI đã tự học thêm ${res.learnedCount} tình huống CSKH từ hội thoại này!`);
             } else {
                 setLearnNotice(res?.error || 'Chưa thấy cặp hỏi-đáp mới nổi bật để học');
             }
@@ -90,17 +91,23 @@ export default function RagCopilotButton({ zaloId, threadId, onInsertDraft }: Pr
                         : 'border-purple-500/30 bg-purple-500/10 text-purple-300 hover:bg-purple-500/20'
                 }`}
             >
-                ✨ AI RAG
+                <SparklesIcon className="h-3.5 w-3.5" />
+                <span>AI RAG</span>
             </button>
 
             {open && (
                 <div className="absolute bottom-full left-0 mb-2 w-[420px] max-w-[90vw] bg-popover border border-border rounded-2xl shadow-2xl z-50 overflow-hidden">
                     <div className="px-3.5 py-2.5 border-b border-border flex items-center justify-between gap-2 bg-muted/30">
                         <div>
-                            <p className="text-xs font-bold text-foreground">✨ AI Gợi ý từ Kho tri thức (RAG)</p>
+                            <p className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                                <SparklesIcon className="h-3.5 w-3.5 text-purple-400" />
+                                AI Gợi ý từ Kho tri thức (RAG)
+                            </p>
                             {metaText && <p className="text-[10px] text-purple-300 mt-0.5">{metaText}</p>}
                         </div>
-                        <button type="button" onClick={() => setOpen(false)} className="text-xs text-muted-foreground hover:text-foreground px-1">✕</button>
+                        <button type="button" onClick={() => setOpen(false)} className="p-1 rounded text-muted-foreground hover:text-foreground">
+                            <CloseIcon className="h-3.5 w-3.5" />
+                        </button>
                     </div>
 
                     <div className="p-3 space-y-2.5">
@@ -146,7 +153,10 @@ export default function RagCopilotButton({ zaloId, threadId, onInsertDraft }: Pr
                         )}
 
                         {loading ? (
-                            <p className="text-xs text-muted-foreground text-center py-6 animate-pulse">✨ Đang tra cứu Kho tri thức & soạn gợi ý...</p>
+                            <p className="text-xs text-muted-foreground text-center py-6 animate-pulse flex items-center justify-center gap-1.5">
+                                <SparklesIcon className="h-3.5 w-3.5 text-purple-400" />
+                                Đang tra cứu Kho tri thức & soạn gợi ý...
+                            </p>
                         ) : drafts.length > 0 ? (
                             <div className="max-h-56 overflow-y-auto space-y-1.5">
                                 {drafts.map((d, i) => (
@@ -173,16 +183,18 @@ export default function RagCopilotButton({ zaloId, threadId, onInsertDraft }: Pr
                                 type="button"
                                 disabled={learning}
                                 onClick={handleLearnConversation}
-                                className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/25 text-[11px] font-medium disabled:opacity-50"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/25 text-[11px] font-medium disabled:opacity-50"
                             >
-                                {learning ? '🧠 Đang học...' : '🧠 AI Học hội thoại này'}
+                                <BrainIcon className="h-3.5 w-3.5" />
+                                {learning ? 'Đang học...' : 'AI Học hội thoại này'}
                             </button>
                             <button
                                 type="button"
                                 onClick={() => { setOpen(false); setShowKbModal(true); }}
-                                className="px-2.5 py-1.5 rounded-lg border border-input bg-muted/50 text-foreground/90 hover:bg-muted text-[11px] font-medium"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-input bg-muted/50 text-foreground/90 hover:bg-muted text-[11px] font-medium"
                             >
-                                📚 Kho tri thức
+                                <BookOpenIcon className="h-3.5 w-3.5" />
+                                Kho tri thức
                             </button>
                         </div>
                     </div>

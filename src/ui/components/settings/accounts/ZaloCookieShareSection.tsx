@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import ipc from '@/lib/ipc';
 import { useAppStore } from '@/store/app/appStore';
 import { Button, Switch } from '@/components/ui';
-import { CheckIcon, CopyIcon, GlobeIcon, KeyIcon, RefreshIcon, ShieldIcon, TrashIcon } from '@/components/common/icons';
+import { CheckIcon, CookieIcon, CopyIcon, GlobeIcon, KeyIcon, LinkIcon, RefreshIcon, ShieldIcon, TrashIcon } from '@/components/common/icons';
 import { showConfirm } from '@/components/common/ConfirmDialog';
 import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
@@ -130,24 +130,26 @@ export default function ZaloCookieShareSection({ accountId }: { accountId: strin
         <button
           type="button"
           onClick={() => { setMode('shared'); setCookieJson(''); setError(''); }}
-          className={`flex-1 rounded-md px-2.5 py-1.5 font-medium transition-colors ${
+          className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 font-medium transition-colors ${
             mode === 'shared'
               ? 'bg-primary text-primary-foreground shadow-sm'
               : 'text-muted-foreground hover:text-foreground'
           }`}
         >
-          {tr('🔗 Cookie Đa Máy Realtime (10 app)')}
+          <LinkIcon className="h-3.5 w-3.5" />
+          {tr('Cookie Đa Máy Realtime (10 app)')}
         </button>
         <button
           type="button"
           onClick={() => { setMode('raw'); setCookieJson(''); setError(''); }}
-          className={`flex-1 rounded-md px-2.5 py-1.5 font-medium transition-colors ${
+          className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 font-medium transition-colors ${
             mode === 'raw'
               ? 'bg-primary text-primary-foreground shadow-sm'
               : 'text-muted-foreground hover:text-foreground'
           }`}
         >
-          {tr('🍪 Cookie Zalo thuần (JSON)')}
+          <CookieIcon className="h-3.5 w-3.5" />
+          {tr('Cookie Zalo thuần (JSON)')}
         </button>
       </div>
 

@@ -766,13 +766,23 @@ class DatabaseService {
 
     /** Run an INSERT and return the new rowid. */
     public runInsert(sql: string, params: any[] = []): number {
-        const result = conn().prepare(sql).run(...params);
+        const c = currentDb();
+        if (!c || !c.open) {
+            if (!dbClosing) Logger.warn(`[DatabaseService] runInsert skipped (DB not ready) | SQL: ${sql.slice(0, 120)}`);
+            return 0;
+        }
+        const result = c.prepare(sql).run(...params);
         return Number(result.lastInsertRowid) || 0;
     }
 
     /** Run a statement and return how many rows it changed. */
     public runChanges(sql: string, params: any[] = []): number {
-        return Number(conn().prepare(sql).run(...params).changes) || 0;
+        const c = currentDb();
+        if (!c || !c.open) {
+            if (!dbClosing) Logger.warn(`[DatabaseService] runChanges skipped (DB not ready) | SQL: ${sql.slice(0, 120)}`);
+            return 0;
+        }
+        return Number(c.prepare(sql).run(...params).changes) || 0;
     }
 
     /**
@@ -1342,11 +1352,14 @@ class DatabaseService {
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN warmup_start_limit INTEGER NOT NULL DEFAULT 20`); } catch {}
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN warmup_daily_step INTEGER NOT NULL DEFAULT 15`); } catch {}
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN warmup_started_at INTEGER NOT NULL DEFAULT 0`); } catch {}
-        // Auto Follow-up Drip Sequence
+        // Auto Follow-up Drip Sequence (single + multi-day 1-3-7-30 AI contextual care)
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN followup_enabled INTEGER NOT NULL DEFAULT 0`); } catch {}
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN followup_delay_hours INTEGER NOT NULL DEFAULT 48`); } catch {}
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN followup_message TEXT NOT NULL DEFAULT ''`); } catch {}
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN followup_stop_on_reply INTEGER NOT NULL DEFAULT 1`); } catch {}
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN followup_schedule_days TEXT NOT NULL DEFAULT ''`); } catch {}
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN followup_ai_enabled INTEGER NOT NULL DEFAULT 0`); } catch {}
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN followup_care_goal TEXT NOT NULL DEFAULT 'customer_care'`); } catch {}
 
         // Zalo phone → UID cache (saves findUser quota during pre-check and repeat campaigns)
         this.exec(`
@@ -1381,6 +1394,37 @@ class DatabaseService {
                 UNIQUE(campaign_id, contact_id)
             );
             CREATE INDEX IF NOT EXISTS idx_crm_followups_due ON crm_followups(status, scheduled_at);
+        `);
+
+        // Multi-day AI Contextual Follow-up Sequences (1 / 3 / 7 / 30 days customer care)
+        this.exec(`
+            CREATE TABLE IF NOT EXISTS ai_followup_sequences (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_zalo_id TEXT NOT NULL,
+                contact_id TEXT NOT NULL,
+                display_name TEXT NOT NULL DEFAULT '',
+                channel TEXT NOT NULL DEFAULT 'zalo',
+                campaign_id INTEGER NOT NULL DEFAULT 0,
+                sequence_key TEXT NOT NULL,
+                step_index INTEGER NOT NULL DEFAULT 1,
+                step_day INTEGER NOT NULL DEFAULT 1,
+                step_label TEXT NOT NULL DEFAULT '',
+                care_goal TEXT NOT NULL DEFAULT 'customer_care',
+                use_ai_context INTEGER NOT NULL DEFAULT 1,
+                stop_on_reply INTEGER NOT NULL DEFAULT 1,
+                template_message TEXT NOT NULL DEFAULT '',
+                generated_message TEXT NOT NULL DEFAULT '',
+                context_snapshot TEXT NOT NULL DEFAULT '',
+                trigger_sent_at INTEGER NOT NULL DEFAULT 0,
+                scheduled_at INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'pending',
+                sent_at INTEGER NOT NULL DEFAULT 0,
+                error TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(owner_zalo_id, contact_id, sequence_key, step_day)
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_followup_due ON ai_followup_sequences(status, scheduled_at);
+            CREATE INDEX IF NOT EXISTS idx_ai_followup_contact ON ai_followup_sequences(owner_zalo_id, contact_id, status);
         `);
 
         // Reusable CRM Campaign Templates
@@ -8546,16 +8590,19 @@ class DatabaseService {
             const followupDelayHours = campaign.followup_delay_hours == null ? null : Math.max(1, Math.min(720, Number(campaign.followup_delay_hours) || 48));
             const followupMessage = campaign.followup_message == null ? null : String(campaign.followup_message);
             const followupStopOnReply = campaign.followup_stop_on_reply == null ? null : (campaign.followup_stop_on_reply ? 1 : 0);
+            const followupScheduleDays = campaign.followup_schedule_days == null ? null : String(campaign.followup_schedule_days);
+            const followupAiEnabled = campaign.followup_ai_enabled == null ? null : (campaign.followup_ai_enabled ? 1 : 0);
+            const followupCareGoal = campaign.followup_care_goal == null ? null : String(campaign.followup_care_goal);
             if (campaign.id) {
                 this.run(
-                    `UPDATE crm_campaigns SET channel=?, name=?, template_message=?, friend_request_message=?, campaign_type=?, mixed_config=?, status=?, delay_seconds=?, delay_min_seconds=?, delay_max_seconds=?, per_contact_delay_min_seconds=?, per_contact_delay_max_seconds=?, daily_send_limit=?, daily_start_time=?, max_threads=COALESCE(?, max_threads), stop_after_failures=COALESCE(?, stop_after_failures), stop_strangers_only=COALESCE(?, stop_strangers_only), stop_resume_next_day=COALESCE(?, stop_resume_next_day), success_local_labels=COALESCE(?, success_local_labels), success_zalo_labels=COALESCE(?, success_zalo_labels), rotation_account_ids=COALESCE(?, rotation_account_ids), warmup_enabled=COALESCE(?, warmup_enabled), warmup_start_limit=COALESCE(?, warmup_start_limit), warmup_daily_step=COALESCE(?, warmup_daily_step), warmup_started_at=COALESCE(?, warmup_started_at), followup_enabled=COALESCE(?, followup_enabled), followup_delay_hours=COALESCE(?, followup_delay_hours), followup_message=COALESCE(?, followup_message), followup_stop_on_reply=COALESCE(?, followup_stop_on_reply), updated_at=? WHERE id=? AND owner_zalo_id=?`,
-                    [channel, campaign.name, campaign.template_message || '', frMsg, type, mixedCfg, status, compatDelaySeconds, delayMin, delayMax, perContactMin, perContactMax, dailyLimit, dailyStartTime, maxThreads, stopAfterFailures, strangersOnly, resumeNextDay, successLocal, successZalo, rotationIds, warmupEnabled, warmupStart, warmupStep, warmupStartedAt, followupEnabled, followupDelayHours, followupMessage, followupStopOnReply, now, campaign.id, campaign.owner_zalo_id]
+                    `UPDATE crm_campaigns SET channel=?, name=?, template_message=?, friend_request_message=?, campaign_type=?, mixed_config=?, status=?, delay_seconds=?, delay_min_seconds=?, delay_max_seconds=?, per_contact_delay_min_seconds=?, per_contact_delay_max_seconds=?, daily_send_limit=?, daily_start_time=?, max_threads=COALESCE(?, max_threads), stop_after_failures=COALESCE(?, stop_after_failures), stop_strangers_only=COALESCE(?, stop_strangers_only), stop_resume_next_day=COALESCE(?, stop_resume_next_day), success_local_labels=COALESCE(?, success_local_labels), success_zalo_labels=COALESCE(?, success_zalo_labels), rotation_account_ids=COALESCE(?, rotation_account_ids), warmup_enabled=COALESCE(?, warmup_enabled), warmup_start_limit=COALESCE(?, warmup_start_limit), warmup_daily_step=COALESCE(?, warmup_daily_step), warmup_started_at=COALESCE(?, warmup_started_at), followup_enabled=COALESCE(?, followup_enabled), followup_delay_hours=COALESCE(?, followup_delay_hours), followup_message=COALESCE(?, followup_message), followup_stop_on_reply=COALESCE(?, followup_stop_on_reply), followup_schedule_days=COALESCE(?, followup_schedule_days), followup_ai_enabled=COALESCE(?, followup_ai_enabled), followup_care_goal=COALESCE(?, followup_care_goal), updated_at=? WHERE id=? AND owner_zalo_id=?`,
+                    [channel, campaign.name, campaign.template_message || '', frMsg, type, mixedCfg, status, compatDelaySeconds, delayMin, delayMax, perContactMin, perContactMax, dailyLimit, dailyStartTime, maxThreads, stopAfterFailures, strangersOnly, resumeNextDay, successLocal, successZalo, rotationIds, warmupEnabled, warmupStart, warmupStep, warmupStartedAt, followupEnabled, followupDelayHours, followupMessage, followupStopOnReply, followupScheduleDays, followupAiEnabled, followupCareGoal, now, campaign.id, campaign.owner_zalo_id]
                 );
                 return campaign.id;
             } else {
                 return this.runInsert(
-                    `INSERT INTO crm_campaigns (owner_zalo_id, channel, name, template_message, friend_request_message, campaign_type, mixed_config, status, delay_seconds, delay_min_seconds, delay_max_seconds, per_contact_delay_min_seconds, per_contact_delay_max_seconds, daily_send_limit, daily_start_time, max_threads, stop_after_failures, stop_strangers_only, stop_resume_next_day, success_local_labels, success_zalo_labels, rotation_account_ids, warmup_enabled, warmup_start_limit, warmup_daily_step, warmup_started_at, followup_enabled, followup_delay_hours, followup_message, followup_stop_on_reply, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-                    [campaign.owner_zalo_id, channel, campaign.name, campaign.template_message, frMsg, type, mixedCfg, campaign.status || 'draft', compatDelaySeconds, delayMin, delayMax, perContactMin, perContactMax, dailyLimit, dailyStartTime, maxThreads ?? 1, stopAfterFailures ?? 0, strangersOnly ?? 0, resumeNextDay ?? 0, successLocal ?? '[]', successZalo ?? '[]', rotationIds ?? '[]', warmupEnabled ?? 0, warmupStart ?? 20, warmupStep ?? 15, warmupStartedAt ?? (warmupEnabled ? now : 0), followupEnabled ?? 0, followupDelayHours ?? 48, followupMessage ?? '', followupStopOnReply ?? 1, now, now]
+                    `INSERT INTO crm_campaigns (owner_zalo_id, channel, name, template_message, friend_request_message, campaign_type, mixed_config, status, delay_seconds, delay_min_seconds, delay_max_seconds, per_contact_delay_min_seconds, per_contact_delay_max_seconds, daily_send_limit, daily_start_time, max_threads, stop_after_failures, stop_strangers_only, stop_resume_next_day, success_local_labels, success_zalo_labels, rotation_account_ids, warmup_enabled, warmup_start_limit, warmup_daily_step, warmup_started_at, followup_enabled, followup_delay_hours, followup_message, followup_stop_on_reply, followup_schedule_days, followup_ai_enabled, followup_care_goal, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                    [campaign.owner_zalo_id, channel, campaign.name, campaign.template_message, frMsg, type, mixedCfg, campaign.status || 'draft', compatDelaySeconds, delayMin, delayMax, perContactMin, perContactMax, dailyLimit, dailyStartTime, maxThreads ?? 1, stopAfterFailures ?? 0, strangersOnly ?? 0, resumeNextDay ?? 0, successLocal ?? '[]', successZalo ?? '[]', rotationIds ?? '[]', warmupEnabled ?? 0, warmupStart ?? 20, warmupStep ?? 15, warmupStartedAt ?? (warmupEnabled ? now : 0), followupEnabled ?? 0, followupDelayHours ?? 48, followupMessage ?? '', followupStopOnReply ?? 1, followupScheduleDays ?? '', followupAiEnabled ?? 0, followupCareGoal ?? 'customer_care', now, now]
                 );
             }
         } catch (err: any) { Logger.error(`[DB] saveCRMCampaign: ${err.message}`); return 0; }
@@ -8762,7 +8809,7 @@ class DatabaseService {
         if (!clean.length) return false;
         const placeholders = clean.map(() => '?').join(',');
         const row = this.queryOne<{ one: number }>(
-            `SELECT 1 AS one FROM crm_send_logs
+            `SELECT 1 AS one FROM crm_send_log
              WHERE owner_zalo_id = ? AND status = 'sent' AND sent_at >= ?
                AND (contact_id IN (${placeholders}) OR phone IN (${placeholders}))
              LIMIT 1`,
@@ -8789,6 +8836,108 @@ class DatabaseService {
                sent_at = 0,
                error = ''`,
             [entry.campaign_id, entry.owner_zalo_id, entry.contact_id, entry.display_name || '', entry.channel || 'zalo', entry.trigger_sent_at, entry.scheduled_at, entry.message],
+        );
+    }
+
+    // ─── AI Multi-Day Follow-up Sequences (1 / 3 / 7 / 30 days) ───────────
+
+    public upsertAIFollowupStep(entry: {
+        owner_zalo_id: string; contact_id: string; display_name: string; channel: string;
+        campaign_id: number; sequence_key: string; step_index: number; step_day: number;
+        step_label: string; care_goal: string; use_ai_context: number; stop_on_reply: number;
+        template_message: string; trigger_sent_at: number; scheduled_at: number;
+    }): number {
+        if (!this.initialized) return 0;
+        const now = Date.now();
+        this.run(
+            `INSERT INTO ai_followup_sequences (
+                owner_zalo_id, contact_id, display_name, channel, campaign_id, sequence_key,
+                step_index, step_day, step_label, care_goal, use_ai_context, stop_on_reply,
+                template_message, generated_message, context_snapshot, trigger_sent_at, scheduled_at,
+                status, sent_at, error, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, 'pending', 0, '', ?)
+            ON CONFLICT(owner_zalo_id, contact_id, sequence_key, step_day) DO UPDATE SET
+                display_name = excluded.display_name,
+                step_index = excluded.step_index,
+                step_label = excluded.step_label,
+                care_goal = excluded.care_goal,
+                use_ai_context = excluded.use_ai_context,
+                stop_on_reply = excluded.stop_on_reply,
+                template_message = excluded.template_message,
+                trigger_sent_at = excluded.trigger_sent_at,
+                scheduled_at = excluded.scheduled_at,
+                status = 'pending',
+                sent_at = 0,
+                error = ''`,
+            [
+                entry.owner_zalo_id, entry.contact_id, entry.display_name || '', entry.channel || 'zalo',
+                entry.campaign_id || 0, entry.sequence_key, entry.step_index, entry.step_day,
+                entry.step_label || '', entry.care_goal || 'customer_care', entry.use_ai_context ? 1 : 0,
+                entry.stop_on_reply ? 1 : 0, entry.template_message || '', entry.trigger_sent_at, entry.scheduled_at, now,
+            ],
+        );
+        const row = this.queryOne<{ id: number }>(
+            `SELECT id FROM ai_followup_sequences WHERE owner_zalo_id = ? AND contact_id = ? AND sequence_key = ? AND step_day = ?`,
+            [entry.owner_zalo_id, entry.contact_id, entry.sequence_key, entry.step_day],
+        );
+        return Number(row?.id) || 0;
+    }
+
+    public getDueAIFollowupSteps(nowMs: number, limit = 15): any[] {
+        if (!this.initialized) return [];
+        return this.query<any>(
+            `SELECT * FROM ai_followup_sequences WHERE status = 'pending' AND scheduled_at <= ? ORDER BY scheduled_at ASC LIMIT ?`,
+            [nowMs, limit],
+        );
+    }
+
+    public getAIFollowupStepById(id: number): any | undefined {
+        if (!this.initialized) return undefined;
+        return this.queryOne<any>(`SELECT * FROM ai_followup_sequences WHERE id = ?`, [id]);
+    }
+
+    public listAIFollowupSteps(opts: { ownerZaloId?: string; contactId?: string; status?: string; limit?: number } = {}): any[] {
+        if (!this.initialized) return [];
+        const where: string[] = [];
+        const params: any[] = [];
+        if (opts.ownerZaloId) { where.push('owner_zalo_id = ?'); params.push(opts.ownerZaloId); }
+        if (opts.contactId) { where.push('contact_id = ?'); params.push(String(opts.contactId)); }
+        if (opts.status && opts.status !== 'all') { where.push('status = ?'); params.push(opts.status); }
+        const sql = `SELECT * FROM ai_followup_sequences ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY CASE WHEN status='pending' THEN 0 ELSE 1 END, scheduled_at ASC LIMIT ?`;
+        params.push(Math.min(500, Math.max(1, Number(opts.limit) || 120)));
+        return this.query<any>(sql, params);
+    }
+
+    public updateAIFollowupStepStatus(
+        id: number,
+        status: 'pending' | 'sent' | 'skipped_replied' | 'cancelled' | 'failed',
+        extra?: { sentAt?: number; generatedMessage?: string; contextSnapshot?: string; error?: string },
+    ): void {
+        if (!this.initialized) return;
+        this.run(
+            `UPDATE ai_followup_sequences
+             SET status = ?,
+                 sent_at = COALESCE(?, sent_at),
+                 generated_message = COALESCE(?, generated_message),
+                 context_snapshot = COALESCE(?, context_snapshot),
+                 error = COALESCE(?, error)
+             WHERE id = ?`,
+            [
+                status,
+                extra?.sentAt ?? null,
+                extra?.generatedMessage ?? null,
+                extra?.contextSnapshot ?? null,
+                extra?.error ?? null,
+                id,
+            ],
+        );
+    }
+
+    public cancelRemainingSequenceSteps(ownerZaloId: string, contactId: string, sequenceKey: string, nextStatus: 'cancelled' | 'skipped_replied' = 'cancelled'): number {
+        if (!this.initialized) return 0;
+        return this.runChanges(
+            `UPDATE ai_followup_sequences SET status = ? WHERE owner_zalo_id = ? AND contact_id = ? AND sequence_key = ? AND status = 'pending'`,
+            [nextStatus, ownerZaloId, String(contactId), sequenceKey],
         );
     }
 

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import ipc from '@/lib/ipc';
+import { BookOpenIcon, CloseIcon, FolderIcon, SaveIcon } from '@/components/common/icons';
 
 interface KnowledgeDoc {
     id: number;
@@ -73,7 +74,7 @@ export default function KnowledgeBaseModal({ onClose }: { onClose: () => void })
                 enabled: 1,
             });
             if (res?.success) {
-                flash(editingId ? '✓ Đã cập nhật tài liệu' : '✓ Đã thêm tài liệu vào Kho tri thức RAG');
+                flash(editingId ? 'Đã cập nhật tài liệu' : 'Đã thêm tài liệu vào Kho tri thức RAG');
                 resetForm();
                 await loadDocs();
             } else {
@@ -88,7 +89,7 @@ export default function KnowledgeBaseModal({ onClose }: { onClose: () => void })
         const res = await ipc.ai?.importKnowledgeFile?.({ category });
         if (res?.cancelled) return;
         if (res?.success) {
-            flash(`✓ Đã nhập tệp "${res.title || 'tài liệu'}" vào Kho tri thức`);
+            flash(`Đã nhập tệp "${res.title || 'tài liệu'}" vào Kho tri thức`);
             await loadDocs();
         } else {
             flash(res?.error || 'Không nhập được tệp');
@@ -122,7 +123,10 @@ export default function KnowledgeBaseModal({ onClose }: { onClose: () => void })
             >
                 <div className="px-5 py-3.5 border-b border-border flex items-center justify-between gap-3">
                     <div>
-                        <h3 className="text-sm font-bold text-foreground">📚 Kho tri thức nội bộ (AI RAG Copilot)</h3>
+                        <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                            <BookOpenIcon className="h-4 w-4 text-primary" />
+                            Kho tri thức nội bộ (AI RAG Copilot)
+                        </h3>
                         <p className="text-[11px] text-muted-foreground">
                             Lưu bảng giá, chính sách, FAQ, kịch bản sale — AI tự động tra cứu & bám sát thông tin này khi gợi ý trả lời khách.
                         </p>
@@ -132,11 +136,14 @@ export default function KnowledgeBaseModal({ onClose }: { onClose: () => void })
                         <button
                             type="button"
                             onClick={handleImportFile}
-                            className="px-2.5 py-1.5 rounded-lg border border-input bg-muted/50 text-[11px] font-medium hover:bg-muted"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-input bg-muted/50 text-[11px] font-medium hover:bg-muted"
                         >
-                            📂 Nhập tệp (.txt/.md/.csv)
+                            <FolderIcon className="h-3.5 w-3.5" />
+                            Nhập tệp (.txt/.md/.csv)
                         </button>
-                        <button type="button" onClick={onClose} className="w-7 h-7 rounded-lg flex items-center justify-center text-muted-foreground hover:bg-muted">✕</button>
+                        <button type="button" onClick={onClose} className="w-7 h-7 rounded-lg flex items-center justify-center text-muted-foreground hover:bg-muted">
+                            <CloseIcon className="h-4 w-4" />
+                        </button>
                     </div>
                 </div>
 
@@ -164,8 +171,10 @@ export default function KnowledgeBaseModal({ onClose }: { onClose: () => void })
                                             <button
                                                 type="button"
                                                 onClick={(e) => { e.stopPropagation(); void handleDelete(d.id); }}
-                                                className="text-[10px] text-muted-foreground hover:text-red-400"
-                                            >✕</button>
+                                                className="text-muted-foreground hover:text-red-400 p-0.5"
+                                            >
+                                                <CloseIcon className="h-3 w-3" />
+                                            </button>
                                         </div>
                                         <div className="mt-1 flex items-center justify-between gap-2">
                                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">{d.category}</span>
@@ -240,9 +249,10 @@ export default function KnowledgeBaseModal({ onClose }: { onClose: () => void })
                                 type="button"
                                 disabled={saving || !title.trim() || !content.trim()}
                                 onClick={handleSave}
-                                className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold disabled:opacity-40"
+                                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold disabled:opacity-40"
                             >
-                                {saving ? 'Đang lưu...' : (editingId ? '💾 Cập nhật tài liệu' : '💾 Lưu vào Kho tri thức')}
+                                <SaveIcon className="h-3.5 w-3.5" />
+                                {saving ? 'Đang lưu...' : (editingId ? 'Cập nhật tài liệu' : 'Lưu vào Kho tri thức')}
                             </button>
                         </div>
                     </div>

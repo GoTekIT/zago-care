@@ -5,6 +5,7 @@ import AIAssistantService from '../../../src/services/ai/AIAssistantService';
 import KnowledgeRagService from '../../../src/services/ai/KnowledgeRagService';
 import AIWebLoginService, { type WebAIProvider } from '../../../src/services/ai/AIWebLoginService';
 import AILearningService from '../../../src/services/ai/AILearningService';
+import AIFollowupService, { CARE_GOAL_META, DEFAULT_FOLLOWUP_DAYS, type FollowupCareGoal } from '../../../src/services/ai/AIFollowupService';
 import { AI_LOOP, AI_SHARED_USE_DISABLED, PluginAiError, getPluginAiBridge, requirePluginAiProvider } from '../../../src/services/ai/pluginAiBridge';
 import DatabaseService from '../../../src/services/database/DatabaseService';
 import WorkspaceManager from '../../../src/utils/app/WorkspaceManager';
@@ -507,7 +508,7 @@ export function registerAIAssistantIpc(): void {
     }
   });
 
-  ipcMain.handle('ai:copilot:analyzeContext', async (_e, params: { zaloId: string; threadId: string; assistantId?: string }) => {
+  ipcMain.handle('ai:copilot:analyzeContext', async (_e, params: { zaloId: string; threadId: string; assistantId?: string; allowWebAi?: boolean }) => {
     try {
       if (isEmployeeMode()) return await proxyToBossWithResult('ai:copilot:analyzeContext', params, { timeoutMs: 45_000 });
       return await KnowledgeRagService.getInstance().analyzeConversationContext(params);
@@ -817,6 +818,91 @@ export function registerAIAssistantIpc(): void {
       return { success: true, variants: [raw], followup: '', assistantName: assistant.name };
     } catch (e: any) {
       return { success: false, variants: [], followup: '', error: e?.message || String(e) };
+    }
+  });
+
+  // ─── AI Contextual Follow-up Sequences (1 / 3 / 7 / 30 days customer care) ──
+  ipcMain.handle('ai:followup:enroll', async (_e, params: {
+    ownerZaloId: string;
+    contactId: string;
+    displayName?: string;
+    channel?: string;
+    campaignId?: number;
+    days?: number[];
+    careGoal?: FollowupCareGoal;
+    useAiContext?: boolean;
+    stopOnReply?: boolean;
+    customTemplates?: Record<number, string>;
+  }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:followup:enroll', params, { timeoutMs: 20_000 });
+      return AIFollowupService.getInstance().enrollSequence(params);
+    } catch (e: any) {
+      return { success: false, sequenceKey: '', scheduledCount: 0, steps: [], error: e?.message || String(e) };
+    }
+  });
+
+  ipcMain.handle('ai:followup:preview', async (_e, params: {
+    ownerZaloId: string;
+    contactId: string;
+    displayName?: string;
+    stepDay: number;
+    careGoal?: FollowupCareGoal;
+    templateMessage?: string;
+    useAiContext?: boolean;
+  }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:followup:preview', params, { timeoutMs: 45_000 });
+      const res = await AIFollowupService.getInstance().draftContextualMessage({
+        ...params,
+        allowWebAi: true,
+      });
+      return { success: true, ...res };
+    } catch (e: any) {
+      return { success: false, message: '', contextSnapshot: '', usedAi: false, error: e?.message || String(e) };
+    }
+  });
+
+  ipcMain.handle('ai:followup:list', async (_e, opts?: { ownerZaloId?: string; contactId?: string; status?: string; limit?: number }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:followup:list', opts || {});
+      const items = DatabaseService.getInstance().listAIFollowupSteps(opts || {});
+      return { success: true, items, careGoals: CARE_GOAL_META, defaultDays: [...DEFAULT_FOLLOWUP_DAYS] };
+    } catch (e: any) {
+      return { success: false, items: [], error: e?.message || String(e) };
+    }
+  });
+
+  ipcMain.handle('ai:followup:cancelStep', async (_e, params: { id: number }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:followup:cancelStep', params);
+      const db = DatabaseService.getInstance();
+      db.updateAIFollowupStepStatus(Number(params.id), 'cancelled');
+      db.save();
+      return { success: true };
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  });
+
+  ipcMain.handle('ai:followup:cancelSequence', async (_e, params: { ownerZaloId: string; contactId: string; sequenceKey: string }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:followup:cancelSequence', params);
+      const db = DatabaseService.getInstance();
+      const count = db.cancelRemainingSequenceSteps(params.ownerZaloId, params.contactId, params.sequenceKey, 'cancelled');
+      db.save();
+      return { success: true, cancelled: count };
+    } catch (e: any) {
+      return { success: false, cancelled: 0, error: e?.message || String(e) };
+    }
+  });
+
+  ipcMain.handle('ai:followup:sendNow', async (_e, params: { id: number }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:followup:sendNow', params, { timeoutMs: 45_000 });
+      return await AIFollowupService.getInstance().sendStepNow(Number(params.id));
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
     }
   });
 }

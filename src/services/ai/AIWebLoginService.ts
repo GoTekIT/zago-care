@@ -115,6 +115,7 @@ class AIWebLoginService {
     private static instance: AIWebLoginService;
     private loginWindows: Map<WebAIProvider, BrowserWindow> = new Map();
     private runnerWindows: Map<WebAIProvider, BrowserWindow> = new Map();
+    private runnerIdleTimers: Map<WebAIProvider, ReturnType<typeof setTimeout>> = new Map();
     private busyProviders: Set<WebAIProvider> = new Set();
 
     public static getInstance(): AIWebLoginService {
@@ -122,6 +123,56 @@ class AIWebLoginService {
             AIWebLoginService.instance = new AIWebLoginService();
         }
         return AIWebLoginService.instance;
+    }
+
+    /** Release hidden runner windows after 3 minutes of inactivity to prevent Chromium RAM/OOM crashes. */
+    private scheduleRunnerIdleCleanup(provider: WebAIProvider): void {
+        const prev = this.runnerIdleTimers.get(provider);
+        if (prev) clearTimeout(prev);
+        const timer = setTimeout(() => {
+            this.runnerIdleTimers.delete(provider);
+            if (this.busyProviders.has(provider)) return;
+            const w = this.runnerWindows.get(provider);
+            if (w && !w.isDestroyed()) {
+                Logger.log(`[AIWebLogin] Auto-releasing idle hidden runner window (${provider}) to free RAM`);
+                try { w.destroy(); } catch {}
+            }
+            this.runnerWindows.delete(provider);
+        }, 3 * 60 * 1000);
+        (timer as any).unref?.();
+        this.runnerIdleTimers.set(provider, timer);
+    }
+
+    /** Safely tear down all AI Web Login / Runner windows (called on app quit). */
+    public destroyAllWindows(): void {
+        for (const t of this.runnerIdleTimers.values()) clearTimeout(t);
+        this.runnerIdleTimers.clear();
+        for (const w of this.loginWindows.values()) {
+            try { if (w && !w.isDestroyed()) w.destroy(); } catch {}
+        }
+        this.loginWindows.clear();
+        for (const w of this.runnerWindows.values()) {
+            try { if (w && !w.isDestroyed()) w.destroy(); } catch {}
+        }
+        this.runnerWindows.clear();
+        this.busyProviders.clear();
+    }
+
+    private async safeExecuteJs<T = any>(win: BrowserWindow, script: string, timeoutMs = 95_000): Promise<T> {
+        if (!win || win.isDestroyed() || !win.webContents || win.webContents.isDestroyed()) {
+            throw new Error('Cửa sổ AI web đã đóng trước khi hoàn tất.');
+        }
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        try {
+            return await Promise.race([
+                win.webContents.executeJavaScript(script) as Promise<T>,
+                new Promise<T>((_resolve, reject) => {
+                    timer = setTimeout(() => reject(new Error('Hết thời gian chờ phản hồi từ AI web.')), timeoutMs);
+                }),
+            ]);
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
     }
 
     private readPersistedState(): Partial<Record<WebAIProvider, Partial<WebAISessionInfo>>> {
@@ -272,13 +323,22 @@ class AIWebLoginService {
         win.webContents.on('did-navigate', () => {
             setTimeout(() => { void tryDetect(); }, 1800);
         });
+        win.webContents.on('render-process-gone', (_ev, details) => {
+            Logger.warn(`[AIWebLogin] Login window (${provider}) renderer gone: ${details.reason}`);
+            this.loginWindows.delete(provider);
+            try { if (!win.isDestroyed()) win.destroy(); } catch {}
+        });
 
         win.on('closed', () => {
             this.loginWindows.delete(provider);
             void this.refreshSessionStatus(provider);
         });
 
-        await win.loadURL(cfg.url, { userAgent: CHROME_DESKTOP_UA });
+        try {
+            await win.loadURL(cfg.url, { userAgent: CHROME_DESKTOP_UA });
+        } catch (err: any) {
+            Logger.warn(`[AIWebLogin] openLoginWindow(${provider}) loadURL: ${err?.message || err}`);
+        }
         return { success: true };
     }
 
@@ -343,6 +403,8 @@ class AIWebLoginService {
 
     public async logout(provider: WebAIProvider): Promise<WebAISessionInfo> {
         const cfg = WEB_AI_PROVIDERS[provider];
+        const prevTimer = this.runnerIdleTimers.get(provider);
+        if (prevTimer) { clearTimeout(prevTimer); this.runnerIdleTimers.delete(provider); }
         const loginWin = this.loginWindows.get(provider);
         if (loginWin && !loginWin.isDestroyed()) loginWin.destroy();
         const runWin = this.runnerWindows.get(provider);
@@ -567,9 +629,16 @@ class AIWebLoginService {
                     },
                 });
                 win.webContents.setUserAgent(CHROME_DESKTOP_UA);
+                win.webContents.on('render-process-gone', (_ev, details) => {
+                    Logger.warn(`[AIWebLogin] Runner window (${provider}) renderer gone: ${details.reason}`);
+                    this.runnerWindows.delete(provider);
+                    try { if (win && !win.isDestroyed()) win.destroy(); } catch {}
+                });
                 win.on('closed', () => this.runnerWindows.delete(provider));
                 this.runnerWindows.set(provider, win);
             }
+            const prevIdle = this.runnerIdleTimers.get(provider);
+            if (prevIdle) { clearTimeout(prevIdle); this.runnerIdleTimers.delete(provider); }
 
             const targetUrl =
                 (provider === 'chatgpt' || provider === 'codex')
@@ -588,7 +657,7 @@ class AIWebLoginService {
             }
 
             // Check if the page redirected to login or human verification; if so, ask user directly
-            const pageState = await win.webContents.executeJavaScript(`
+            const pageState = await this.safeExecuteJs(win, `
                 (() => {
                     const url = location.href;
                     const title = (document.title || '').toLowerCase();
@@ -599,7 +668,7 @@ class AIWebLoginService {
                         || text.includes('sign in to continue');
                     return { url, needsAuth };
                 })();
-            `);
+            `, 15_000);
             if (pageState?.needsAuth) {
                 win.show();
                 win.focus();
@@ -631,6 +700,7 @@ class AIWebLoginService {
             };
         } finally {
             this.busyProviders.delete(provider);
+            this.scheduleRunnerIdleCleanup(provider);
         }
     }
 
@@ -884,7 +954,7 @@ class AIWebLoginService {
             `,
         };
 
-        return String((await win.webContents.executeJavaScript(scriptByProvider[provider])) || '');
+        return String((await this.safeExecuteJs(win, scriptByProvider[provider], 85_000)) || '');
     }
 }
 

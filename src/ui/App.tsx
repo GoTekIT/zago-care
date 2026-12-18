@@ -35,6 +35,7 @@ import AccountSwitcherOverlay from './components/common/accounts/AccountSwitcher
 import TelegramIncomingCall from './components/chat/telegram/quick/TelegramIncomingCall';
 import { UpdateNotification } from './components/common/notifications/UpdateNotification';
 import { SupportReportModal } from './components/common/support/SupportReportForm';
+import OnboardingTourModal from './components/onboarding/OnboardingTourModal';
 import { useAppStore } from './store/app/appStore';
 import { useAccountStore } from './store/accounts/accountStore';
 import { useChatStore } from './store/chat/chatStore';
@@ -1785,7 +1786,9 @@ export default function App() {
 
   return (
     <div className="h-screen flex flex-col bg-background overflow-hidden">
-      <TopBar />
+      <RenderErrorBoundary name="topbar" variant="inline">
+        <TopBar />
+      </RenderErrorBoundary>
       <EmployeeConnectionBanner />
 
       <div className="flex flex-1 overflow-hidden">
@@ -2065,7 +2068,12 @@ export default function App() {
       )}
 
       {/* Auto-update notification - bottom-right corner */}
-      <UpdateNotification />
+      <RenderErrorBoundary name="update-notification" variant="inline">
+        <UpdateNotification />
+      </RenderErrorBoundary>
+      <RenderErrorBoundary name="onboarding-tour" variant="inline">
+        <OnboardingTourModal />
+      </RenderErrorBoundary>
       <SupportReportModal />
       <AccountSwitcherOverlay />
       {/* Incoming Telegram call: decline / open chat (Zago Care cannot answer the call yet) */}

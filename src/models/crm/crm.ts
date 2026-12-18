@@ -70,6 +70,9 @@ export interface CRMCampaign {
     followup_delay_hours?: number;
     followup_message?: string;
     followup_stop_on_reply?: number;
+    followup_schedule_days?: string;
+    followup_ai_enabled?: number;
+    followup_care_goal?: string;
     created_at?: number;
     updated_at?: number;
     total_contacts?: number;

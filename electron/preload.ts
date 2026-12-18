@@ -677,6 +677,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     learningStaffCoaching:   (params?: any) => ipcRenderer.invoke('ai:learning:staffCoaching', params || {}),
     systemAsk:               (params: any) => ipcRenderer.invoke('ai:system:ask', params),
     generateCampaignVariants:(params: any) => ipcRenderer.invoke('ai:system:generateCampaignVariants', params),
+    // AI Contextual Follow-up (1 / 3 / 7 / 30 days customer care)
+    followupEnroll:          (params: any) => ipcRenderer.invoke('ai:followup:enroll', params),
+    followupPreview:         (params: any) => ipcRenderer.invoke('ai:followup:preview', params),
+    followupList:            (opts?: any)  => ipcRenderer.invoke('ai:followup:list', opts || {}),
+    followupCancelStep:      (params: any) => ipcRenderer.invoke('ai:followup:cancelStep', params),
+    followupCancelSequence:  (params: any) => ipcRenderer.invoke('ai:followup:cancelSequence', params),
+    followupSendNow:         (params: any) => ipcRenderer.invoke('ai:followup:sendNow', params),
   },
 
   // ─── Team Collaboration & Lark SLA/KPI Alerts ─────────────────────

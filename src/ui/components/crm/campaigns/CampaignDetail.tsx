@@ -9,8 +9,8 @@ import { cn } from '@/lib/cn';
 import { showConfirm } from '@/components/common/ConfirmDialog';
 import { Badge, Button, EmptyState, Input, Tooltip } from '@/components/ui';
 import {
-  AlertIcon, CalendarIcon, ChartIcon, ClockIcon, DownloadIcon, EditIcon, LightningIcon, PauseIcon, PlayIcon, PlusIcon,
-  RefreshIcon, SearchIcon, TrashIcon, UsersIcon,
+  AlertIcon, CalendarIcon, ChartIcon, ClockIcon, DownloadIcon, EditIcon, FlameIcon, LightningIcon, PauseIcon, PlayIcon, PlusIcon,
+  RefreshIcon, RepeatIcon, SearchIcon, SparklesIcon, TrashIcon, UsersIcon,
 } from '@/components/common/icons';
 import { normalizeCampaignThreads } from '../../../../shared/crm/campaignThreads';
 import {
@@ -207,9 +207,10 @@ const ContactRow = React.memo(function ContactRow({ contact, engagementLevel, re
           onClick={() => onRetry?.(contact.contact_id)}
           disabled={disabled}
           title={tr('Đưa liên hệ này vào hàng chờ và gửi lại ngay')}
-          className="shrink-0 rounded-md border border-blue-500/35 bg-blue-500/10 px-2 py-1 text-[11px] font-medium text-blue-400 hover:bg-blue-500/20 disabled:pointer-events-none disabled:opacity-40"
+          className="inline-flex items-center gap-1 shrink-0 rounded-md border border-blue-500/35 bg-blue-500/10 px-2 py-1 text-[11px] font-medium text-blue-400 hover:bg-blue-500/20 disabled:pointer-events-none disabled:opacity-40"
         >
-          🔁 {tr('Gửi lại')}
+          <RepeatIcon className="h-3 w-3" />
+          {tr('Gửi lại')}
         </button>
       )}
       {removable && (
@@ -631,17 +632,20 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
               </MetaItem>
               {rotationCount > 0 && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-400 text-[11px] font-medium">
-                  🔄 Luân phiên +{rotationCount} nick
+                  <RefreshIcon className="h-3 w-3" /> Luân phiên +{rotationCount} nick
                 </span>
               )}
               {Number(campaign.warmup_enabled) === 1 && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-500/15 text-orange-400 text-[11px] font-medium">
-                  🔥 Warm-up ({campaign.warmup_start_limit || 15} +{campaign.warmup_daily_step || 10}/ngày)
+                  <FlameIcon className="h-3 w-3" /> Warm-up ({campaign.warmup_start_limit || 15} +{campaign.warmup_daily_step || 10}/ngày)
                 </span>
               )}
               {Number(campaign.followup_enabled) === 1 && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-500/15 text-purple-400 text-[11px] font-medium">
-                  ⏱ Follow-up {campaign.followup_delay_hours || 24}h
+                  {(campaign as any).followup_ai_enabled ? <SparklesIcon className="h-3 w-3" /> : <ClockIcon className="h-3 w-3" />}
+                  {(campaign as any).followup_schedule_days
+                    ? `AI Follow-up (${(campaign as any).followup_schedule_days} ngày)`
+                    : `Follow-up ${campaign.followup_delay_hours || 24}h`}
                   {followupCounts ? ` · ${followupCounts.pending} chờ / ${followupCounts.sent} gửi / ${followupCounts.skipped_replied} đã trả lời` : ''}
                 </span>
               )}
@@ -653,12 +657,13 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
               <Button
                 variant="outline"
                 size="sm"
+                leftIcon={<LightningIcon className="h-3.5 w-3.5" />}
                 disabled={resettingLimit}
                 onClick={() => void handleResetLimitAndContinue()}
                 className="border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/15"
                 title="Reset toàn bộ giới hạn ngày/giờ/cooldown của chiến dịch này và chạy tiếp ngay"
               >
-                {resettingLimit ? '...' : '⚡ Reset giới hạn & Tiếp tục'}
+                {resettingLimit ? '...' : 'Reset giới hạn & Tiếp tục'}
               </Button>
             )}
             {editable && onUpdate && (
@@ -784,12 +789,13 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
                 <Button
                   variant="outline"
                   size="sm"
+                  leftIcon={<RepeatIcon className="h-3.5 w-3.5" />}
                   disabled={retrying}
                   onClick={() => void handleRetryContacts(undefined)}
                   className="h-8 border-blue-500/40 bg-blue-500/10 text-blue-400 hover:bg-blue-500/20 text-xs shrink-0"
                   title="Đưa tất cả liên hệ lỗi về hàng chờ, reset giới hạn và gửi lại ngay"
                 >
-                  {retrying ? '⏳ Đang gửi lại...' : `🔁 Gửi lại lỗi (${stats.failed + stats.partial})`}
+                  {retrying ? 'Đang gửi lại...' : `Gửi lại lỗi (${stats.failed + stats.partial})`}
                 </Button>
               )}
               {contactsReady && contacts.length > 0 && (

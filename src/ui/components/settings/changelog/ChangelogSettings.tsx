@@ -20,6 +20,40 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.1.4',
+    date: '12/2026',
+    type: 'minor',
+    highlights: [
+      tr('Chống crash toàn hệ thống: sửa lỗi SQLite sai tên bảng (`crm_send_logs` → `crm_send_log`), tự giải phóng cửa sổ ẩn AI Web sau 3 phút tránh tràn RAM/OOM, chặn mở cửa sổ ẩn tự động khi lướt chat, khôi phục renderer bằng hộp thoại thay vì tắt app đột ngột, và bọc ErrorBoundary cho toàn bộ thanh công cụ & AI Hub.'),
+      tr('Tiến trình AI Follow-up 1 · 3 · 7 · 30 ngày theo ngữ cảnh chăm sóc khách hàng: AI tự đọc lịch sử hội thoại, nhãn CRM, ghi chú và Kho tri thức trước từng mốc (Ngày 1 hỏi thăm, Ngày 3 trao giá trị, Ngày 7 đề xuất phương án tối ưu, Ngày 30 chăm sóc dài hạn) — tự dừng khi khách đã trả lời hoặc từ chối.'),
+      tr('Chuẩn hoá toàn bộ bộ thư viện icon SVG sắc nét đồng nhất (thay thế emoji rời rạc) & bổ sung Hướng dẫn sử dụng tương tác cho người mới có nút "Bỏ qua" và mở lại bất cứ lúc nào trên thanh tiêu đề.'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('Tiến trình AI Follow-up chăm sóc khách hàng 1 - 3 - 7 - 30 ngày theo ngữ cảnh: kích hoạt 1 chạm ngay trên thanh "AI Ngữ cảnh" trong khung Chat, bật trực tiếp trong Chiến dịch CRM, hoặc quản lý tập trung tại tab "Follow-up 1-3-7-30" trong Zago AI Hub (xem trước mẫu AI, gửi ngay, hoặc huỷ từng mốc).'),
+          tr('Hướng dẫn sử dụng tương tác 6 bước cho người mới (`OnboardingTourModal`): tự hiện lần đầu mở app, có nút "Bỏ qua hướng dẫn" & "Không tự động hiện lại", hỗ trợ nhảy nhanh tới từng tính năng và mở lại bất cứ lúc nào qua nút "Hướng dẫn" trên thanh tiêu đề.'),
+        ],
+      },
+      {
+        category: 'fixed',
+        items: [
+          tr('Sửa lỗi SQLite `no such table: crm_send_logs` khi kiểm tra chống gửi trùng chiến dịch và tổng hợp KPI Lark hằng ngày (đổi chuẩn về bảng `crm_send_log`), đồng thời bảo vệ các lệnh `runInsert`/`runChanges` khi DB đang đóng hoặc chuyển workspace.'),
+          tr('Khắc phục triệt để nguy cơ crash/OOM do cửa sổ ẩn AI Web Login (Claude/Gemini/Codex/ChatGPT): thêm cơ chế tự giải phóng sau 3 phút không dùng, giới hạn timeout `executeJavaScript`, bắt sự kiện `render-process-gone` riêng trên từng cửa sổ AI, và không tự mở cửa sổ ẩn khi chuyển hội thoại.'),
+          tr('Cải thiện khôi phục `render-process-gone` theo cửa sổ trượt 5 phút kèm hộp thoại "Tải lại giao diện" thay vì thoát ứng dụng đột ngột; dọn sạch toàn bộ scheduler & cửa sổ ẩn khi tắt app; ghi đầy đủ lỗi `uncaughtException`/`unhandledRejection` vào Cài đặt → Nhật ký.'),
+        ],
+      },
+      {
+        category: 'improved',
+        items: [
+          tr('Chuẩn hoá bộ thư viện icon SVG (`icons.tsx`) và thay thế toàn bộ emoji rời rạc trong giao diện Chat, AI Hub, Đăng nhập AI, Chiến dịch, Giới hạn nền tảng, Lark Bot, Chia sẻ Cookie và Thông báo cập nhật.'),
+          tr('Bọc `RenderErrorBoundary` riêng cho `TopBar`, `GlobalAICopilotDrawer`, `ChatContextCoachBar`, `UpdateNotification` và `OnboardingTourModal` để lỗi cục bộ không bao giờ làm trắng màn hình ứng dụng.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.1.3',
     date: '12/2026',
     type: 'minor',
