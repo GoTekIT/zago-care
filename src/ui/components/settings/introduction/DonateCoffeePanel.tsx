@@ -65,10 +65,10 @@ export function DonateCoffeePanel() {
             <div>
               <p className="text-xs text-foreground font-medium">{tr('Trang sản phẩm Zago Care')}</p>
               <button
-                onClick={() => ipc.shell?.openExternal('https://zagocare.gonetwork.vn')}
+                onClick={() => ipc.shell?.openExternal('https://gotek.asia')}
                 className="text-[11px] text-primary hover:underline transition-colors text-left"
               >
-                https://zagocare.gonetwork.vn
+                https://gotek.asia
               </button>
             </div>
           </div>

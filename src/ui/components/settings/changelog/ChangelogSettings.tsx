@@ -20,6 +20,32 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.1.9',
+    date: '12/2026',
+    type: 'minor',
+    highlights: [
+      tr('Chuyển đổi toàn bộ hệ thống liên kết, trang sản phẩm, thẻ đơn POS và `TrackingService` sang **https://gotek.asia** (thương hiệu GoTek / Zago Care).'),
+      tr('Bỏ hẳn khung đăng nhập AI nhúng WebView (nguyên nhân gây lỗi chặn Google/Cloudflare) — tập trung đăng nhập nhanh qua **API Key**, **CLI chính chủ bằng mã code (Codex / Claude / Gemini)** và trình duyệt thật.'),
+      tr('Cập nhật biến xưng hô trong Chiến dịch gửi tin hàng loạt: `{gender}` / `{anh_chi}` tự động điền **Anh / Chị / Anh/Chị** thay vì Nam/Nữ giúp nhắn khách tự nhiên hơn.'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('Biến xưng hô `{gender}` và `{anh_chi}` trong trình soạn chiến dịch CRM: tự đổi Nam → `Anh`, Nữ → `Chị`, chưa rõ → `Anh/Chị`.'),
+          tr('`TrackingService` phiên bản GoTek gửi thống kê kích hoạt về `https://gotek.asia/api/tracking/page` (hỗ trợ cấu hình URL tuỳ chỉnh qua `gotek_tracking_url`).'),
+        ],
+      },
+      {
+        category: 'fixed',
+        items: [
+          tr('Gỡ bỏ hoàn toàn khung `<webview>` nhúng khi đăng nhập AI; thay bằng luồng **API Key (15s)**, **CLI nhập mã thiết bị (Device Code)** và **Mở trình duyệt máy + Dán Cookie**.'),
+          tr('Sửa lỗi `Cannot close a closed AudioContext` trong thông báo nhắc việc.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.1.8',
     date: '12/2026',
     type: 'patch',
@@ -562,7 +588,7 @@ export const CHANGELOG: VersionEntry[] = [
       {
         category: 'security',
         items: [
-          tr('Dịch tin nhắn và phông chữ chỉ gửi dữ liệu ra ngoài khi bạn dùng: Dịch gửi chữ của tin tới Google Dịch (Tự dịch tắt sẵn), phông khác mặc định tải từ Google Fonts. Không gửi tài khoản hay cookie, bản dịch không lưu lại; Điều khoản trên deplaoapp.com đã ghi rõ.'),
+          tr('Dịch tin nhắn và phông chữ chỉ gửi dữ liệu ra ngoài khi bạn dùng: Dịch gửi chữ của tin tới Google Dịch (Tự dịch tắt sẵn), phông khác mặc định tải từ Google Fonts. Không gửi tài khoản hay cookie, bản dịch không lưu lại; Điều khoản trên gotek.asia đã ghi rõ.'),
         ],
       },
     ],

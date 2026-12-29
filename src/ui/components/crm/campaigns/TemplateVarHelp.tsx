@@ -55,11 +55,11 @@ export function TemplateVarsHelpContent({ channel, onClose }: { channel: string;
       facebook: cell(true, tr('thread id')),
     },
     {
-      variable: '{gender}',
-      meaning: tr('Giới tính (Nam / Nữ)'),
-      zalo: cell(true, tr('từ hồ sơ Zalo, đồng bộ về CRM')),
-      telegram: cell(false, tr('CRM không tự có — chỉ điền khi bạn nhập tay')),
-      facebook: cell(false, tr('CRM không tự có — chỉ điền khi bạn nhập tay')),
+      variable: '{gender} / {anh_chi}',
+      meaning: tr('Xưng hô (Anh / Chị / Anh/Chị)'),
+      zalo: cell(true, tr('tự đổi Nam → Anh, Nữ → Chị, chưa rõ → Anh/Chị')),
+      telegram: cell(false, tr('mặc định "Anh/Chị" (hoặc theo giới tính nhập trong CRM)')),
+      facebook: cell(false, tr('mặc định "Anh/Chị" (hoặc theo giới tính nhập trong CRM)')),
     },
     {
       variable: '{phone}',

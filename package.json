@@ -1,6 +1,6 @@
 {
   "name": "ZagoCare",
-  "version": "2.1.8",
+  "version": "2.1.9",
   "description": "Phần mềm desktop quản lý Zalo, Facebook & Telegram Đa tài khoản tích hợp CRM, ERP, POS, Workflow và AI Assistant giúp đội nhóm bán hàng, chăm sóc khách hàng và marketing vận hành tập trung trong một ứng dụng duy nhất.",
   "main": "dist-electron/electron/bootstrap.js",
   "scripts": {
@@ -16,7 +16,7 @@
     "production": "npm run build:bridge-e2ee && tsc -p tsconfig.electron.prod.json && node scripts/strip-console.js && npm run build:renderer && npm run rebuild:native && electron-builder --publish never"
   },
   "author": "Go Media Vietnam <info@gonetwork.vn>",
-  "homepage": "https://zagocare.gonetwork.vn",
+  "homepage": "https://gotek.asia",
   "license": "MIT",
   "dependencies": {
     "@ngrok/ngrok": "^1.7.0",

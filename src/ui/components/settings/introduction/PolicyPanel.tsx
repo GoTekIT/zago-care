@@ -61,7 +61,7 @@ export function PolicyPanel() {
         <SectionTitle>{tr('5. Sở hữu trí tuệ & Liên hệ')}</SectionTitle>
         <BulletList items={[
           tr('Zago Care và tài liệu liên quan được phát triển và vận hành bởi <strong class="text-foreground">Go Media Vietnam</strong>.'),
-          tr('Website chính thức: <strong class="text-foreground">https://gonetwork.vn</strong> · Trang sản phẩm: <strong class="text-foreground">https://zagocare.gonetwork.vn</strong>'),
+          tr('Website chính thức: <strong class="text-foreground">https://gotek.asia</strong> · Trang sản phẩm: <strong class="text-foreground">https://gotek.asia</strong>'),
           tr('Email hỗ trợ: <strong class="text-foreground">info@gonetwork.vn</strong>'),
         ]} />
         <button

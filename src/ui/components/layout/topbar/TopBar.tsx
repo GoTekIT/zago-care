@@ -1088,7 +1088,7 @@ export default function TopBar() {
               <button
                 onClick={() => {
                   setMoreOpen(false);
-                  ipc.shell?.openExternal('https://fb.com/deplaoapp');
+                  ipc.shell?.openExternal('https://gotek.asia');
                 }}
                 className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-foreground/80 hover:bg-muted hover:text-blue-400 transition-colors text-left"
               >

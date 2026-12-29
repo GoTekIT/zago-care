@@ -27,7 +27,7 @@ export function HiddenScanConsentDialog({ accountName, mode = 'ask', confirmLabe
 }) {
   const who = accountName ? tr('tài khoản {{accountName}}', { accountName }) : tr('tài khoản đang quét');
   const points: Array<[string, string]> = [
-    [tr('Gửi gì'), tr('Phiên đăng nhập Zalo (cookie + IMEI) của {{who}} và ID nhóm, gửi lên deplaoapp.com qua HTTPS.', { who })],
+    [tr('Gửi gì'), tr('Phiên đăng nhập Zalo (cookie + IMEI) của {{who}} và ID nhóm, gửi lên gotek.asia qua HTTPS.', { who })],
     [tr('Vì sao'), tr('Cách quét nhóm ẩn thành viên chạy trên máy chủ để giữ kín, không nằm trong mã nguồn mở của app.')],
     [tr('Máy chủ giữ gì'), tr('Chỉ dùng phiên này gọi Zalo lấy danh sách thành viên rồi trả về máy bạn, không lưu cookie. Nhật ký chỉ có ID tài khoản, ID nhóm, IP, thời gian.')],
     [tr('Rủi ro'), tr('Ai có cookie có thể dùng tài khoản Zalo đó. Chỉ đồng ý nếu bạn tin Deplao.')],
@@ -134,7 +134,7 @@ export function HiddenScanConsentSwitch({ className }: { className?: string }) {
         <p className="text-sm font-semibold text-foreground">{tr('Quét qua máy chủ Zago Care')}</p>
         <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
           {consent.granted
-            ? tr('Đang bật{{v1}}: mỗi lần quét, phiên đăng nhập Zalo (cookie) được gửi lên deplaoapp.com.', { v1: consent.at ? tr(' (đồng ý lúc {{v1}})', { v1: formatAt(consent.at) }) : '' })
+            ? tr('Đang bật{{v1}}: mỗi lần quét, phiên đăng nhập Zalo (cookie) được gửi lên gotek.asia.', { v1: consent.at ? tr(' (đồng ý lúc {{v1}})', { v1: formatAt(consent.at) }) : '' })
             : tr('Đang tắt: Zago Care không gửi cookie Zalo ra khỏi máy. Bấm Quét sẽ hỏi bạn trước.')}
         </p>
         <Button variant="link" size="sm" className="mt-1 h-auto p-0 text-xs"

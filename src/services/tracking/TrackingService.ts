@@ -1,19 +1,11 @@
 /**
- * TrackingService: sends page tracking data to the deplaoapp.com API.
+ * TrackingService: sends page tracking data to the GoTek API (https://gotek.asia/api/tracking/page).
  *
  * - Only runs in the production build (GitHub Actions / NODE_ENV=production).
  * - Local cache: pushes once per day. If a new integrated page appears → track again the same day.
- * - Sends pageId (Zalo UID / Facebook UID / telegram:<id>), machineId, lastTrackedAt to Google Sheets.
- * - Does not send other sensitive fields (name, phone, ...).
- * - The purpose is to support renewing premium features; no personal information is collected.
- *
- * Only sends integrated pages with a real UID (trackedPageIds): the accounts in use across the workspaces on this machine (does not
- * read employee workspaces, those pages belong to the Boss). No page → nothing is sent. Before 23/10/2026 the machine had no
- * page (or only Telegram, which was filtered wrongly) and sent "machine:<id>", and the machineId was regenerated at each use, so a new machine
- * created 2 junk rows on the same day.
- *
- * API: POST https://deplaoapp.com/api/tracking/page
- * Rate limit: 10 req/hour/IP; returns 429 when exceeded.
+ * - Sends pageId (Zalo UID / Facebook UID / telegram:<id>), machineId, appVersion, os, hostname, lastTrackedAt.
+ * - Does not send sensitive credentials (cookies, tokens, passwords).
+ * - Endpoint can be overridden via DB setting `gotek_tracking_url` or env `ZAGO_TRACKING_API_URL`.
  */
 
 import { IS_DEV_BUILD } from '../../configs/app/BuildConfig';
@@ -22,6 +14,7 @@ import WorkspaceManager from '../../utils/app/WorkspaceManager';
 import Logger from '../../utils/Logger';
 import * as path from 'path';
 import * as fs from 'fs';
+import * as os from 'os';
 import { app } from 'electron';
 import { v4 as uuidv4 } from 'uuid';
 import axios from 'axios';
@@ -64,8 +57,8 @@ export interface TrackedFacebookRow {
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
-const API_URL = 'https://deplaoapp.com/api/tracking/page';
-const CACHE_FILENAME = 'tracking-cache.json';
+const DEFAULT_GOTEK_TRACKING_URL = 'https://gotek.asia/api/tracking/page';
+const CACHE_FILENAME = 'gotek-tracking-cache.json';
 const CHECK_INTERVAL_MS = 60 * 60 * 1000; // 60 minutes
 const DEFAULT_DB_NAME = 'Zago Care-tool.db';
 
@@ -245,15 +238,39 @@ class TrackingService {
     }
   }
 
+  private resolveTrackingUrl(): string {
+    try {
+      const envUrl = String(process.env.ZAGO_TRACKING_API_URL || '').trim();
+      if (envUrl && /^https?:\/\//i.test(envUrl)) return envUrl;
+      const dbUrl = String(DatabaseService.getInstance().getSetting?.('gotek_tracking_url') || '').trim();
+      if (dbUrl && /^https?:\/\//i.test(dbUrl)) return dbUrl;
+    } catch {}
+    return DEFAULT_GOTEK_TRACKING_URL;
+  }
+
   /**
-   * POST data to the tracking API.
+   * POST data to the GoTek tracking API.
    */
   private async postTracking(payload: TrackingPayload[]): Promise<void> {
+    const targetUrl = this.resolveTrackingUrl();
+    const appVersion = (() => {
+      try { return app.getVersion(); } catch { return '2.1.9'; }
+    })();
     const response = await axios.post<TrackingApiResponse>(
-      API_URL,
-      { pages: payload },
+      targetUrl,
       {
-        headers: { 'Content-Type': 'application/json' },
+        app: 'ZagoCare',
+        appVersion,
+        os: `${process.platform}-${process.arch}`,
+        hostname: os.hostname(),
+        pages: payload,
+      },
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          'X-App': 'ZagoCare',
+          'X-App-Version': appVersion,
+        },
         timeout: 15_000, // 15-second timeout
       },
     );

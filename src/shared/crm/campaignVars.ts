@@ -19,22 +19,25 @@ export interface CampaignVars {
 }
 
 /** Every variable the campaign editor offers as a chip (one place so the chips and the help stay in sync). */
-export const CAMPAIGN_TEMPLATE_VARS = ['{name}', '{userId}', '{gender}', '{phone}'] as const;
+export const CAMPAIGN_TEMPLATE_VARS = ['{name}', '{gender}', '{anh_chi}', '{phone}', '{userId}'] as const;
 
-/** Zalo stores 0 = male, 1 = female (contacts.gender); anything else is unknown. */
+/**
+ * Zalo stores 0 = male, 1 = female (contacts.gender); anything else is unknown.
+ * Returns friendly Vietnamese salutation ("Anh" / "Chị" / "Anh/Chị") so bulk messages read naturally.
+ */
 export function genderText(gender: number | null | undefined): string {
-  if (gender === 0) return tr('Nam');
-  if (gender === 1) return tr('Nữ');
-  return '';
+  if (gender === 0) return tr('Anh');
+  if (gender === 1) return tr('Chị');
+  return tr('Anh/Chị');
 }
 
 /** Zalo user info gender ('male' | 'female' | 0/1) for the gender fallback of a profile already loaded. */
 export function genderTextFromProfile(gender: unknown): string {
   if (typeof gender === 'number') return genderText(gender);
   const value = String(gender ?? '').toLowerCase();
-  if (value === 'male' || value === 'nam') return tr('Nam');
-  if (value === 'female' || value === 'nữ' || value === 'nu') return tr('Nữ');
-  return '';
+  if (value === 'male' || value === 'nam' || value === 'anh') return tr('Anh');
+  if (value === 'female' || value === 'nữ' || value === 'nu' || value === 'chị' || value === 'chi') return tr('Chị');
+  return tr('Anh/Chị');
 }
 
 export interface CampaignPhoneSources {
@@ -64,12 +67,14 @@ export function recipientPhone(contactId: string | null | undefined, phone: stri
   return id.startsWith('phone:') ? id.slice(6).trim() : '';
 }
 
-/** Replace `{name}` / `{userId}` / `{gender}` / `{phone}` in one template. */
+/** Replace `{name}` / `{userId}` / `{gender}` / `{anh_chi}` / `{danh_xung}` / `{phone}` in one template. */
 export function substituteCampaignVars(template: string, vars: CampaignVars): string {
+  const salutation = vars.gender || tr('Anh/Chị');
   return (template || '')
     .replace(/\{name\}/g, vars.name || '')
     .replace(/\{userId\}/g, vars.userId || '')
-    .replace(/\{gender\}/g, vars.gender || '')
+    .replace(/\{gender\}/g, salutation)
+    .replace(/\{(?:anh_chi|danh_xung|salutation)\}/gi, salutation)
     .replace(/\{phone\}/g, vars.phone || '');
 }
 
@@ -77,6 +82,6 @@ export function substituteCampaignVars(template: string, vars: CampaignVars): st
 export const CAMPAIGN_PREVIEW_VARS: CampaignVars = {
   name: tr('Nguyễn Văn A'),
   userId: '0987654321',
-  gender: tr('Nam'),
+  gender: tr('Anh'),
   phone: '0987654321',
 };

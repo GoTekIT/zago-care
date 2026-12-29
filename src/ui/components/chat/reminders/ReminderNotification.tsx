@@ -115,7 +115,7 @@ export default function ReminderNotification({ data, onClose, onOpenThread }: Pr
         try {
           master.gain.cancelScheduledValues(ctx.currentTime);
           master.gain.setValueAtTime(0, ctx.currentTime);
-          ctx.close();
+          if (ctx.state !== 'closed') void ctx.close().catch(() => {});
         } catch {}
       }, totalSec * 1000 + 300);
 
@@ -124,7 +124,7 @@ export default function ReminderNotification({ data, onClose, onOpenThread }: Pr
         try {
           master.gain.cancelScheduledValues(ctx.currentTime);
           master.gain.setValueAtTime(0, ctx.currentTime);
-          ctx.close();
+          if (ctx.state !== 'closed') void ctx.close().catch(() => {});
         } catch {}
       };
     } catch {

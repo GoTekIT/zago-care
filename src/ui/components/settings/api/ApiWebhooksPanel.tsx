@@ -307,7 +307,7 @@ export function WebhookForm({ types, accounts, onCancel, onCreated }: {
           <input className={inputCls} value={name} maxLength={100} placeholder={tr('n8n đơn hàng')} onChange={e => setName(e.target.value)} />
         </Field>
         <Field label={tr('URL nhận')}>
-          <input className={`${inputCls} font-mono`} value={url} placeholder="https://n8n.example.com/webhook/deplao" onChange={e => setUrl(e.target.value)} />
+          <input className={`${inputCls} font-mono`} value={url} placeholder="https://n8n.example.com/webhook/zagocare" onChange={e => setUrl(e.target.value)} />
         </Field>
       </div>
       <div className="space-y-2">

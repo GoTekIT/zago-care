@@ -111,7 +111,7 @@ export function eventRoutes(deps: EventRouteDeps): RouteDef[] {
                 account_ids: s.array(s.id()).max(200).optional(),
                 secret: s.string().min(16).max(200).optional().describe(tr('Bỏ trống = Zago Care tự sinh')),
             }),
-            examples: { request: { name: 'CRM sync', url: 'https://crm.example.com/deplao', events: ['message.received', 'friend.request.received'] } },
+            examples: { request: { name: 'CRM sync', url: 'https://crm.example.com/zagocare', events: ['message.received', 'friend.request.received'] } },
             handler: ctx => {
                 checkAccounts(ctx, ctx.body.account_ids);
                 const { subscription, secret } = deps.webhooks.create({

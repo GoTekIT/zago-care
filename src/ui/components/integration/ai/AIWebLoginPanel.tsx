@@ -37,12 +37,6 @@ const CHANNEL_META: Record<AIChannelKey, { label: string; pill: string; bar: str
     facebook: { label: 'Facebook', pill: 'bg-indigo-500/15 text-indigo-400 border-indigo-500/30', bar: 'bg-indigo-500',  border: 'border-indigo-500/25', partition: 'persist:ai-web-fb' },
     telegram: { label: 'Telegram', pill: 'bg-sky-500/15 text-sky-400 border-sky-500/30',          bar: 'bg-sky-500',     border: 'border-sky-500/25', partition: 'persist:ai-web-tg' },
 };
-const WEB_PARTITIONS: Record<string, string> = {
-    claude:  'persist:ai-web-claude',
-    gemini:  'persist:ai-web-gemini',
-    codex:   'persist:ai-web-codex',
-    chatgpt: 'persist:ai-web-chatgpt',
-};
 
 interface WebSession {
     provider: 'claude' | 'gemini' | 'codex' | 'chatgpt';
@@ -75,11 +69,6 @@ const QUICK_API_PLATFORMS = [
     { id: 'deepseek',   label: 'DeepSeek API',                 defaultModel: 'deepseek-chat',    keyUrl: 'https://platform.deepseek.com/api_keys' },
     { id: 'openrouter', label: 'OpenRouter API',               defaultModel: 'openrouter/auto',  keyUrl: 'https://openrouter.ai/keys' },
 ];
-
-const CLEAN_WEBVIEW_UA = (typeof navigator !== 'undefined' ? navigator.userAgent : '')
-    .replace(/\s*Electron\/[^\s]+/gi, '')
-    .replace(/\s*ZagoCare\/[^\s]+/gi, '')
-    .trim() || 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36';
 
 const PROPOSAL_KIND_LABEL: Record<string, { label: string; tone: string }> = {
     quick_reply: { label: 'Tin nhắn nhanh', tone: 'bg-emerald-500/15 text-emerald-400' },
@@ -116,9 +105,8 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
     const [apiBaseUrl, setApiBaseUrl] = useState('');
     const [savingApi, setSavingApi] = useState(false);
 
-    // Inline cookie import & embedded non-popup login panel
+    // Inline cookie import panel
     const [cookieProvider, setCookieProvider] = useState<'claude' | 'gemini' | 'codex' | 'chatgpt' | null>(null);
-    const [embeddedProvider, setEmbeddedProvider] = useState<'claude' | 'gemini' | 'codex' | 'chatgpt' | null>(null);
     const [cookieText, setCookieText] = useState('');
     const [importingCookie, setImportingCookie] = useState(false);
     const [trainingNow, setTrainingNow] = useState(false);
@@ -224,24 +212,6 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                 }
             } else {
                 flash(res?.error || 'Hãy copy Cookie (JSON / cURL) hoặc API Key vào Clipboard rồi bấm lại.');
-            }
-        } finally {
-            setBusyProvider(null);
-        }
-    };
-
-    const handleSyncEmbeddedLogin = async (provider: 'claude' | 'gemini' | 'codex' | 'chatgpt') => {
-        if (!ipc.ai?.webSyncFromPartition) return;
-        setBusyProvider(provider);
-        try {
-            const res = await ipc.ai.webSyncFromPartition(provider);
-            await loadSessions();
-            if (res?.loggedIn) {
-                setEmbeddedProvider(null);
-                onAssistantSynced?.();
-                flash(`Đã xác nhận & đồng bộ ${PROVIDER_STYLE[provider].title} thành công (không mở popup)!`);
-            } else {
-                flash('Chưa thấy phiên đăng nhập trong khung nhúng. Vui lòng hoàn tất đăng nhập rồi bấm lại hoặc dùng Dán nhanh 1-Click.');
             }
         } finally {
             setBusyProvider(null);
@@ -771,14 +741,14 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                         </div>
                     </div>
 
-                    {/* Cách 3: Web Account Login */}
+                    {/* Cách 3: Web Account via External Browser + Cookie (NO embedded webview — avoids Google/Cloudflare blocks) */}
                     <div className="space-y-1">
                         <p className="text-xs font-semibold text-foreground flex items-center gap-1.5">
                             <GlobeIcon className="h-3.5 w-3.5 text-purple-500" />
-                            Cách 3: Đăng nhập Tài khoản Web (Không cần API · Không mở popup)
+                            Cách 3: Nạp phiên Web bằng Cookie (Mở trình duyệt thật · Không nhúng WebView)
                         </p>
                         <p className="text-[11px] text-muted-foreground">
-                            Bấm <strong className="text-foreground">Đăng nhập tại đây</strong> để mở khung đăng nhập ngay trong trang rồi bấm <strong className="text-foreground">Hoàn tất & Đồng bộ</strong>; hoặc copy Cookie/cURL từ trình duyệt rồi bấm <strong className="text-foreground">Dán nhanh</strong>. (Lưu ý: ChatGPT Web đôi khi bị Cloudflare giới hạn — nên thêm 1 API Key ở Cách 1 để AI tự dự phòng.)
+                            Không nhúng trình duyệt trong app để tránh lỗi chặn đăng nhập Google/Cloudflare. Bấm <strong className="text-foreground">Mở trình duyệt máy</strong> để đăng nhập trên Chrome/Safari, copy Cookie/cURL rồi bấm <strong className="text-foreground">Dán nhanh</strong>. (Khuyên dùng <strong className="text-foreground">Cách 1: API Key</strong> hoặc <strong className="text-foreground">Cách 2: CLI nhập mã code</strong> để chạy ổn định nhất.)
                         </p>
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
@@ -839,26 +809,22 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                             <>
                                                 <button
                                                     type="button"
-                                                    onClick={() => setEmbeddedProvider(embeddedProvider === s.provider ? null : s.provider)}
-                                                    title="Mở khung đăng nhập ngay trong trang (không mở cửa sổ popup rời)"
-                                                    className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-colors ${
-                                                        embeddedProvider === s.provider
-                                                            ? 'bg-purple-600 text-white'
-                                                            : 'bg-blue-600 hover:bg-blue-500 text-white'
-                                                    }`}
+                                                    disabled={isBusy}
+                                                    onClick={() => void handleQuickClipboardLogin(s.provider)}
+                                                    className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium disabled:opacity-50"
+                                                    title="Đọc Cookie JSON, lệnh cURL hoặc API Key trực tiếp từ Clipboard (1-click, không nhúng WebView)"
                                                 >
-                                                    <GlobeIcon className="h-3.5 w-3.5 shrink-0" />
-                                                    Đăng nhập tại đây
+                                                    <ClipboardIcon className="h-3.5 w-3.5 shrink-0" />
+                                                    {isBusy ? 'Đang nạp...' : 'Dán Cookie nhanh'}
                                                 </button>
                                                 <button
                                                     type="button"
-                                                    disabled={isBusy}
-                                                    onClick={() => void handleQuickClipboardLogin(s.provider)}
-                                                    className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-input text-muted-foreground hover:text-foreground hover:bg-muted text-[11px] font-medium disabled:opacity-50"
-                                                    title="Đọc Cookie JSON, lệnh cURL hoặc API Key trực tiếp từ Clipboard (1-click, không popup)"
+                                                    onClick={() => void ipc.ai?.webOpenExternal?.(s.provider)}
+                                                    title="Mở trang đăng nhập trên trình duyệt thật (Chrome / Safari / Edge)"
+                                                    className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-input text-muted-foreground hover:text-foreground hover:bg-muted text-[11px] font-medium"
                                                 >
-                                                    <ClipboardIcon className="h-3.5 w-3.5 shrink-0" />
-                                                    {isBusy ? 'Đang nạp...' : 'Dán nhanh'}
+                                                    <ExternalLinkIcon className="h-3.5 w-3.5 shrink-0" />
+                                                    Mở trình duyệt
                                                 </button>
                                                 <button
                                                     type="button"
@@ -959,64 +925,6 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                             );
                         })}
                     </div>
-
-                    {/* Inline Non-Popup Embedded Login View */}
-                    {embeddedProvider && (() => {
-                        const targetSession = sessions.find((s) => s.provider === embeddedProvider);
-                        if (!targetSession) return null;
-                        return (
-                            <div className="rounded-xl border border-purple-500/40 bg-background overflow-hidden">
-                                <div className="px-3.5 py-2 border-b border-border bg-muted/30 flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex items-center gap-2 text-xs">
-                                        <GlobeIcon className="h-3.5 w-3.5 text-purple-400" />
-                                        <span className="font-semibold text-foreground">Đăng nhập nhúng tại chỗ: {targetSession.label}</span>
-                                        <span className="text-[10px] text-muted-foreground">(Không mở cửa sổ popup rời)</span>
-                                    </div>
-                                    <div className="flex items-center gap-1.5">
-                                        <button
-                                            type="button"
-                                            onClick={() => void ipc.ai?.webOpenLogin?.(embeddedProvider)}
-                                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-input text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted"
-                                            title="Mở cửa sổ đăng nhập lớn (khuyên dùng nếu cần đăng nhập Google OAuth)"
-                                        >
-                                            <ExternalLinkIcon className="h-3 w-3" />
-                                            Cửa sổ lớn
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => void ipc.ai?.webOpenExternal?.(embeddedProvider)}
-                                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-input text-[11px] text-muted-foreground hover:text-foreground hover:bg-muted"
-                                        >
-                                            <GlobeIcon className="h-3 w-3" />
-                                            Trình duyệt máy
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => void handleSyncEmbeddedLogin(embeddedProvider)}
-                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
-                                        >
-                                            <CheckIcon className="h-3 w-3" />
-                                            Hoàn tất & Đồng bộ
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => setEmbeddedProvider(null)}
-                                            className="p-1 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
-                                        >
-                                            <CloseIcon className="h-3.5 w-3.5" />
-                                        </button>
-                                    </div>
-                                </div>
-                                {React.createElement('webview', {
-                                    src: targetSession.url,
-                                    partition: WEB_PARTITIONS[embeddedProvider] || 'persist:ai-web-chatgpt',
-                                    useragent: CLEAN_WEBVIEW_UA,
-                                    allowpopups: 'true',
-                                    style: { width: '100%', height: '480px', background: '#fff' },
-                                })}
-                            </div>
-                        );
-                    })()}
                 </div>
             ) : (
                 <div className="p-4 space-y-4">
