@@ -1050,7 +1050,7 @@ export function registerAIAssistantIpc(): void {
 
   ipcMain.handle('ai:cli:startBrowserLogin', async (_e, params: { provider: 'codex' | 'claude' | 'gemini' }) => {
     try {
-      return await AICliService.getInstance().startBrowserLogin(params.provider);
+      return await AICliService.getInstance().installAndBrowserLogin(params.provider);
     } catch (e: any) {
       return { success: false, provider: params.provider, error: e?.message || String(e) };
     }

@@ -1863,6 +1863,12 @@ app.whenReady().then(async () => {
     AIFollowupService.getInstance().start();
     AILeadScoringService.getInstance().start();
     GotekLeadWebhookService.getInstance().start();
+    // Auto-discover & activate any already-logged-in ChatGPT (Codex) / Claude / Gemini account on boot
+    try {
+      const AIAssistantService = require('../src/services/ai/AIAssistantService').default;
+      const autoRes = AIAssistantService.getInstance().autoConfigureSystemAI();
+      Logger.log(`[main] Auto-configured AI on startup: ${autoRes?.message || 'done'}`);
+    } catch {}
     try {
       const AIWebLoginService = require('../src/services/ai/AIWebLoginService').default;
       const webSvc = AIWebLoginService.getInstance();

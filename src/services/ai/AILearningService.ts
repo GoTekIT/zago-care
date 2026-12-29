@@ -44,9 +44,9 @@ const SILENT_TRAINING_STATE_KEY = 'ai_silent_training_state_v1';
 const SILENT_INTERVAL_MS = 2 * 60 * 1000;
 const BATCH_THREADS_PER_CHANNEL = 40;
 const TRAINING_CONCURRENCY = 4;
-const MESSAGES_WINDOW_PER_ACCOUNT = 50000;
-const CONTINUATION_DELAY_MS = 4000;
-const MAX_CONTINUATION_STREAK = 200;
+const MESSAGES_WINDOW_PER_ACCOUNT = 3000;
+const CONTINUATION_DELAY_MS = 10000;
+const MAX_CONTINUATION_STREAK = 60;
 const AI_CHANNELS: AIChannel[] = ['zalo', 'facebook', 'telegram'];
 
 interface SilentTrainingState {
@@ -565,8 +565,9 @@ class AILearningService {
             EventBroadcaster.emit('ai:trainingProgress', { stats });
             EventBroadcaster.emit('ai:learningUpdated', { stats });
 
-            // Continue fast bulk backlog sync until each channel reaches 100%
-            const hasMorePending = (stats.progress || []).some((p) => p.totalThreads > p.scannedThreads);
+            // Continue backlog sync ONLY when this cycle actually scanned pending threads
+            // (prevents hot infinite loop when scannedThreads === 0).
+            const hasMorePending = scannedThreads > 0 && (stats.progress || []).some((p) => p.totalThreads > p.scannedThreads);
             if (hasMorePending && this.isAutoLearnEnabled() && !automationsPausedAfterRestore() && this.continuationStreak < MAX_CONTINUATION_STREAK) {
                 this.continuationStreak++;
                 if (this.continuationTimer) clearTimeout(this.continuationTimer);

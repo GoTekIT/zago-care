@@ -1,4 +1,4 @@
-import { spawn, execFileSync, type ChildProcess } from 'child_process';
+import { spawn, type ChildProcess } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -152,7 +152,7 @@ function resolveBinary(bin: string): string {
     return '';
 }
 
-function detectCliLogin(provider: AICliProvider, binaryPath: string): { loggedIn: boolean; accountHint: string } {
+function detectCliLogin(provider: AICliProvider, _binaryPath: string): { loggedIn: boolean; accountHint: string } {
     const home = os.homedir();
     try {
         if (provider === 'codex') {
@@ -167,39 +167,20 @@ function detectCliLogin(provider: AICliProvider, binaryPath: string): { loggedIn
                     }
                 } catch {}
             }
-            if (binaryPath) {
-                try {
-                    const out = execFileSync(binaryPath, ['login', 'status'], {
-                        env: { ...process.env, PATH: buildAugmentedPath() },
-                        timeout: 3000,
-                        encoding: 'utf8',
-                        stdio: ['ignore', 'pipe', 'pipe'],
-                    });
-                    if (/logged in/i.test(out)) {
-                        return { loggedIn: true, accountHint: out.trim().slice(0, 80) };
-                    }
-                } catch {}
-            }
             return { loggedIn: false, accountHint: '' };
         }
 
         if (provider === 'claude') {
             const credPath = path.join(home, '.claude', '.credentials.json');
             if (fs.existsSync(credPath)) {
-                return { loggedIn: true, accountHint: 'Đã xác thực Claude Code' };
-            }
-            if (binaryPath) {
                 try {
-                    const out = execFileSync(binaryPath, ['auth', 'status'], {
-                        env: { ...process.env, PATH: buildAugmentedPath() },
-                        timeout: 3000,
-                        encoding: 'utf8',
-                        stdio: ['ignore', 'pipe', 'pipe'],
-                    });
-                    if (/loggedIn["']?\s*:\s*true|logged in|authenticated/i.test(out)) {
-                        return { loggedIn: true, accountHint: 'Đã xác thực Claude Code' };
+                    const raw = JSON.parse(fs.readFileSync(credPath, 'utf8'));
+                    if (raw?.claudeAiOauth?.accessToken || raw?.accessToken || raw?.oauthToken || Object.keys(raw || {}).length > 0) {
+                        return { loggedIn: true, accountHint: 'Đã xác thực Claude Account' };
                     }
-                } catch {}
+                } catch {
+                    return { loggedIn: true, accountHint: 'Đã xác thực Claude Account' };
+                }
             }
             return { loggedIn: false, accountHint: '' };
         }
@@ -207,12 +188,50 @@ function detectCliLogin(provider: AICliProvider, binaryPath: string): { loggedIn
         if (provider === 'gemini') {
             const oauthPath = path.join(home, '.gemini', 'oauth_creds.json');
             if (fs.existsSync(oauthPath)) {
-                return { loggedIn: true, accountHint: 'Đã xác thực Google Gemini CLI' };
+                try {
+                    const raw = JSON.parse(fs.readFileSync(oauthPath, 'utf8'));
+                    if (raw?.access_token || raw?.refresh_token) {
+                        return { loggedIn: true, accountHint: 'Đã xác thực Google Gemini' };
+                    }
+                } catch {
+                    return { loggedIn: true, accountHint: 'Đã xác thực Google Gemini' };
+                }
             }
             return { loggedIn: false, accountHint: '' };
         }
     } catch {}
     return { loggedIn: false, accountHint: '' };
+}
+
+function ensureGeminiOAuthSettings(): void {
+    try {
+        const geminiDir = path.join(os.homedir(), '.gemini');
+        if (!fs.existsSync(geminiDir)) fs.mkdirSync(geminiDir, { recursive: true });
+        const settingsPath = path.join(geminiDir, 'settings.json');
+        let settings: any = {};
+        if (fs.existsSync(settingsPath)) {
+            try {
+                settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) || {};
+            } catch {
+                settings = {};
+            }
+        }
+        if (!settings.security || typeof settings.security !== 'object') settings.security = {};
+        if (!settings.security.auth || typeof settings.security.auth !== 'object') settings.security.auth = {};
+        if (settings.security.auth.selectedType !== 'oauth-personal') {
+            settings.security.auth.selectedType = 'oauth-personal';
+            fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf8');
+        }
+    } catch {}
+}
+
+function openExternalSafe(url: string): void {
+    try {
+        const { shell } = require('electron');
+        if (shell && typeof shell.openExternal === 'function') {
+            void shell.openExternal(url);
+        }
+    } catch {}
 }
 
 function formatPromptFromMessages(messages: AIProviderMessage[]): string {
@@ -239,6 +258,9 @@ class AICliService {
     private activeAuthProcs = new Map<AICliProvider, ChildProcess>();
     /** Serialize CLI calls per provider so concurrent calls never collide on single-use OAuth refresh token rotation. */
     private providerQueues = new Map<AICliProvider, Promise<void>>();
+    /** Non-blocking cached login status for Claude on macOS Keychain (updated via async spawn, never execFileSync). */
+    private claudeKeychainLoggedIn: boolean | null = null;
+    private claudeCheckInFlight = false;
 
     public static getInstance(): AICliService {
         if (!AICliService.instance) {
@@ -247,12 +269,51 @@ class AICliService {
         return AICliService.instance;
     }
 
+    private refreshClaudeStatusAsync(binaryPath: string): void {
+        if (!binaryPath || this.claudeCheckInFlight) return;
+        this.claudeCheckInFlight = true;
+        try {
+            const p = spawn(binaryPath, ['auth', 'status'], {
+                env: { ...process.env, PATH: buildAugmentedPath(), NO_COLOR: '1' },
+                cwd: os.tmpdir(),
+                stdio: ['ignore', 'pipe', 'ignore'],
+            });
+            let out = '';
+            p.stdout?.on('data', (d) => { out += d.toString('utf8'); });
+            const timer = setTimeout(() => { try { p.kill(); } catch {} }, 4000);
+            timer.unref?.();
+            p.on('close', () => {
+                clearTimeout(timer);
+                this.claudeCheckInFlight = false;
+                const loggedIn = /"loggedIn"\s*:\s*true/i.test(out);
+                const prev = this.claudeKeychainLoggedIn;
+                this.claudeKeychainLoggedIn = loggedIn;
+                if (prev !== loggedIn && loggedIn) {
+                    EventBroadcaster.emit('ai:cliAuthUpdated', { provider: 'claude', status: 'connected' });
+                }
+            });
+            p.on('error', () => {
+                clearTimeout(timer);
+                this.claudeCheckInFlight = false;
+            });
+        } catch {
+            this.claudeCheckInFlight = false;
+        }
+    }
+
     public listCliStatuses(): AICliStatus[] {
         return (['codex', 'claude', 'gemini'] as AICliProvider[]).map((provider) => {
             const meta = CLI_META[provider];
             const binaryPath = resolveBinary(meta.bin);
             const installed = !!binaryPath;
-            const auth = installed ? detectCliLogin(provider, binaryPath) : { loggedIn: false, accountHint: '' };
+            let auth = installed ? detectCliLogin(provider, binaryPath) : { loggedIn: false, accountHint: '' };
+            if (provider === 'claude' && installed && !auth.loggedIn) {
+                if (this.claudeKeychainLoggedIn === null) {
+                    this.refreshClaudeStatusAsync(binaryPath);
+                } else if (this.claudeKeychainLoggedIn) {
+                    auth = { loggedIn: true, accountHint: 'Đã xác thực Claude Account' };
+                }
+            }
             return {
                 provider,
                 platformId: meta.platformId,
@@ -270,7 +331,7 @@ class AICliService {
         });
     }
 
-    /** Clear saved CLI auth credentials so the user can sign in cleanly without stale/revoked tokens. */
+    /** Clear saved CLI auth credentials cleanly without blocking the main thread. */
     public logout(provider: AICliProvider): { success: boolean; message: string } {
         try {
             this.activeAuthProcs.get(provider)?.kill();
@@ -280,21 +341,23 @@ class AICliService {
         const home = os.homedir();
         try {
             if (provider === 'codex') {
-                const binaryPath = resolveBinary('codex');
-                if (binaryPath) {
-                    try {
-                        execFileSync(binaryPath, ['logout'], {
-                            env: { ...process.env, PATH: buildAugmentedPath() },
-                            timeout: 5000,
-                            stdio: 'ignore',
-                        });
-                    } catch {}
-                }
                 const authPath = path.join(home, '.codex', 'auth.json');
                 if (fs.existsSync(authPath)) fs.unlinkSync(authPath);
             } else if (provider === 'claude') {
+                this.claudeKeychainLoggedIn = false;
                 const credPath = path.join(home, '.claude', '.credentials.json');
                 if (fs.existsSync(credPath)) fs.unlinkSync(credPath);
+                const binaryPath = resolveBinary('claude');
+                if (binaryPath) {
+                    try {
+                        const p = spawn(binaryPath, ['auth', 'logout'], {
+                            env: { ...process.env, PATH: buildAugmentedPath() },
+                            stdio: 'ignore',
+                            detached: true,
+                        });
+                        p.unref();
+                    } catch {}
+                }
             } else if (provider === 'gemini') {
                 const oauthPath = path.join(home, '.gemini', 'oauth_creds.json');
                 if (fs.existsSync(oauthPath)) fs.unlinkSync(oauthPath);
@@ -306,7 +369,76 @@ class AICliService {
         }
     }
 
-    /** 1-Click official browser OAuth login (Codex / Claude / Gemini CLI) — opens real browser, zero code typing! */
+    /** Auto-install official CLI if missing, then launch 1-click real-browser account OAuth (zero WebView). */
+    public async installAndBrowserLogin(provider: AICliProvider): Promise<DeviceAuthStartResult> {
+        const meta = CLI_META[provider];
+        let binaryPath = resolveBinary(meta.bin);
+
+        if (!binaryPath) {
+            const npmBin = resolveBinary('npm');
+            if (!npmBin) {
+                return {
+                    success: false,
+                    provider,
+                    error: `Máy chưa có Node.js/npm để tự cài công cụ đăng nhập ${meta.label}. Bạn có thể cài Node.js (nodejs.org) hoặc dùng "Đăng nhập Google / Email (OpenRouter)" không cần cài đặt.`,
+                };
+            }
+            const pkg = provider === 'codex'
+                ? '@openai/codex'
+                : provider === 'claude'
+                    ? '@anthropic-ai/claude-code'
+                    : '@google/gemini-cli';
+
+            EventBroadcaster.emit('ai:cliAuthUpdated', {
+                provider,
+                status: 'installing',
+                message: `Đang tự động cài đặt công cụ đăng nhập ${meta.label} (${pkg})... (khoảng 15–30 giây)`,
+            });
+            Logger.log(`[AICliService] Auto-installing ${pkg} via ${npmBin}...`);
+
+            const installResult = await new Promise<{ ok: boolean; err?: string }>((resolve) => {
+                const env = { ...process.env, PATH: buildAugmentedPath(), NO_COLOR: '1' };
+                const child = spawn(npmBin, ['install', '-g', pkg, '--no-audit', '--no-fund'], {
+                    env,
+                    cwd: os.tmpdir(),
+                    stdio: ['ignore', 'pipe', 'pipe'],
+                });
+                let errOut = '';
+                child.stderr?.on('data', (d) => { errOut += d.toString('utf8'); });
+                const timer = setTimeout(() => {
+                    try { child.kill(); } catch {}
+                    resolve({ ok: false, err: 'Quá thời gian cài đặt tự động (>120s).' });
+                }, 120_000);
+                child.on('error', (e) => { clearTimeout(timer); resolve({ ok: false, err: e.message }); });
+                child.on('close', (code) => {
+                    clearTimeout(timer);
+                    resolve(code === 0 ? { ok: true } : { ok: false, err: errOut.slice(-300) || `npm exit ${code}` });
+                });
+            });
+
+            if (!installResult.ok) {
+                EventBroadcaster.emit('ai:cliAuthUpdated', { provider, status: 'error', error: installResult.err });
+                return {
+                    success: false,
+                    provider,
+                    error: `Không thể tự cài ${pkg}: ${installResult.err}. Hãy thử chạy "${meta.installCmd}" hoặc dùng nút "Đăng nhập Google / Email (OpenRouter)".`,
+                };
+            }
+
+            binaryPath = resolveBinary(meta.bin);
+            if (!binaryPath) {
+                return {
+                    success: false,
+                    provider,
+                    error: `Đã cài ${pkg} nhưng chưa tìm thấy đường dẫn lệnh "${meta.bin}". Hãy khởi động lại Zago Care rồi bấm lại.`,
+                };
+            }
+        }
+
+        return await this.startBrowserLogin(provider);
+    }
+
+    /** 1-Click official browser OAuth login (ChatGPT / Claude / Google Gemini) — opens real browser, zero WebView, zero API Key! */
     public async startBrowserLogin(provider: AICliProvider): Promise<DeviceAuthStartResult> {
         const meta = CLI_META[provider];
         const binaryPath = resolveBinary(meta.bin);
@@ -314,19 +446,62 @@ class AICliService {
             return {
                 success: false,
                 provider,
-                error: `${meta.label} chưa được cài trên máy. Bạn có thể dùng "Đăng nhập nhanh Google/Email" hoặc dán API Key trực tiếp (15 giây).`,
+                error: `${meta.label} chưa được cài trên máy. Hãy bấm lại để Zago Care tự cài công cụ đăng nhập.`,
             };
         }
 
-        // Clear stale/revoked tokens before starting a fresh login
-        this.logout(provider);
+        // Stop any previous pending auth process for this provider (do NOT delete working credentials upfront!)
+        try {
+            this.activeAuthProcs.get(provider)?.kill();
+        } catch {}
+        this.activeAuthProcs.delete(provider);
 
-        const env = { ...process.env, PATH: buildAugmentedPath(), NO_COLOR: '1', FORCE_COLOR: '0' };
-        const args = provider === 'codex' ? ['login'] : provider === 'claude' ? ['auth', 'login'] : [];
+        if (provider === 'gemini') {
+            ensureGeminiOAuthSettings();
+        }
+
+        const env: NodeJS.ProcessEnv = {
+            ...process.env,
+            PATH: buildAugmentedPath(),
+            NO_COLOR: '1',
+            FORCE_COLOR: '0',
+            ...(provider === 'gemini'
+                ? {
+                    GEMINI_CLI_TRUST_WORKSPACE: 'true',
+                    GOOGLE_GENAI_USE_GCA: 'true',
+                }
+                : {}),
+        };
+        // Remove NO_BROWSER if inherited from environment so real browser opens cleanly
+        delete env.NO_BROWSER;
+
+        const args = provider === 'codex'
+            ? ['login']
+            : provider === 'claude'
+                ? ['auth', 'login', '--claudeai']
+                : ['--skip-trust', '-p', 'ok'];
+
+        // Record credential mtime before login so we can detect fresh login immediately even before CLI exits
+        const home = os.homedir();
+        const credFiles = provider === 'codex'
+            ? [path.join(home, '.codex', 'auth.json')]
+            : provider === 'claude'
+                ? [path.join(home, '.claude', '.credentials.json'), path.join(home, '.claude.json')]
+                : [path.join(home, '.gemini', 'oauth_creds.json')];
+        const initialMtimes = new Map<string, number>();
+        for (const f of credFiles) {
+            try {
+                if (fs.existsSync(f)) initialMtimes.set(f, fs.statSync(f).mtimeMs);
+            } catch {}
+        }
 
         return await new Promise<DeviceAuthStartResult>((resolve) => {
             let settled = false;
+            let completed = false;
+            let openedUrl = '';
+            let answeredGeminiConfirm = false;
             let buffer = '';
+
             const finish = (res: DeviceAuthStartResult) => {
                 if (settled) return;
                 settled = true;
@@ -336,61 +511,121 @@ class AICliService {
             const child = spawn(binaryPath, args, {
                 env,
                 cwd: os.tmpdir(),
-                stdio: ['ignore', 'pipe', 'pipe'],
+                stdio: ['pipe', 'pipe', 'pipe'],
             });
             this.activeAuthProcs.set(provider, child);
             EventBroadcaster.emit('ai:cliAuthUpdated', { provider, status: 'waiting' });
 
+            // Poll credential file every 1.5s so the UI switches to Connected immediately when OAuth callback saves tokens
+            const pollTimer = setInterval(() => {
+                if (completed) {
+                    clearInterval(pollTimer);
+                    return;
+                }
+                const changed = credFiles.some((f) => {
+                    try {
+                        if (!fs.existsSync(f)) return false;
+                        const prev = initialMtimes.get(f) || 0;
+                        return fs.statSync(f).mtimeMs > prev;
+                    } catch {
+                        return false;
+                    }
+                });
+                if (changed) {
+                    const auth = detectCliLogin(provider, binaryPath);
+                    if (auth.loggedIn) {
+                        completed = true;
+                        clearInterval(pollTimer);
+                        EventBroadcaster.emit('ai:cliAuthUpdated', { provider, status: 'connected' });
+                        finish({
+                            success: true,
+                            provider,
+                            verificationUrl: openedUrl || undefined,
+                            message: `Đăng nhập ${meta.label} thành công!`,
+                        });
+                    }
+                }
+            }, 1500);
+            pollTimer.unref?.();
+
             const onChunk = (chunk: Buffer) => {
-                buffer += chunk.toString('utf8');
+                const text = chunk.toString('utf8');
+                buffer += text;
                 const clean = buffer.replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '');
-                const urlMatch = clean.match(/https?:\/\/[^\s"'<>]+/i);
-                if (urlMatch && !settled) {
-                    const url = urlMatch[0].replace(/[.,;)]+$/, '');
-                    finish({
-                        success: true,
-                        provider,
-                        verificationUrl: url,
-                        message: `Đã mở trình duyệt đăng nhập ${meta.label}. Sau khi xác nhận, Zago Care sẽ tự động kết nối ngay!`,
-                    });
+
+                // Auto-confirm Gemini CLI's "Opening authentication page in your browser. Do you want to continue? [Y/n]:"
+                if (provider === 'gemini' && !answeredGeminiConfirm && /continue\?\s*\[Y\/n\]/i.test(clean)) {
+                    answeredGeminiConfirm = true;
+                    try {
+                        child.stdin?.write('y\n');
+                    } catch {}
+                }
+
+                // Extract ONLY real external https:// OAuth authorize URLs (NEVER match http://localhost:1455 callback server!)
+                const urls = clean.match(/https:\/\/[^\s"'<>]+/gi) || [];
+                const oauthUrl = urls.find((u) =>
+                    !/(localhost|127\.0\.0\.1)/i.test(u)
+                    && /(auth\.openai\.com|accounts\.google\.com|claude\.ai\/oauth|\/oauth\/|\/authorize\?)/i.test(u),
+                );
+                if (oauthUrl) {
+                    const normalized = oauthUrl.replace(/[.,;)]+$/, '');
+                    if (!openedUrl) {
+                        openedUrl = normalized;
+                    }
+                    if (!settled) {
+                        finish({
+                            success: true,
+                            provider,
+                            verificationUrl: normalized,
+                            message: `Đã mở trình duyệt đăng nhập ${meta.label}. Sau khi xác nhận, Zago Care sẽ tự động kết nối ngay!`,
+                        });
+                    }
                 }
             };
 
             child.stdout?.on('data', onChunk);
             child.stderr?.on('data', onChunk);
             child.on('error', (err) => {
+                clearInterval(pollTimer);
                 this.activeAuthProcs.delete(provider);
                 EventBroadcaster.emit('ai:cliAuthUpdated', { provider, status: 'error', error: err.message });
                 finish({ success: false, provider, error: err.message });
             });
             child.on('close', (code) => {
+                clearInterval(pollTimer);
                 this.activeAuthProcs.delete(provider);
+                if (completed) return;
                 const auth = detectCliLogin(provider, binaryPath);
                 if (code === 0 || auth.loggedIn) {
+                    completed = true;
+                    if (provider === 'claude') this.claudeKeychainLoggedIn = true;
                     EventBroadcaster.emit('ai:cliAuthUpdated', { provider, status: 'connected' });
                     finish({ success: true, provider, message: `Đăng nhập ${meta.label} thành công!` });
                 } else {
                     const clean = buffer.replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '').trim();
-                    EventBroadcaster.emit('ai:cliAuthUpdated', { provider, status: 'error', error: clean || 'Đăng nhập chưa hoàn tất.' });
-                    finish({ success: false, provider, error: clean || `Đăng nhập ${meta.label} chưa hoàn tất.` });
+                    const shortErr = clean.split('\n').filter(Boolean).slice(-3).join(' · ').slice(0, 260);
+                    EventBroadcaster.emit('ai:cliAuthUpdated', { provider, status: 'error', error: shortErr || 'Đăng nhập chưa hoàn tất.' });
+                    finish({ success: false, provider, error: shortErr || `Đăng nhập ${meta.label} chưa hoàn tất.` });
                 }
             });
 
             // Auto-kill after 5 minutes if user abandons browser tab
             const bgTimeout = setTimeout(() => {
+                clearInterval(pollTimer);
                 try { child.kill(); } catch {}
                 this.activeAuthProcs.delete(provider);
             }, 5 * 60_000);
             bgTimeout.unref?.();
 
-            // Resolve quickly after 2.5s so UI shows "waiting in browser" smoothly even if CLI opened browser silently
+            // Resolve quickly after 3s so UI shows "waiting in browser" smoothly when CLI opens browser silently
             setTimeout(() => {
                 finish({
                     success: true,
                     provider,
+                    verificationUrl: openedUrl || undefined,
                     message: `Đã mở trình duyệt đăng nhập ${meta.label}. Hoàn tất trên trình duyệt để tự động kích hoạt!`,
                 });
-            }, 2500);
+            }, 3000);
         });
     }
 
@@ -572,7 +807,18 @@ class AICliService {
         }
 
         const prompt = formatPromptFromMessages(messages);
-        const env = { ...process.env, PATH: buildAugmentedPath(), NO_COLOR: '1', FORCE_COLOR: '0' };
+        const env: NodeJS.ProcessEnv = {
+            ...process.env,
+            PATH: buildAugmentedPath(),
+            NO_COLOR: '1',
+            FORCE_COLOR: '0',
+            ...(provider === 'gemini'
+                ? {
+                    GEMINI_CLI_TRUST_WORKSPACE: 'true',
+                    GOOGLE_GENAI_USE_GCA: 'true',
+                }
+                : {}),
+        };
         const cleanModel = model && model !== 'auto' ? model.trim() : '';
 
         let args: string[] = [];
@@ -585,7 +831,7 @@ class AICliService {
             args = ['-p', '--output-format', 'json'];
             if (cleanModel) args.push('--model', cleanModel);
         } else {
-            args = ['-p', prompt];
+            args = ['--skip-trust', '-p', prompt];
             if (cleanModel) args.push('-m', cleanModel);
         }
 

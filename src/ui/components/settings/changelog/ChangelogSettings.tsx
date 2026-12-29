@@ -20,6 +20,33 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.2.1',
+    date: '12/2026',
+    type: 'patch',
+    highlights: [
+      tr('**Tách riêng hoàn toàn "Đăng nhập Tài khoản AI" & "Kết nối API Key"**: Giao diện AI Hub chia rõ 3 tab độc lập (`Đăng nhập Tài khoản AI`, `Kết nối API Key (Riêng)`, `AI Tự học & Lịch sử Log`) — không mở WebView, không trộn lẫn nút API Key.'),
+      tr('**Tự nhận diện tài khoản AI sẵn có ngay khi mở app**: Tự động nhận diện tài khoản **ChatGPT**, **Google Gemini**, **Claude** đã đăng nhập trên máy, tự cài công cụ chính chủ nếu máy chưa có và mở thẳng trình duyệt thật (OAuth) để đăng nhập 1 chạm.'),
+      tr('**Hết đơ ứng dụng & sửa triệt để lỗi đăng nhập AI**: Loại bỏ tình trạng đóng băng luồng chính do vòng lặp tự học AI và lời gọi đồng bộ, sửa lỗi mở nhầm `http://localhost:1455/ Not Found` khi đăng nhập ChatGPT và lỗi `Invalid Date` trên thanh trạng thái.'),
+    ],
+    changes: [
+      {
+        category: 'improved',
+        items: [
+          tr('Tách riêng 4 thẻ đăng nhập tài khoản gốc qua trình duyệt thật (**Tài khoản ChatGPT**, **Tài khoản Google Gemini**, **Tài khoản Claude**, **OpenRouter Google/Email**) khỏi khu vực nhập API Key.'),
+          tr('Tự động đồng bộ & kích hoạt tài khoản AI sẵn có khi khởi động Zago Care, đồng thời tự chạy tiến trình AI tự học ngầm mượt mà (<1 giây/chu kỳ).'),
+        ],
+      },
+      {
+        category: 'fixed',
+        items: [
+          tr('Sửa lỗi mở nhầm `http://localhost:1455/ Not Found` thay vì trang xác thực chính `https://auth.openai.com/...` khi bấm đăng nhập ChatGPT.'),
+          tr('Sửa lỗi luồng đăng nhập **Google Gemini** (`--skip-trust`, `GOOGLE_GENAI_USE_GCA=true`, tự xác nhận `[Y/n]` mở trình duyệt và tự phát hiện `oauth_creds.json`).'),
+          tr('Sửa vòng lặp quét tài khoản vô hạn, bỏ toàn bộ `execFileSync` chặn luồng chính, chặn vòng lặp tự học AI khi không còn hội thoại chờ và sửa hiển thị `Invalid Date`.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.2.0',
     date: '12/2026',
     type: 'minor',
