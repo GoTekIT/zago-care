@@ -21,6 +21,7 @@ import * as path from 'path';
 import type { SyncedConversation, SyncProgress } from 'zca-js';
 import Logger from '../../../utils/Logger';
 import { V2_DEVICE } from './syncV2Converter';
+import { loadZProtoCompat, patchZcaZProtoLoader } from './zprotoCompat';
 
 const UNLIMITED = 2147483647;
 const DEFAULT_BATCH_QUERIES = 12;
@@ -45,19 +46,18 @@ let cachedInternals: ZcaSyncInternals | null | undefined;
 function loadZcaSyncInternals(): ZcaSyncInternals | null {
     if (cachedInternals !== undefined) return cachedInternals;
     try {
+        // Ensure zca-js's own zproto loader is also patched with __wbindgen_error_new support
+        patchZcaZProtoLoader();
         const zcaEntry = require.resolve('zca-js');
         const cjsDir = path.dirname(zcaEntry);
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         const sessionMod = require(path.join(cjsDir, 'sync', 'session.cjs'));
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         const protoMod = require(path.join(cjsDir, 'sync', 'proto.cjs'));
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const zprotoMod = require(path.join(cjsDir, 'sync', 'zproto.cjs'));
         if (
             typeof sessionMod?.runSyncSession === 'function'
             && typeof protoMod?.decodeConversationChunk === 'function'
             && typeof protoMod?.decodeMessageChunk === 'function'
-            && typeof zprotoMod?.loadZProto === 'function'
         ) {
             cachedInternals = {
                 runSyncSession: sessionMod.runSyncSession,
@@ -65,7 +65,7 @@ function loadZcaSyncInternals(): ZcaSyncInternals | null {
                 decodeConversationChunk: protoMod.decodeConversationChunk,
                 decodeMessageChunk: protoMod.decodeMessageChunk,
                 SyncConversationType: protoMod.SyncConversationType,
-                loadZProto: zprotoMod.loadZProto,
+                loadZProto: loadZProtoCompat,
             };
             return cachedInternals;
         }

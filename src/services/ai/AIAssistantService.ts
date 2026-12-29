@@ -1147,6 +1147,30 @@ VÍ DỤ ĐẦU RA ĐÚNG:
     if (!quota.autoFailoverOnQuota) {
       this.saveUsageQuotaConfig({ autoFailoverOnQuota: true });
     }
+
+    // Auto-discover any already-logged-in official local CLI (Codex / Claude / Gemini) so users
+    // never get stuck on a Cloudflare-challenged Web AI session.
+    try {
+      const cliStatuses = AICliService.getInstance().listCliStatuses();
+      const existingAll = this.listAssistants();
+      for (const st of cliStatuses) {
+        if (!st.installed || !st.loggedIn) continue;
+        const already = existingAll.find((a) => a.platform === st.platformId);
+        if (!already) {
+          this.saveAssistant({
+            name: st.label,
+            platform: st.platformId as any,
+            model: st.defaultModel || 'auto',
+            apiKey: 'cli-local',
+            enabled: true,
+            isDefault: existingAll.every((a) => String(a.platform || '').startsWith('web_')),
+            maxTokens: 2048,
+            temperature: 0.7,
+          });
+        }
+      }
+    } catch {}
+
     const enabled = this.listAssistants().filter((a) => a.enabled);
     if (enabled.length === 0) {
       return {

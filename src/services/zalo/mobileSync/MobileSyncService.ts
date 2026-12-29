@@ -53,6 +53,7 @@ import {
 } from './mobileMessageConverter';
 import { convertSyncedConversation, V2_DEVICE, V2_DEVICE_NAME, v2Failure } from './syncV2Converter';
 import { isStreamingSyncV2Supported, runStreamingSyncV2 } from './syncV2Stream';
+import { patchZcaZProtoLoader } from './zprotoCompat';
 import { tr, appLocale } from '../../../shared/i18n';
 
 export const MOBILE_SYNC_EVENT = 'event:mobileSync';
@@ -226,6 +227,8 @@ class MobileSyncService {
     // ─── Sync v2 (zca-js syncMessages) ─────────────────────────────────────────
 
     private startV2(zaloId: string, api: any, fromTs: number | null, toTs: number | null): { success: boolean; status?: MobileSyncStatus } {
+        // Patch zca-js's libzproto loader so Zalo's newer wbg.__wbindgen_error_new WASM import succeeds
+        patchZcaZProtoLoader();
         const now = Date.now();
         const session: SyncSession = {
             zaloId,

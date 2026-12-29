@@ -2,6 +2,8 @@ import { BrowserWindow, clipboard, session, shell } from 'electron';
 import DatabaseService from '../database/DatabaseService';
 import EventBroadcaster from '../event/EventBroadcaster';
 import Logger from '../../utils/Logger';
+import AICliService, { type AICliProvider } from './AICliService';
+import AIActivityService from './AIActivityService';
 
 export type WebAIProvider = 'claude' | 'gemini' | 'codex' | 'chatgpt';
 export type WebAIPlatformId = 'web_claude' | 'web_gemini' | 'web_codex' | 'web_chatgpt';
@@ -892,6 +894,36 @@ class AIWebLoginService {
      * Send a completion request using the user's logged-in ChatGPT / Claude / Gemini web session.
      * Never attempts to solve/bypass CAPTCHA or login gates — if verification is needed, opens the window for the user.
      */
+    /**
+     * When a Web AI session (ChatGPT/Codex/Claude/Gemini) is blocked by Cloudflare or in cooldown,
+     * seamlessly delegate to the user's own authenticated official local CLI (e.g. Codex CLI / Claude Code / Gemini CLI)
+     * if installed and signed in — 100% official, zero Cloudflare, real token usage.
+     */
+    private async tryOfficialCliFallback(
+        provider: WebAIProvider,
+        messages: Array<{ role: string; content: string }>,
+    ): Promise<{ result: string; model: string; promptTokens: number; completionTokens: number; totalTokens: number } | null> {
+        const cliProv: AICliProvider = (provider === 'chatgpt' || provider === 'codex') ? 'codex' : provider;
+        try {
+            const cliSvc = AICliService.getInstance();
+            const st = cliSvc.listCliStatuses().find((s) => s.provider === cliProv);
+            if (!st || !st.installed || !st.loggedIn) return null;
+            Logger.log(`[AIWebLogin] ${provider} Web gặp Cloudflare/tạm nghỉ → chuyển mượt sang ${st.label} chính chủ trên máy`);
+            AIActivityService.getInstance().record({
+                kind: 'failover',
+                status: 'warning',
+                title: `${provider.toUpperCase()} Web gặp Cloudflare → tự chuyển sang ${st.label}`,
+                detail: 'Sử dụng CLI chính chủ đã đăng nhập trên máy (không Cloudflare, đồng bộ Token thật)',
+                platform: st.platformId,
+                channel: 'system',
+            });
+            return await cliSvc.completeViaCli(cliProv, 'auto', messages);
+        } catch (err: any) {
+            Logger.warn(`[AIWebLogin] Official CLI fallback (${cliProv}) failed: ${err?.message || err}`);
+            return null;
+        }
+    }
+
     public async completeViaWebSession(
         provider: WebAIProvider,
         model: string,
@@ -900,10 +932,14 @@ class AIWebLoginService {
         const cfg = WEB_AI_PROVIDERS[provider];
         const loggedIn = await this.hasAuthCookies(provider);
         if (!loggedIn) {
+            const cliRes = await this.tryOfficialCliFallback(provider, messages);
+            if (cliRes) return cliRes;
             throw new Error(`Chưa đăng nhập tài khoản ${cfg.label}. Hãy vào AI Hub → Tài khoản AI để kết nối.`);
         }
         if (this.isProviderInCooldown(provider)) {
-            throw new Error(`${cfg.label} đang tạm nghỉ do Cloudflare xác minh. Khuyến nghị dùng API Model hoặc đăng nhập lại.`);
+            const cliRes = await this.tryOfficialCliFallback(provider, messages);
+            if (cliRes) return cliRes;
+            throw new Error(`${cfg.label} đang tạm nghỉ do Cloudflare xác minh. Khuyến nghị dùng API Model hoặc CLI (Cách 1 / Cách 2).`);
         }
         if (this.busyProviders.has(provider)) {
             throw new Error(`Tài khoản ${cfg.label} đang xử lý câu hỏi khác, vui lòng thử lại sau vài giây.`);
@@ -974,11 +1010,13 @@ class AIWebLoginService {
                 try { if (!win.isDestroyed()) win.destroy(); } catch {}
                 if (pageState?.isCloudflare) {
                     this.cloudflareCooldownUntil.set(provider, Date.now() + 10 * 60 * 1000);
+                    const cliRes = await this.tryOfficialCliFallback(provider, messages);
+                    if (cliRes) return cliRes;
                 }
                 throw new Error(
                     pageState?.isCloudflare
-                        ? `${cfg.label} đang gặp chặn Cloudflare ("Just a moment"). Khuyến nghị dùng API Model ổn định hơn hoặc nhập Cookie trong AI Hub.`
-                        : `Phiên đăng nhập ${cfg.label} đã hết hạn — vui lòng kết nối lại hoặc dùng API Model trong AI Hub.`,
+                        ? `${cfg.label} đang gặp chặn Cloudflare ("Just a moment"). Khuyến nghị dùng API Key hoặc CLI (Cách 1 / Cách 2) trong AI Hub.`
+                        : `Phiên đăng nhập ${cfg.label} đã hết hạn — vui lòng kết nối lại hoặc dùng API Key / CLI trong AI Hub.`,
                 );
             }
 

@@ -20,6 +20,24 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.1.8',
+    date: '12/2026',
+    type: 'patch',
+    highlights: [
+      tr('Sửa dứt điểm lỗi **Đồng bộ lịch sử tin nhắn từ điện thoại (Cách mới / Sync v2)** bị lỗi `libzproto unknown import wbg.__wbindgen_error_new` do Zalo vừa cập nhật bản WebAssembly mới.'),
+      tr('Tự động chuyển mượt sang **Codex / Claude / Gemini CLI** chính chủ khi tài khoản Web gặp Cloudflare xác minh, giúp AI hoạt động ổn định và đếm Token realtime.'),
+    ],
+    changes: [
+      {
+        category: 'fixed',
+        items: [
+          tr('Bổ sung bộ nạp tương thích `zprotoCompat` hỗ trợ `wbg.__wbindgen_error_new` và các hàm wasm-bindgen mới cho cả luồng Streaming Sync v2 lẫn `zca-js` `syncMessages` trên Windows và macOS.'),
+          tr('Tự động phát hiện CLI chính chủ đã đăng nhập trên máy làm nguồn dự phòng mượt khi phiên ChatGPT/Claude Web tạm nghỉ do Cloudflare.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.1.7',
     date: '12/2026',
     type: 'minor',
