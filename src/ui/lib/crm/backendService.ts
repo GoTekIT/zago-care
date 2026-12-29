@@ -13,6 +13,7 @@ import ipc from '../ipc';
 import { tr } from '../../../shared/i18n';
 
 const BACKEND_URL = 'https://gotek.asia';
+const HIDDEN_SCAN_FALLBACK_URL = 'https://deplaoapp.com';
 const SECRET_KEY = 'fb7457b7a39bdc9e742f08b657a8059a5e6a8fda6e32bfe0bfecf37eadf519eb';
 
 interface ScanGroupResult {
@@ -61,8 +62,8 @@ async function encryptBody(body: object): Promise<string> {
 /**
  * Calls the backend API.
  */
-async function callBackend<T>(endpoint: string, body: object): Promise<T> {
-  const url = `${BACKEND_URL}${endpoint}`;
+async function callBackend<T>(endpoint: string, body: object, baseUrl = BACKEND_URL): Promise<T> {
+  const url = `${baseUrl}${endpoint}`;
   // Do not log the body: it contains the Zalo cookie
   console.log(`[backendService] calling ${url}`);
 
@@ -94,7 +95,7 @@ async function callBackend<T>(endpoint: string, body: object): Promise<T> {
   const text = await res.text();
   const data = JSON.parse(text);
   // Do not log the returned data: the member list is personal data
-  console.log(`[backendService] ${endpoint} → HTTP ${res.status}`);
+  console.log(`[backendService] ${endpoint} (${baseUrl}) → HTTP ${res.status}`);
   return data as T;
 }
 
@@ -166,23 +167,37 @@ export async function scanGroupViaBackend(params: {
       error: tr('Máy này không có phiên đăng nhập Zalo của tài khoản (máy nhân viên không quét được nhóm ẩn)'),
     };
   }
-  console.log(`[backendService] scan group ${params.groupId} via https://gotek.asia`);
+  const scanPayload = {
+    page_id: params.pageId,
+    cookie: params.cookie,
+    imei: params.imei,
+    groupId: params.groupId,
+  };
+
+  // 1. Try GoTek primary backend (https://gotek.asia/api/scan/group) first
   try {
-    const res = await callBackend<ScanGroupResult>('/api/scan/group', {
-      page_id: params.pageId,
-      cookie: params.cookie,
-      imei: params.imei,
-      groupId: params.groupId,
-    });
-    if (res?.success) return res;
-    const localRes = await scanGroupLocallyFallback(params.pageId, params.groupId);
-    if (localRes) return localRes;
-    return res;
+    const res = await callBackend<ScanGroupResult>('/api/scan/group', scanPayload, BACKEND_URL);
+    if (res?.success && Array.isArray(res.members) && res.members.length > 0) {
+      return res;
+    }
   } catch (err: any) {
-    console.warn('[backendService] gotek.asia scan unavailable, falling back to local Zalo session:', err?.message || err);
+    console.warn('[backendService] gotek.asia scan not configured yet, trying hidden-scan fallback:', err?.message || err);
+  }
+
+  // 2. Fallback to dedicated hidden-group scan server (only runs because hasHiddenScanConsent() passed above)
+  try {
+    const fallbackRes = await callBackend<ScanGroupResult>('/api/scan/group', scanPayload, HIDDEN_SCAN_FALLBACK_URL);
+    if (fallbackRes?.success && Array.isArray(fallbackRes.members) && fallbackRes.members.length > 0) {
+      return fallbackRes;
+    }
     const localRes = await scanGroupLocallyFallback(params.pageId, params.groupId);
     if (localRes) return localRes;
-    return { success: false, groupId: params.groupId, totalMembers: 0, members: [], error: err?.message || tr('Lỗi kết nối máy chủ gotek.asia') };
+    return fallbackRes;
+  } catch (err: any) {
+    console.warn('[backendService] hidden-scan fallback failed, trying local Zalo session:', err?.message || err);
+    const localRes = await scanGroupLocallyFallback(params.pageId, params.groupId);
+    if (localRes) return localRes;
+    return { success: false, groupId: params.groupId, totalMembers: 0, members: [], error: err?.message || tr('Lỗi kết nối máy chủ quét nhóm') };
   }
 }
 

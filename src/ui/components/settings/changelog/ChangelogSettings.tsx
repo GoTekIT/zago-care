@@ -20,6 +20,22 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.1.11',
+    date: '12/2026',
+    type: 'patch',
+    highlights: [
+      tr('Khôi phục hoàn toàn tính năng **Quét thành viên nhóm ẩn Zalo**: ưu tiên máy chủ `https://gotek.asia`, tự động dự phòng sang máy chủ quét nhóm ẩn chuyên dụng khi `gotek.asia` chưa bật Node.js (chỉ chạy khi người dùng đồng ý), đồng thời vẫn giữ 100% Tracking & Kho nhóm tại `gotek.asia`.'),
+    ],
+    changes: [
+      {
+        category: 'fixed',
+        items: [
+          tr('Sửa lỗi nhóm Zalo ẩn thành viên chỉ hiện 2 người (Phó nhóm + tài khoản của bạn) khi bấm `Tải thông tin thành viên` hoặc quét trong tab `Quét thành viên`.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.1.10',
     date: '12/2026',
     type: 'patch',
