@@ -207,9 +207,11 @@ export function instantiateZProtoWasm(bytes: Uint8Array): ZProtoInstance {
         },
     };
 
-    const module = new WebAssembly.Module(bytes);
-    const imports: WebAssembly.Imports = {};
-    for (const entry of WebAssembly.Module.imports(module)) {
+    const WA = (globalThis as any).WebAssembly;
+    if (!WA) throw new Error('libzproto: WebAssembly runtime is not available');
+    const module = new WA.Module(bytes);
+    const imports: Record<string, Record<string, any>> = {};
+    for (const entry of WA.Module.imports(module)) {
         if (entry.kind !== 'function') {
             throw new Error(`libzproto unexpected import ${entry.module}.${entry.name}`);
         }
@@ -219,10 +221,10 @@ export function instantiateZProtoWasm(bytes: Uint8Array): ZProtoInstance {
             throw new Error(`libzproto unknown import ${entry.module}.${entry.name}`);
         }
         if (!imports[entry.module]) imports[entry.module] = {};
-        (imports[entry.module] as Record<string, any>)[entry.name] = impl;
+        imports[entry.module][entry.name] = impl;
     }
 
-    wasm = new WebAssembly.Instance(module, imports).exports;
+    wasm = new WA.Instance(module, imports).exports;
     for (const name of REQUIRED_EXPORTS) {
         if (!(name in wasm)) {
             throw new Error(`libzproto missing export ${name}`);
