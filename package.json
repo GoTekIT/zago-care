@@ -1,6 +1,6 @@
 {
   "name": "ZagoCare",
-  "version": "2.1.11",
+  "version": "2.1.12",
   "description": "Phần mềm desktop quản lý Zalo, Facebook & Telegram Đa tài khoản tích hợp CRM, ERP, POS, Workflow và AI Assistant giúp đội nhóm bán hàng, chăm sóc khách hàng và marketing vận hành tập trung trong một ứng dụng duy nhất.",
   "main": "dist-electron/electron/bootstrap.js",
   "scripts": {
@@ -37,6 +37,7 @@
     "jsonwebtoken": "^9.0.3",
     "localtunnel": "^2.0.2",
     "lottie-web": "^5.13.0",
+    "lucide-react": "^1.96.0",
     "mqtt": "^5.15.1",
     "node-cron": "^4.2.1",
     "node-fetch": "^2.7.0",

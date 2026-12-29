@@ -91,9 +91,16 @@ export function instantiateZProtoWasm(bytes: Uint8Array): ZProtoInstance {
     const getString = (ptr: number, len: number) =>
         textDecoder.decode(memU8().subarray(ptr >>> 0, (ptr >>> 0) + len));
 
+    // Dynamically resolve wasm-bindgen allocator/exception exports by parameter count (arity),
+    // because newer wasm-bindgen builds (like Zalo's latest libzproto) reorder __wbindgen_export_0..3:
+    //   arity 1 = exn_store(idx), arity 2 = malloc(size, align), arity 3 = free(ptr, size, align), arity 4 = realloc
+    let exnStoreFn: (idx: number) => void;
+    let mallocFn: (size: number, align: number) => number;
+    let freeFn: (ptr: number, size: number, align: number) => void;
+
     let lastLength = 0;
     const passBytes = (data: Uint8Array): number => {
-        const ptr = wasm.__wbindgen_export_2(data.length, 1) >>> 0;
+        const ptr = mallocFn(data.length, 1) >>> 0;
         memU8().set(data, ptr);
         lastLength = data.length;
         return ptr;
@@ -104,7 +111,7 @@ export function instantiateZProtoWasm(bytes: Uint8Array): ZProtoInstance {
         try {
             return fn();
         } catch (error) {
-            wasm.__wbindgen_export_0(addHeapObject(error));
+            exnStoreFn(addHeapObject(error));
             return undefined;
         }
     };
@@ -136,7 +143,7 @@ export function instantiateZProtoWasm(bytes: Uint8Array): ZProtoInstance {
             try {
                 lastPanic = getString(ptr, len);
             } finally {
-                wasm.__wbindgen_export_1(ptr, len, 1);
+                freeFn(ptr, len, 1);
             }
         },
         __wbg_getRandomValues: (a: number, b: number) =>
@@ -231,6 +238,13 @@ export function instantiateZProtoWasm(bytes: Uint8Array): ZProtoInstance {
         }
     }
 
+    // Bind exn_store (arity 1), malloc (arity 2), free (arity 3) dynamically
+    const exportFns = [wasm.__wbindgen_export_0, wasm.__wbindgen_export_1, wasm.__wbindgen_export_2, wasm.__wbindgen_export_3]
+        .filter((f): f is (...args: any[]) => any => typeof f === 'function');
+    exnStoreFn = exportFns.find((f) => f.length === 1) || wasm.__wbindgen_export_0;
+    mallocFn = exportFns.find((f) => f.length === 2) || wasm.__wbindgen_export_2;
+    freeFn = exportFns.find((f) => f.length === 3) || wasm.__wbindgen_export_1;
+
     const callForPointer = (fn: (retPtr: number) => void): number => {
         const retPtr = wasm.__wbindgen_add_to_stack_pointer(-16);
         try {
@@ -282,7 +296,11 @@ export function instantiateZProtoWasm(bytes: Uint8Array): ZProtoInstance {
                 const l2 = lastLength;
                 const p3 = passBytes(ephemeralPrivateKey);
                 const l3 = lastLength;
-                wasm.zprotoSync2DecryptMetadata(ret, p0, l0, p1, l1, p2, l2, p3, l3, 0, 0);
+                if (wasm.zprotoSync2DecryptMetadata.length >= 13) {
+                    wasm.zprotoSync2DecryptMetadata(ret, p0, l0, p1, l1, p2, l2, p3, l3, 0, 0, 0, 0);
+                } else {
+                    wasm.zprotoSync2DecryptMetadata(ret, p0, l0, p1, l1, p2, l2, p3, l3, 0, 0);
+                }
             });
             try {
                 return {

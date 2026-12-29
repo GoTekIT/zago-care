@@ -6,6 +6,7 @@ import KnowledgeRagService from '../../../src/services/ai/KnowledgeRagService';
 import AIWebLoginService, { type WebAIProvider } from '../../../src/services/ai/AIWebLoginService';
 import AICliService from '../../../src/services/ai/AICliService';
 import AIActivityService from '../../../src/services/ai/AIActivityService';
+import AIOAuthService from '../../../src/services/ai/AIOAuthService';
 import AILearningService from '../../../src/services/ai/AILearningService';
 import AIFollowupService, { CARE_GOAL_META, DEFAULT_FOLLOWUP_DAYS, type FollowupCareGoal } from '../../../src/services/ai/AIFollowupService';
 import { AI_LOOP, AI_SHARED_USE_DISABLED, PluginAiError, getPluginAiBridge, requirePluginAiProvider } from '../../../src/services/ai/pluginAiBridge';
@@ -1047,6 +1048,22 @@ export function registerAIAssistantIpc(): void {
     }
   });
 
+  ipcMain.handle('ai:cli:startBrowserLogin', async (_e, params: { provider: 'codex' | 'claude' | 'gemini' }) => {
+    try {
+      return await AICliService.getInstance().startBrowserLogin(params.provider);
+    } catch (e: any) {
+      return { success: false, provider: params.provider, error: e?.message || String(e) };
+    }
+  });
+
+  ipcMain.handle('ai:cli:logout', async (_e, params: { provider: 'codex' | 'claude' | 'gemini' }) => {
+    try {
+      return AICliService.getInstance().logout(params.provider);
+    } catch (e: any) {
+      return { success: false, message: e?.message || String(e) };
+    }
+  });
+
   ipcMain.handle('ai:cli:syncAssistant', async (_e, params: { provider: 'codex' | 'claude' | 'gemini'; modelId?: string; setAsDefault?: boolean }) => {
     try {
       const statuses = AICliService.getInstance().listCliStatuses();
@@ -1169,6 +1186,42 @@ export function registerAIAssistantIpc(): void {
       return await AIAssistantService.getInstance().healthCheckAll(Boolean(opts?.livePing));
     } catch (e: any) {
       return { success: false, items: [], cliStatuses: [], webSessions: [], error: e?.message || String(e) };
+    }
+  });
+
+  // ─── 1-Click OAuth PKCE & Smart Key Connect (Easy AI Login) ──────────────
+  ipcMain.handle('ai:oauth:start', async () => {
+    try {
+      if (isEmployeeMode()) return { success: false, error: tr('Đăng nhập tài khoản AI chỉ thực hiện trên máy chủ') };
+      return await AIOAuthService.getInstance().startOpenRouterOAuth();
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  });
+
+  ipcMain.handle('ai:oauth:cancel', async () => {
+    try {
+      AIOAuthService.getInstance().cancelPending();
+      return { success: true };
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  });
+
+  ipcMain.handle('ai:oauth:status', async () => {
+    try {
+      return { success: true, ...AIOAuthService.getInstance().getStatus() };
+    } catch (e: any) {
+      return { success: false, status: 'idle', error: e?.message || String(e) };
+    }
+  });
+
+  ipcMain.handle('ai:smartConnect', async (_e, params: { apiKey?: string; fromClipboard?: boolean; platform?: string; model?: string; baseUrl?: string }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:smartConnect', params || {}, { timeoutMs: 35_000 });
+      return await AIOAuthService.getInstance().smartConnectKey(params || {});
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
     }
   });
 }

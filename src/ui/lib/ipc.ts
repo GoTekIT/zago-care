@@ -1075,12 +1075,21 @@ declare global {
         // Local Official AI CLI (Codex / Claude / Gemini — Device Code, zero Cloudflare)
         cliListStatuses:         () => Promise<{ success: boolean; statuses: any[]; error?: string }>;
         cliStartDeviceAuth:      (provider: 'codex' | 'claude' | 'gemini') => Promise<{ success: boolean; provider: string; verificationUrl?: string; userCode?: string; rawOutput?: string; message?: string; error?: string }>;
+        cliStartBrowserLogin:    (provider: 'codex' | 'claude' | 'gemini') => Promise<{ success: boolean; provider: string; verificationUrl?: string; message?: string; error?: string }>;
+        cliLogout:               (provider: 'codex' | 'claude' | 'gemini') => Promise<{ success: boolean; message: string }>;
         cliSyncAssistant:        (params: { provider: 'codex' | 'claude' | 'gemini'; modelId?: string; setAsDefault?: boolean }) => Promise<{ success: boolean; assistantId?: string; error?: string }>;
         cliTest:                 (params: { provider: 'codex' | 'claude' | 'gemini'; modelId?: string }) => Promise<{ success: boolean; latencyMs: number; model?: string; sample?: string; totalTokens?: number; error?: string }>;
         // Live AI Activity Monitor & Connection Health Diagnostics
         activityList:            (opts?: { limit?: number }) => Promise<{ success: boolean; entries: any[]; runtime?: any; error?: string }>;
         activityClear:           () => Promise<{ success: boolean }>;
         healthCheckAll:          (opts?: { livePing?: boolean }) => Promise<{ success: boolean; items: any[]; cliStatuses: any[]; webSessions: any[]; summary?: string; error?: string }>;
+        // 1-Click OAuth PKCE & Smart Key Connect (Easy AI Login)
+        oauthStart:              () => Promise<{ success: boolean; authUrl?: string; port?: number; error?: string }>;
+        oauthCancel:             () => Promise<{ success: boolean; error?: string }>;
+        oauthStatus:             () => Promise<{ success: boolean; status: string; error?: string }>;
+        smartConnect:            (params: { apiKey?: string; fromClipboard?: boolean; platform?: string; model?: string; baseUrl?: string }) => Promise<{
+          success: boolean; assistantId?: string; platform?: string; model?: string; label?: string; latencyMs?: number; testMessage?: string; error?: string;
+        }>;
         // Continuous Operational AI Learning
         learningList:            (opts?: { approvedOnly?: boolean; channel?: string; limit?: number }) => Promise<{ success: boolean; memories: any[]; stats?: any; error?: string }>;
         learningSave:            (mem: any) => Promise<{ success: boolean; id?: number; error?: string }>;

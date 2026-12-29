@@ -162,7 +162,7 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
         try {
             const res = await ipc.ai?.listAssistants?.();
             if (res?.success && Array.isArray(res.assistants)) {
-                const enabled = res.assistants.filter((a: any) => a.enabled);
+                const enabled = res.assistants.filter((a: any) => a.enabled && !String(a.platform || '').startsWith('web_'));
                 setAssistants(enabled);
                 const cur = selectedAssistantIdRef.current;
                 if (!cur || !enabled.some((a: any) => a.id === cur)) {

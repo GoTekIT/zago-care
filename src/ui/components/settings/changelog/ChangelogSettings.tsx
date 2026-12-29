@@ -20,6 +20,42 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.1.12',
+    date: '12/2026',
+    type: 'minor',
+    highlights: [
+      tr('**Làm mới hoàn toàn luồng Đăng nhập AI 1 chạm**: xoá bỏ giao diện WebView/Cookie rườm rà hay lỗi Cloudflare, thay bằng 4 thẻ đăng nhập trực tiếp (**ChatGPT/Codex**, **Google Gemini miễn phí**, **Claude**, **OpenRouter Google/Email OAuth PKCE**) + ô dán API Key tự nhận diện hãng & test trực tiếp.'),
+      tr('**Thanh trạng thái & Lịch sử log tiến trình AI học realtime**: luôn hiển thị rõ AI đang hoạt động với model nào, nút **Test AI ngay**, lịch sử log từng lượt tự học (Zalo / Facebook / Telegram tách biệt) và nâng phạm vi tự động học ngầm lên **50.000 tin nhắn / tài khoản** không cần hỏi ý kiến.'),
+      tr('**Sửa dứt điểm Đồng bộ tin nhắn từ điện thoại (Cách mới)**: tự động nhận diện hàm cấp phát bộ nhớ `libzproto` WASM mới nhất của Zalo Web — khắc phục lỗi `libzproto crashed: unreachable`.'),
+      tr('**Nâng cấp toàn bộ hệ thống icon sang thư viện `lucide-react`** sắc nét, đồng bộ trên toàn ứng dụng.'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('Bổ sung đăng nhập 1 chạm **OpenRouter OAuth PKCE** qua trình duyệt thật (không copy-paste, không bị chặn Cloudflare/Google).'),
+          tr('Bổ sung đăng nhập trực tiếp 1 chạm cho **ChatGPT (Codex)** & **Claude** qua trình duyệt, tự xoá phiên cũ khi đăng nhập lại.'),
+          tr('Bổ sung thanh trạng thái AI realtime, nút **Test AI ngay** và bảng **Lịch sử log tiến trình AI học** trong tab AI Tự học & Đề xuất.'),
+        ],
+      },
+      {
+        category: 'fixed',
+        items: [
+          tr('Sửa lỗi **Đồng bộ tin nhắn từ điện thoại (Cách mới)** bị `libzproto crashed: unreachable` do Zalo Web đảo thứ tự export allocator trong WASM mới.'),
+          tr('Sửa lỗi **ChatGPT / Codex** trả JSON lỗi thô khi hết hạn token, chống đụng độ refresh token bằng hàng đợi tuần tự và ép kết nối trực tiếp OpenAI (`-c model_provider=openai`) tránh xung đột proxy cục bộ.'),
+          tr('Sửa lỗi danh mục model cũ tự đổi `gemini-2.5-flash` / `gpt-4o-mini` sang tên model không tồn tại và loại bỏ các bản `web_*` cũ khỏi chuỗi Model Backup.'),
+        ],
+      },
+      {
+        category: 'improved',
+        items: [
+          tr('Thay thế toàn bộ icon giao diện sang bộ thư viện `lucide-react` chuẩn đồng nhất.'),
+          tr('Mở rộng động cơ AI tự học ngầm lên 50.000 tin nhắn/tài khoản và 200 lượt quét nối tiếp tự động cho đến 100%.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.1.11',
     date: '12/2026',
     type: 'patch',

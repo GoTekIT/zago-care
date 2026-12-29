@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import Logger from '../../utils/Logger';
+import EventBroadcaster from '../event/EventBroadcaster';
 import type { AICompletionResponse, AIProviderMessage } from './AIProviderAdapter';
 
 export type AICliProvider = 'codex' | 'claude' | 'gemini';
@@ -45,14 +46,13 @@ const CLI_META: Record<AICliProvider, {
     codex: {
         bin: 'codex',
         platformId: 'cli_codex',
-        label: 'Codex CLI (OpenAI)',
-        subtitle: 'Đăng nhập bằng mã thiết bị · Không bị Cloudflare chặn',
-        defaultModel: 'gpt-5.4-mini',
+        label: 'ChatGPT / Codex (OpenAI)',
+        subtitle: 'Đăng nhập 1 chạm tài khoản ChatGPT Plus / Pro · Không bị Cloudflare',
+        defaultModel: 'auto',
         models: [
-            { id: 'auto', label: 'Mặc định theo tài khoản Codex' },
-            { id: 'gpt-5.4-mini', label: 'GPT-5.4 Mini (Nhanh)' },
-            { id: 'gpt-5.4', label: 'GPT-5.4 (Chuyên sâu)' },
-            { id: 'o4-mini', label: 'o4-mini (Suy luận)' },
+            { id: 'auto', label: 'Mặc định theo tài khoản ChatGPT / Codex' },
+            { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex' },
+            { id: 'gpt-5.2-codex', label: 'GPT-5.2 Codex' },
         ],
         installCmd: 'npm i -g @openai/codex',
         supportsDeviceCode: true,
@@ -237,6 +237,8 @@ function formatPromptFromMessages(messages: AIProviderMessage[]): string {
 class AICliService {
     private static instance: AICliService;
     private activeAuthProcs = new Map<AICliProvider, ChildProcess>();
+    /** Serialize CLI calls per provider so concurrent calls never collide on single-use OAuth refresh token rotation. */
+    private providerQueues = new Map<AICliProvider, Promise<void>>();
 
     public static getInstance(): AICliService {
         if (!AICliService.instance) {
@@ -265,6 +267,130 @@ class AICliService {
                 installCmd: meta.installCmd,
                 supportsDeviceCode: meta.supportsDeviceCode,
             };
+        });
+    }
+
+    /** Clear saved CLI auth credentials so the user can sign in cleanly without stale/revoked tokens. */
+    public logout(provider: AICliProvider): { success: boolean; message: string } {
+        try {
+            this.activeAuthProcs.get(provider)?.kill();
+        } catch {}
+        this.activeAuthProcs.delete(provider);
+
+        const home = os.homedir();
+        try {
+            if (provider === 'codex') {
+                const binaryPath = resolveBinary('codex');
+                if (binaryPath) {
+                    try {
+                        execFileSync(binaryPath, ['logout'], {
+                            env: { ...process.env, PATH: buildAugmentedPath() },
+                            timeout: 5000,
+                            stdio: 'ignore',
+                        });
+                    } catch {}
+                }
+                const authPath = path.join(home, '.codex', 'auth.json');
+                if (fs.existsSync(authPath)) fs.unlinkSync(authPath);
+            } else if (provider === 'claude') {
+                const credPath = path.join(home, '.claude', '.credentials.json');
+                if (fs.existsSync(credPath)) fs.unlinkSync(credPath);
+            } else if (provider === 'gemini') {
+                const oauthPath = path.join(home, '.gemini', 'oauth_creds.json');
+                if (fs.existsSync(oauthPath)) fs.unlinkSync(oauthPath);
+            }
+            EventBroadcaster.emit('ai:cliAuthUpdated', { provider, status: 'logged_out' });
+            return { success: true, message: `Đã đăng xuất ${CLI_META[provider].label}.` };
+        } catch (err: any) {
+            return { success: false, message: err?.message || 'Không thể đăng xuất.' };
+        }
+    }
+
+    /** 1-Click official browser OAuth login (Codex / Claude / Gemini CLI) — opens real browser, zero code typing! */
+    public async startBrowserLogin(provider: AICliProvider): Promise<DeviceAuthStartResult> {
+        const meta = CLI_META[provider];
+        const binaryPath = resolveBinary(meta.bin);
+        if (!binaryPath) {
+            return {
+                success: false,
+                provider,
+                error: `${meta.label} chưa được cài trên máy. Bạn có thể dùng "Đăng nhập nhanh Google/Email" hoặc dán API Key trực tiếp (15 giây).`,
+            };
+        }
+
+        // Clear stale/revoked tokens before starting a fresh login
+        this.logout(provider);
+
+        const env = { ...process.env, PATH: buildAugmentedPath(), NO_COLOR: '1', FORCE_COLOR: '0' };
+        const args = provider === 'codex' ? ['login'] : provider === 'claude' ? ['auth', 'login'] : [];
+
+        return await new Promise<DeviceAuthStartResult>((resolve) => {
+            let settled = false;
+            let buffer = '';
+            const finish = (res: DeviceAuthStartResult) => {
+                if (settled) return;
+                settled = true;
+                resolve(res);
+            };
+
+            const child = spawn(binaryPath, args, {
+                env,
+                cwd: os.tmpdir(),
+                stdio: ['ignore', 'pipe', 'pipe'],
+            });
+            this.activeAuthProcs.set(provider, child);
+            EventBroadcaster.emit('ai:cliAuthUpdated', { provider, status: 'waiting' });
+
+            const onChunk = (chunk: Buffer) => {
+                buffer += chunk.toString('utf8');
+                const clean = buffer.replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '');
+                const urlMatch = clean.match(/https?:\/\/[^\s"'<>]+/i);
+                if (urlMatch && !settled) {
+                    const url = urlMatch[0].replace(/[.,;)]+$/, '');
+                    finish({
+                        success: true,
+                        provider,
+                        verificationUrl: url,
+                        message: `Đã mở trình duyệt đăng nhập ${meta.label}. Sau khi xác nhận, Zago Care sẽ tự động kết nối ngay!`,
+                    });
+                }
+            };
+
+            child.stdout?.on('data', onChunk);
+            child.stderr?.on('data', onChunk);
+            child.on('error', (err) => {
+                this.activeAuthProcs.delete(provider);
+                EventBroadcaster.emit('ai:cliAuthUpdated', { provider, status: 'error', error: err.message });
+                finish({ success: false, provider, error: err.message });
+            });
+            child.on('close', (code) => {
+                this.activeAuthProcs.delete(provider);
+                const auth = detectCliLogin(provider, binaryPath);
+                if (code === 0 || auth.loggedIn) {
+                    EventBroadcaster.emit('ai:cliAuthUpdated', { provider, status: 'connected' });
+                    finish({ success: true, provider, message: `Đăng nhập ${meta.label} thành công!` });
+                } else {
+                    const clean = buffer.replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '').trim();
+                    EventBroadcaster.emit('ai:cliAuthUpdated', { provider, status: 'error', error: clean || 'Đăng nhập chưa hoàn tất.' });
+                    finish({ success: false, provider, error: clean || `Đăng nhập ${meta.label} chưa hoàn tất.` });
+                }
+            });
+
+            // Auto-kill after 5 minutes if user abandons browser tab
+            const bgTimeout = setTimeout(() => {
+                try { child.kill(); } catch {}
+                this.activeAuthProcs.delete(provider);
+            }, 5 * 60_000);
+            bgTimeout.unref?.();
+
+            // Resolve quickly after 2.5s so UI shows "waiting in browser" smoothly even if CLI opened browser silently
+            setTimeout(() => {
+                finish({
+                    success: true,
+                    provider,
+                    message: `Đã mở trình duyệt đăng nhập ${meta.label}. Hoàn tất trên trình duyệt để tự động kích hoạt!`,
+                });
+            }, 2500);
         });
     }
 
@@ -422,6 +548,23 @@ class AICliService {
         model: string,
         messages: AIProviderMessage[],
     ): Promise<AICompletionResponse> {
+        const prev = this.providerQueues.get(provider) || Promise.resolve();
+        let release!: () => void;
+        const nextLock = new Promise<void>((r) => { release = r; });
+        this.providerQueues.set(provider, prev.then(() => nextLock, () => nextLock));
+        await prev;
+        try {
+            return await this.runCliOnce(provider, model, messages);
+        } finally {
+            release();
+        }
+    }
+
+    private async runCliOnce(
+        provider: AICliProvider,
+        model: string,
+        messages: AIProviderMessage[],
+    ): Promise<AICompletionResponse> {
         const meta = CLI_META[provider];
         const binaryPath = resolveBinary(meta.bin);
         if (!binaryPath) {
@@ -434,7 +577,8 @@ class AICliService {
 
         let args: string[] = [];
         if (provider === 'codex') {
-            args = ['exec', '--skip-git-repo-check', '--json', '-s', 'read-only'];
+            // Force direct official OpenAI provider so local proxies (e.g. CC Switch custom provider) never hijack or cause 401
+            args = ['exec', '-c', 'model_provider=openai', '--skip-git-repo-check', '--json', '-s', 'read-only'];
             if (cleanModel) args.push('-m', cleanModel);
             args.push('-');
         } else if (provider === 'claude') {
@@ -481,16 +625,42 @@ class AICliService {
                 clearTimeout(timer);
 
                 const parsed = this.parseCliOutput(provider, stdout, stderr, cleanModel || meta.defaultModel, prompt);
+                if (parsed.errorMessage) {
+                    const isAuthErr = /refresh token|revoked|log out and sign in|unauthorized|not logged in|authentication|token.*expired|401/i.test(parsed.errorMessage);
+                    const err: any = new Error(
+                        isAuthErr
+                            ? `Phiên đăng nhập ${meta.label} đã hết hạn. Vui lòng vào "Kết nối AI" và bấm "Đăng nhập lại" (10 giây).`
+                            : `${meta.label} lỗi: ${parsed.errorMessage.slice(0, 350)}`,
+                    );
+                    if (isAuthErr) err.code = 'AI_AUTH_EXPIRED';
+                    reject(err);
+                    return;
+                }
                 if (code !== 0 && !parsed.result) {
                     const errDetail = (stderr || stdout || `Exit code ${code}`).replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '').trim().slice(0, 400);
-                    reject(new Error(`${meta.label} lỗi: ${errDetail}`));
+                    const isAuthErr = /refresh token|revoked|log out and sign in|unauthorized|not logged in|authentication|401/i.test(errDetail);
+                    const err: any = new Error(
+                        isAuthErr
+                            ? `Phiên đăng nhập ${meta.label} đã hết hạn. Vui lòng vào "Kết nối AI" và bấm "Đăng nhập lại".`
+                            : `${meta.label} lỗi: ${errDetail}`,
+                    );
+                    if (isAuthErr) err.code = 'AI_AUTH_EXPIRED';
+                    reject(err);
                     return;
                 }
                 if (!parsed.result) {
-                    reject(new Error(`${meta.label} trả về kết quả trống — kiểm tra lại trạng thái đăng nhập CLI.`));
+                    const err: any = new Error(`${meta.label} không trả về nội dung — hãy kiểm tra lại đăng nhập trong mục Kết nối AI.`);
+                    err.code = 'AI_AUTH_EXPIRED';
+                    reject(err);
                     return;
                 }
-                resolve(parsed);
+                resolve({
+                    result: parsed.result,
+                    model: parsed.model,
+                    promptTokens: parsed.promptTokens,
+                    completionTokens: parsed.completionTokens,
+                    totalTokens: parsed.totalTokens,
+                });
             });
 
             // Pipe prompt via stdin for codex & claude
@@ -506,24 +676,31 @@ class AICliService {
     private parseCliOutput(
         provider: AICliProvider,
         stdout: string,
-        _stderr: string,
+        stderr: string,
         fallbackModel: string,
         prompt: string,
-    ): AICompletionResponse {
+    ): AICompletionResponse & { errorMessage?: string } {
         let result = '';
+        let errorMessage = '';
         let promptTokens = 0;
         let completionTokens = 0;
         let answeredModel = fallbackModel;
 
         if (provider === 'codex') {
-            // `codex exec --json` outputs NDJSON events
+            // `codex exec --json` outputs NDJSON events — NEVER dump raw JSON events as the AI answer!
             const lines = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
             const texts: string[] = [];
+            let sawJsonEvent = false;
             for (const line of lines) {
                 if (!line.startsWith('{')) continue;
                 try {
                     const ev = JSON.parse(line);
-                    if (ev?.type === 'item.completed' && ev?.item?.type === 'agent_message' && typeof ev.item.text === 'string') {
+                    sawJsonEvent = true;
+                    if (ev?.type === 'error' && typeof ev?.message === 'string') {
+                        errorMessage = ev.message;
+                    } else if (ev?.type === 'turn.failed' && typeof ev?.error?.message === 'string') {
+                        errorMessage = ev.error.message;
+                    } else if (ev?.type === 'item.completed' && ev?.item?.type === 'agent_message' && typeof ev.item.text === 'string') {
                         texts.push(ev.item.text);
                     } else if (ev?.type === 'message' && typeof ev?.content === 'string') {
                         texts.push(ev.content);
@@ -536,21 +713,38 @@ class AICliService {
                 } catch {}
             }
             result = texts.join('\n\n').trim();
-            if (!result) {
+            if (!result && !errorMessage && !sawJsonEvent) {
                 result = stdout.replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '').trim();
+            }
+            if (!result && !errorMessage && stderr.trim()) {
+                errorMessage = stderr.replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '').trim();
             }
         } else if (provider === 'claude') {
             try {
                 const parsed = JSON.parse(stdout.trim());
-                result = String(parsed?.result || parsed?.content || '').trim();
+                if (parsed?.is_error) {
+                    errorMessage = String(parsed?.result || parsed?.error || 'Claude Code CLI lỗi');
+                } else {
+                    result = String(parsed?.result || parsed?.content || '').trim();
+                }
                 promptTokens = Number(parsed?.usage?.input_tokens || 0);
                 completionTokens = Number(parsed?.usage?.output_tokens || 0);
                 if (parsed?.model) answeredModel = String(parsed.model);
             } catch {
-                result = stdout.replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '').trim();
+                const clean = stdout.replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '').trim();
+                if (/not logged in|please login|unauthorized|invalid.*token/i.test(clean)) {
+                    errorMessage = clean;
+                } else {
+                    result = clean;
+                }
             }
         } else {
-            result = stdout.replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '').trim();
+            const clean = stdout.replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '').trim();
+            if (/not logged in|please login|unauthorized|invalid.*token|auth.*failed/i.test(clean)) {
+                errorMessage = clean;
+            } else {
+                result = clean;
+            }
         }
 
         if (!promptTokens && prompt) promptTokens = Math.max(1, Math.ceil(prompt.length / 4));
@@ -558,6 +752,7 @@ class AICliService {
 
         return {
             result,
+            errorMessage: errorMessage || undefined,
             model: answeredModel,
             promptTokens,
             completionTokens,

@@ -44,9 +44,9 @@ const SILENT_TRAINING_STATE_KEY = 'ai_silent_training_state_v1';
 const SILENT_INTERVAL_MS = 2 * 60 * 1000;
 const BATCH_THREADS_PER_CHANNEL = 40;
 const TRAINING_CONCURRENCY = 4;
-const MESSAGES_WINDOW_PER_ACCOUNT = 3000;
+const MESSAGES_WINDOW_PER_ACCOUNT = 50000;
 const CONTINUATION_DELAY_MS = 4000;
-const MAX_CONTINUATION_STREAK = 25;
+const MAX_CONTINUATION_STREAK = 200;
 const AI_CHANNELS: AIChannel[] = ['zalo', 'facebook', 'telegram'];
 
 interface SilentTrainingState {
@@ -315,9 +315,21 @@ class AILearningService {
         }
 
         this.trainingRunning = true;
+        const cycleStart = Date.now();
         let scannedThreads = 0;
         let learnedCount = 0;
         let maxTs = state.lastMsgTimestamp;
+        const logChannel = targetChannel && targetChannel !== 'all' ? targetChannel : 'system';
+
+        AIActivityService.getInstance().record({
+            kind: 'learning',
+            status: 'running',
+            title: force
+                ? `Bắt đầu quét học hàng loạt (${targetChannel && targetChannel !== 'all' ? targetChannel.toUpperCase() : 'Zalo / Facebook / Telegram'})`
+                : `Đang quét học ngầm định kỳ (${targetChannel && targetChannel !== 'all' ? targetChannel.toUpperCase() : 'tất cả kênh'})`,
+            detail: 'Đang kiểm tra hội thoại mới và trích xuất cặp hỏi-đáp chuẩn...',
+            channel: logChannel,
+        });
 
         try {
             const db = DatabaseService.getInstance();
@@ -567,21 +579,31 @@ class AILearningService {
                 this.continuationStreak = 0;
             }
 
-            if (scannedThreads > 0 || learnedCount > 0) {
-                Logger.log(`[AILearning] Silent training cycle: scanned ${scannedThreads} threads, learned ${learnedCount} Q&A pairs`);
-                AIActivityService.getInstance().record({
-                    kind: 'learning',
-                    status: 'success',
-                    title: learnedCount > 0
-                        ? `AI vừa tự học thêm ${learnedCount} tri thức từ ${scannedThreads} hội thoại`
-                        : `AI đã quét ${scannedThreads} hội thoại (không có cặp mới)`,
-                    detail: nextState.lastSummary,
-                    channel: targetChannel === 'all' ? 'system' : targetChannel,
-                });
-            }
+            const elapsedMs = Date.now() - cycleStart;
+            Logger.log(`[AILearning] Silent training cycle: scanned ${scannedThreads} threads, learned ${learnedCount} Q&A pairs (${elapsedMs}ms)`);
+            AIActivityService.getInstance().record({
+                kind: 'learning',
+                status: 'success',
+                title: learnedCount > 0
+                    ? `Hoàn tất lượt học: +${learnedCount} tri thức mới từ ${scannedThreads} hội thoại`
+                    : scannedThreads > 0
+                        ? `Hoàn tất quét ${scannedThreads} hội thoại (không có cặp hỏi-đáp mới)`
+                        : `Kiểm tra tiến độ học: tất cả kênh đã đồng bộ mới nhất`,
+                detail: nextState.lastSummary,
+                latencyMs: elapsedMs,
+                channel: logChannel,
+            });
             return { success: true, scannedThreads, learnedCount, state: nextState };
         } catch (err: any) {
             Logger.warn(`[AILearning] runSilentTrainingCycle: ${err?.message || err}`);
+            AIActivityService.getInstance().record({
+                kind: 'learning',
+                status: 'error',
+                title: 'Lỗi trong quá trình AI tự học',
+                detail: err?.message || String(err),
+                latencyMs: Date.now() - cycleStart,
+                channel: logChannel,
+            });
             return { success: false, scannedThreads, learnedCount, state };
         } finally {
             this.trainingRunning = false;

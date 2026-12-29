@@ -136,6 +136,7 @@ export function isQuotaOrRateLimitError(err: any): boolean {
  */
 export function shouldUseFallback(err: any): boolean {
   const code = err?.code;
+  if (code === 'AI_AUTH_EXPIRED') return true;
   if (isPluginAiErrorCode(code)) return FALLBACK_ERROR_CODES.has(code);
   if (code === AI_SHARED_USE_DISABLED || code === AI_LOOP) return false;
   if (isQuotaOrRateLimitError(err)) return true;
@@ -215,10 +216,10 @@ class AIAssistantService {
 
   public getDefaultAssistant(): AIAssistant | null {
     const db = DatabaseService.getInstance();
-    const rows = db.query(`SELECT * FROM ai_assistants WHERE is_default = 1 AND enabled = 1 LIMIT 1`);
+    const rows = db.query(`SELECT * FROM ai_assistants WHERE is_default = 1 AND enabled = 1 AND platform NOT LIKE 'web_%' LIMIT 1`);
     if (rows.length) return this.rowToAssistant(rows[0]);
-    // Fallback: first enabled assistant
-    const fallback = db.query(`SELECT * FROM ai_assistants WHERE enabled = 1 ORDER BY updated_at DESC LIMIT 1`);
+    // Fallback: first enabled non-web assistant
+    const fallback = db.query(`SELECT * FROM ai_assistants WHERE enabled = 1 AND platform NOT LIKE 'web_%' ORDER BY updated_at DESC LIMIT 1`);
     return fallback.length ? this.rowToAssistant(fallback[0]) : null;
   }
 
@@ -451,24 +452,8 @@ VÍ DỤ ĐẦU RA ĐÚNG:
   /** Check synchronously whether a backup candidate is actually ready (authenticated / not in Cloudflare cooldown). */
   private isBackupCandidateReady(a: AIAssistant): boolean {
     const plat = String(a.platform || '');
-    if (plat.startsWith('web_')) {
-      const webProv = providerFromPlatform(plat);
-      if (!webProv) return false;
-      if (AIWebLoginService.getInstance().isProviderInCooldown(webProv)) return false;
-      // Check persisted web session login flag so we never fail over to a logged-out web_gemini/web_claude
-      try {
-        const raw = DatabaseService.getInstance().getSetting('ai_web_login_sessions_v1');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (!parsed?.[webProv]?.loggedIn) return false;
-        } else {
-          return false;
-        }
-      } catch {
-        return false;
-      }
-      return true;
-    }
+    // Legacy web_* sessions are deprecated (blocked by Cloudflare/Google WebView) — never fail over to them
+    if (plat.startsWith('web_')) return false;
     if (plat.startsWith('cli_')) {
       const cliProv = cliProviderFromPlatform(plat);
       if (!cliProv) return false;
@@ -1111,7 +1096,7 @@ VÍ DỤ ĐẦU RA ĐÚNG:
 
   public getFailoverStatus() {
     const quota = this.getUsageQuotaConfig();
-    const assistants = this.listAssistants().filter((a) => a.enabled);
+    const assistants = this.listAssistants().filter((a) => a.enabled && !String(a.platform || '').startsWith('web_'));
     const ordered = assistants.map((a) => {
       const cd = this.isAssistantInCooldown(a.id);
       return {
