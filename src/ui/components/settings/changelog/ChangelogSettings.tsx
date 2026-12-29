@@ -20,6 +20,24 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.1.10',
+    date: '12/2026',
+    type: 'patch',
+    highlights: [
+      tr('Chuyển hoàn toàn 100% API quét nhóm & kho nhóm chia sẻ sang **https://gotek.asia** (xoá sạch mọi đường dẫn `deplaoapp.com` trong toàn bộ phần mềm).'),
+      tr('Tự động quét thành viên nhóm Zalo cục bộ qua phiên đăng nhập trên máy nếu máy chủ `gotek.asia/api/scan/group` chưa triển khai — đảm bảo tính năng luôn hoạt động mượt mà.'),
+    ],
+    changes: [
+      {
+        category: 'improved',
+        items: [
+          tr('Cập nhật `backendService` trỏ về `https://gotek.asia` kèm cơ chế fallback quét thành viên nhóm cục bộ qua `ipc.zalo`.'),
+          tr('Đóng gói sẵn thư mục `gotek-backend/` (Node.js server + WordPress plugin cho `gotek.asia`) để triển khai đầy đủ 4 API Tracking, Quét nhóm & Kho nhóm.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.1.9',
     date: '12/2026',
     type: 'minor',

@@ -1,0 +1,13 @@
+{
+  "name": "gotek-zago-backend",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "GoTek Backend API for Zago Care (https://gotek.asia): Tracking, Zalo Hidden Group Scan, and Shared Groups",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "zca-js": "^2.4.0"
+  }
+}

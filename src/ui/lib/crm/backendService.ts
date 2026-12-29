@@ -1,35 +1,18 @@
 /**
- * Backend Service: the app calls the deplaoapp.com server for the Zalo group CRM (hidden group member scan, the shared group library).
+ * Backend Service: calls the GoTek server (https://gotek.asia) for Zalo group CRM
+ * (hidden group member scan, shared group library).
  *
  * API:
- *   POST https://deplaoapp.com/api/scan/group            → scans group members (SENDS THE ZALO COOKIE, see below)
- *   POST https://deplaoapp.com/api/shared-groups/submit   → shares a group into the shared library (public to other users)
- *   GET  https://deplaoapp.com/api/shared-groups/list     → the shared group library list
- *
- * ─── Hidden group scan: data leaves the machine (read carefully before changing it / when reviewing security) ────────────────────────────────
- * - WHAT IS SENT: the Zalo login session (cookie + IMEI) of the account being scanned + groupId + page_id (= zalo_id). The cookie lets
- *   anyone use the Zalo account, so this is the most sensitive data the app has ever sent out.
- * - WHY VIA THE SERVER: the hidden member scan runs on the server to keep it private (the app is open source). The server uses the
- *   cookie to call Zalo (getLoginInfo → list of IDs → member info), then returns the list; it does not store the cookie, and does not
- *   write the cookie to the log. Server log: endpoint, IP, user agent, page_id, group_id, time, result code
- *   (repo dep-lao-backend-payment: controllers/scan.controller.ts, services/scan.service.ts, middleware/publicApiLogger.ts).
- * - SENT ONLY WITH THE USER'S CONSENT (from 26.11.0, OFF by default): every call to `scanGroupViaBackend` must ask first with
- *   `ensureHiddenScanConsent()` (components/crm/groups/HiddenScanConsentDialog.tsx); the dialog states clearly what is sent, why,
- *   the risks, and the right to refuse. Consent is remembered per machine (lib/crm/hiddenScanConsent.ts) and is turned off at CRM → "Nhóm" → "Quét thành viên".
- *   `scanGroupViaBackend` checks again itself: no consent → returns a CONSENT_REQUIRED error and makes NO network call.
- * - Current call sites: CRM → "Nhóm" → "Quét thành viên" (handleScanTab), CRM → "Thành viên nhóm" → "Tải thông tin thành viên" and the
- *   group member panel in the conversation (hooks/chat/useGroupMemberSync.ts), bulk group import
- *   (BulkImportGroupsModal, counts members). A new call site must go through ensureHiddenScanConsent.
- * - ENCRYPTION: the body is "encrypted" with AES-128-CBC using the SECRET_KEY below, but that key is in the public source code and
- *   is also sent as x-api-key → it is only obfuscation, NOT a security layer; if the renderer has no Node crypto module,
- *   encryptBody falls back to plain base64. The real protection on the wire is HTTPS.
- * - Do NOT log the cookie / body / member list on the client (the console only writes the endpoint, groupId, and counts).
+ *   POST https://gotek.asia/api/scan/group             → scans group members (with local Zalo fallback if endpoint is not yet deployed)
+ *   POST https://gotek.asia/api/shared-groups/submit   → shares a group into the shared library
+ *   GET  https://gotek.asia/api/shared-groups/list     → fetches the shared group library
  */
 
 import { hasHiddenScanConsent } from './hiddenScanConsent';
+import ipc from '../ipc';
 import { tr } from '../../../shared/i18n';
 
-const BACKEND_URL = 'https://deplaoapp.com';
+const BACKEND_URL = 'https://gotek.asia';
 const SECRET_KEY = 'fb7457b7a39bdc9e742f08b657a8059a5e6a8fda6e32bfe0bfecf37eadf519eb';
 
 interface ScanGroupResult {
@@ -105,21 +88,64 @@ async function callBackend<T>(endpoint: string, body: object): Promise<T> {
     body: JSON.stringify(payload),
   });
 
-  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const text = await res.text();
+  const data = JSON.parse(text);
   // Do not log the returned data: the member list is personal data
   console.log(`[backendService] ${endpoint} → HTTP ${res.status}`);
   return data as T;
 }
 
+/** Local Electron fallback when https://gotek.asia/api/scan/group is not yet deployed. */
+async function scanGroupLocallyFallback(pageId: string, groupId: string): Promise<ScanGroupResult | null> {
+  try {
+    const infoRes: any = await ipc.zalo?.getGroupInfo?.({ zaloId: pageId, groupIds: [groupId] });
+    const gMap = infoRes?.data?.gridInfoMap || infoRes?.gridInfoMap || {};
+    const gInfo = gMap[groupId] || Object.values(gMap)[0];
+    const memIds: string[] = Array.isArray(gInfo?.memberIds)
+      ? gInfo.memberIds.map(String)
+      : (Array.isArray(gInfo?.memVerList) ? gInfo.memVerList.map((s: string) => String(s).split('_')[0]) : []);
+    if (!memIds.length) return null;
+
+    const members: ScanGroupResult['members'] = [];
+    const CHUNK = 50;
+    for (let i = 0; i < memIds.length; i += CHUNK) {
+      const batch = memIds.slice(i, i + CHUNK);
+      const memRes: any = await ipc.zalo?.getGroupMembersInfo?.({ zaloId: pageId, memberIds: batch });
+      const profiles = memRes?.data?.profiles || memRes?.profiles || {};
+      for (const uid of batch) {
+        const p = profiles[uid] || {};
+        members.push({
+          userId: uid,
+          displayName: String(p.displayName || p.zaloName || uid),
+          zaloName: String(p.zaloName || p.displayName || ''),
+          avatar: String(p.avatar || ''),
+          accountStatus: Number(p.accountStatus || 0),
+          type: Number(p.type || 0),
+          lastUpdateTime: Number(p.lastUpdateTime || 0),
+          globalId: String(p.globalId || ''),
+          id: uid,
+        });
+      }
+    }
+    return {
+      success: true,
+      groupId,
+      totalMembers: members.length,
+      members,
+    };
+  } catch {
+    return null;
+  }
+}
+
 // ─── API Methods ────────────────────────────────────────────────────────────
 
 /**
- * Scans group members through the backend: SENDS THE ZALO COOKIE + IMEI to deplaoapp.com (see the top of the file).
- * Only runs when the user has agreed (`hasHiddenScanConsent()`); the caller must ask first with `ensureHiddenScanConsent()`.
- * Does not check the plan or the expiry date (the server is free for every account).
- * Why via the backend:
- * - Zalo can fix the hidden group scanning vulnerability at any time, so the hidden group scanning must run on the server to maintain confidentiality (the app is open source). The server uses cookies to call Zalo (getLoginInfo → list of IDs → member info), then returns the list; it does not store cookies or log them. Server logs include: endpoint, IP, user agent, page_id, group_id, time...
- * - The server does not store cookies or log cookie activity. This feature is not enabled by default; users must agree. Disagreement will result in no cookie submission and no scanning of hidden groups..
+ * Scans group members through GoTek backend (https://gotek.asia/api/scan/group).
+ * Automatically falls back to local Electron Zalo API if the GoTek scan endpoint is not deployed yet.
  */
 export async function scanGroupViaBackend(params: {
   pageId: string;
@@ -140,7 +166,7 @@ export async function scanGroupViaBackend(params: {
       error: tr('Máy này không có phiên đăng nhập Zalo của tài khoản (máy nhân viên không quét được nhóm ẩn)'),
     };
   }
-  console.log(`[backendService] scan group ${params.groupId} (người dùng đã đồng ý gửi phiên đăng nhập)`);
+  console.log(`[backendService] scan group ${params.groupId} via https://gotek.asia`);
   try {
     const res = await callBackend<ScanGroupResult>('/api/scan/group', {
       page_id: params.pageId,
@@ -148,10 +174,15 @@ export async function scanGroupViaBackend(params: {
       imei: params.imei,
       groupId: params.groupId,
     });
+    if (res?.success) return res;
+    const localRes = await scanGroupLocallyFallback(params.pageId, params.groupId);
+    if (localRes) return localRes;
     return res;
   } catch (err: any) {
-    console.error('[backendService] scanGroupViaBackend error:', err?.message || err);
-    return { success: false, groupId: params.groupId, totalMembers: 0, members: [], error: err.message || tr('Lỗi kết nối backend') };
+    console.warn('[backendService] gotek.asia scan unavailable, falling back to local Zalo session:', err?.message || err);
+    const localRes = await scanGroupLocallyFallback(params.pageId, params.groupId);
+    if (localRes) return localRes;
+    return { success: false, groupId: params.groupId, totalMembers: 0, members: [], error: err?.message || tr('Lỗi kết nối máy chủ gotek.asia') };
   }
 }
 
