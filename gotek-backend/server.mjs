@@ -15,6 +15,15 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const TRACKING_FILE = path.join(DATA_DIR, 'tracking.json');
 const SHARED_GROUPS_FILE = path.join(DATA_DIR, 'shared-groups.json');
+const LEADS_FILE = path.join(DATA_DIR, 'inbound-leads.json');
+const DEDUP_FILE = path.join(DATA_DIR, 'team-dedup.json');
+const PIPELINE_FILE = path.join(DATA_DIR, 'pipeline-snapshot.json');
+
+function normalizePhone(raw) {
+  const digits = String(raw || '').replace(/\D+/g, '');
+  if (digits.startsWith('84') && digits.length >= 10) return '0' + digits.slice(2);
+  return digits;
+}
 
 function readJson(file, fallback) {
   try {
@@ -196,6 +205,97 @@ app.get('/api/shared-groups/list', (req, res) => {
     pagination: { page, limit, total: filtered.length },
     categories: [],
   });
+});
+
+// 5. Inbound Website Leads -> Zago Care 30s Auto-Zalo Greeting
+app.post('/api/leads/submit', (req, res) => {
+  const b = req.body || {};
+  const phone = normalizePhone(b.phone || b.tel || b.sdt || '');
+  if (phone.length < 9) return res.status(400).json({ success: false, error: 'Số điện thoại không hợp lệ' });
+  const list = readJson(LEADS_FILE, []);
+  const item = {
+    id: `lead_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    name: String(b.name || b.full_name || 'Khách hàng mới'),
+    phone,
+    email: String(b.email || ''),
+    service: String(b.service || b.subject || 'dịch vụ GoTek'),
+    message: String(b.message || b.note || ''),
+    sourceUrl: String(b.sourceUrl || b.source_url || 'https://gotek.asia'),
+    status: 'pending',
+    assignedAccountId: '',
+    zaloUid: '',
+    createdAt: new Date().toISOString(),
+  };
+  list.unshift(item);
+  writeJson(LEADS_FILE, list.slice(0, 500));
+  res.json({ success: true, lead: item });
+});
+
+app.get('/api/leads/pending', (req, res) => {
+  if (req.headers['x-api-key'] !== SECRET_KEY) return res.status(401).json({ success: false, error: 'Unauthorized' });
+  const list = readJson(LEADS_FILE, []);
+  res.json({ success: true, leads: list.filter((l) => l.status === 'pending').slice(0, 20) });
+});
+
+app.post('/api/leads/ack', (req, res) => {
+  if (req.headers['x-api-key'] !== SECRET_KEY) return res.status(401).json({ success: false, error: 'Unauthorized' });
+  const b = req.body || {};
+  const list = readJson(LEADS_FILE, []);
+  let updated = false;
+  for (const l of list) {
+    if (l.id === b.id) {
+      l.status = String(b.status || 'greeted');
+      l.assignedAccountId = String(b.assignedAccountId || '');
+      l.zaloUid = String(b.zaloUid || '');
+      l.processedAt = new Date().toISOString();
+      updated = true;
+      break;
+    }
+  }
+  if (updated) writeJson(LEADS_FILE, list);
+  res.json({ success: true, updated });
+});
+
+// 6. Cross-Machine Team Contact Deduplication
+app.post('/api/dedup/check', (req, res) => {
+  if (req.headers['x-api-key'] !== SECRET_KEY) return res.status(401).json({ success: false, error: 'Unauthorized' });
+  const phone = normalizePhone(req.body?.phone || '');
+  const accountId = String(req.body?.accountId || '');
+  const map = readJson(DEDUP_FILE, {});
+  const rec = phone ? map[phone] : null;
+  if (rec && Date.now() - Number(rec.ts || 0) <= 7 * 86400 * 1000 && rec.accountId !== accountId) {
+    return res.json({ success: true, duplicate: true, ownerAccount: rec.accountId, contactedAt: rec.at });
+  }
+  res.json({ success: true, duplicate: false });
+});
+
+app.post('/api/dedup/register', (req, res) => {
+  if (req.headers['x-api-key'] !== SECRET_KEY) return res.status(401).json({ success: false, error: 'Unauthorized' });
+  const phone = normalizePhone(req.body?.phone || '');
+  if (!phone) return res.status(400).json({ success: false });
+  const map = readJson(DEDUP_FILE, {});
+  map[phone] = {
+    accountId: String(req.body?.accountId || ''),
+    zaloUid: String(req.body?.zaloUid || ''),
+    name: String(req.body?.name || ''),
+    ts: Date.now(),
+    at: new Date().toISOString(),
+  };
+  writeJson(DEDUP_FILE, map);
+  res.json({ success: true });
+});
+
+// 7. Kanban Pipeline Cloud Backup Sync
+app.post('/api/pipeline/sync', (req, res) => {
+  if (req.headers['x-api-key'] !== SECRET_KEY) return res.status(401).json({ success: false, error: 'Unauthorized' });
+  const leads = Array.isArray(req.body?.leads) ? req.body.leads.slice(0, 500) : [];
+  writeJson(PIPELINE_FILE, { updatedAt: new Date().toISOString(), count: leads.length, leads });
+  res.json({ success: true, synced: leads.length });
+});
+
+app.get('/api/pipeline/list', (req, res) => {
+  if (req.headers['x-api-key'] !== SECRET_KEY) return res.status(401).json({ success: false, error: 'Unauthorized' });
+  res.json({ success: true, snapshot: readJson(PIPELINE_FILE, { updatedAt: '', count: 0, leads: [] }) });
 });
 
 app.listen(PORT, () => {

@@ -5,6 +5,8 @@ import EventBroadcaster from '../event/EventBroadcaster';
 import Logger from '../../utils/Logger';
 import { parseMarkup } from './message-markup';
 import { sendCampaignBlock } from './campaignBlockSender';
+import AccountProtectionService from './AccountProtectionService';
+import { smartSpinCampaignMessage } from './campaignSmartSpin';
 import { applyCampaignSuccessLabels } from './campaignLabels';
 import {
   genderText,
@@ -906,6 +908,53 @@ class CRMQueueService {
                 return;
             }
 
+            // ── Account Warm-up + Multi-Account Round-Robin Auto-Failover (Features #4 & #5) ──
+            if (channel === 'zalo') {
+                const protection = AccountProtectionService.getInstance();
+                const warmupCheck = protection.checkAccountCanSend(sendingZaloId);
+                if (!warmupCheck.allowed) {
+                    const rrCfg = protection.getRoundRobinConfig();
+                    let rotationPool: string[] = [];
+                    try {
+                        const parsed = JSON.parse((campaignData as any)?.rotation_account_ids || '[]');
+                        if (Array.isArray(parsed)) rotationPool = parsed.map(String);
+                    } catch {}
+                    const candidates = Array.from(new Set([
+                        ...rotationPool,
+                        ...(rrCfg.autoFailoverEnabled ? rrCfg.defaultPoolAccountIds : []),
+                    ])).filter((id) => id && id !== sendingZaloId);
+
+                    const picked = candidates.length > 0
+                        ? protection.pickHealthySenderAccount({
+                            poolKey: `campaign:${campaignId}`,
+                            candidateIds: candidates,
+                            isConnected: (id) => Boolean(ConnectionManager.getConnection(id)?.api),
+                        })
+                        : { accountId: null, failedOver: false, skippedReasons: [] };
+
+                    if (picked.accountId) {
+                        Logger.log(`[CRMQueue] [C#${campaignId}] Warm-up/limit on ${sendingZaloId} -> Auto-Failover sang tài khoản ${picked.accountId}`);
+                        sendingZaloId = picked.accountId;
+                    } else {
+                        const pauseReason = warmupCheck.reason || tr('Tài khoản đang trong giới hạn Nuôi nick');
+                        Logger.warn(`[CRMQueue] [C#${campaignId}] ${pauseReason} -> Tạm dừng chiến dịch an toàn`);
+                        db.updateCampaignContactStatus(item.id!, 'pending');
+                        db.run(
+                            `UPDATE crm_campaigns SET status = 'paused', auto_stop_reason = ?, auto_stopped_at = ?, updated_at = ? WHERE id = ?`,
+                            [pauseReason, Date.now(), Date.now(), campaignId],
+                        );
+                        db.save();
+                        refundToken = true;
+                        skipCooldown = true;
+                        this.broadcastProgress(zaloId, campaignId, item.contact_id, 'paused', pauseReason);
+                        return;
+                    }
+                } else if (warmupCheck.jitterDelayMs && warmupCheck.jitterDelayMs > 0) {
+                    // Add gentle human-like warm-up jitter (capped at 12s per slot so queue stays responsive)
+                    await new Promise((r) => setTimeout(r, Math.min(12_000, warmupCheck.jitterDelayMs!)));
+                }
+            }
+
             // Always read the freshest live Zalo API of the selected sending account (supports multi-account rotation)
             const liveZaloApi = () => (channel === 'zalo' ? (ConnectionManager.getConnection(sendingZaloId)?.api || conn?.api) : conn?.api);
 
@@ -1012,8 +1061,45 @@ class CRMQueueService {
                 blocksToSend = allBlocks;
             }
 
-            const sendBlock = (block: ContentBlock, threadId: string, threadType: number): Promise<any[]> =>
-                sendCampaignBlock(block, substitute(block.text || ''), {
+            // ── Cross-Account Contact Deduplication (Feature #6) ──────────
+            if (channel === 'zalo' && (item as any).contact_type !== 'group') {
+                const protection = AccountProtectionService.getInstance();
+                const dedupCfg = protection.getDedupConfig();
+                if (dedupCfg.enabled) {
+                    const dupCheck = protection.checkCrossAccountDuplicate({
+                        senderZaloId: sendingZaloId,
+                        contactId: effectiveContactId,
+                        phone: templateVars.phone,
+                    });
+                    if (dupCheck.isDuplicate && dedupCfg.mode === 'skip') {
+                        const skipMsg = dupCheck.reason || tr('Bỏ qua do tài khoản khác đang chăm sóc khách này');
+                        Logger.log(`[CRMQueue] [C#${campaignId}] Dedup skip ${effectiveContactId}: ${skipMsg}`);
+                        db.updateCampaignContactStatus(item.id!, 'failed', skipMsg);
+                        db.save();
+                        refundToken = true;
+                        skipCooldown = true;
+                        this.broadcastProgress(zaloId, campaignId, effectiveContactId, 'failed', skipMsg);
+                        this.checkCampaignCompletion(campaignId, zaloId);
+                        return;
+                    }
+                }
+            }
+
+            const sendBlock = async (block: ContentBlock, threadId: string, threadType: number): Promise<any[]> => {
+                const rawSub = substitute(block.text || '');
+                let finalMsg = rawSub;
+                if (rawSub.trim() && threadType === 0) {
+                    const spun = await smartSpinCampaignMessage({
+                        baseText: rawSub,
+                        ownerZaloId: sendingZaloId,
+                        contactId: threadId,
+                        displayName: templateVars.name,
+                        salutation: templateVars.gender || 'Anh/Chị',
+                        channel,
+                    });
+                    finalMsg = spun.text;
+                }
+                const res = await sendCampaignBlock(block, finalMsg, {
                     channel,
                     accountId: sendingZaloId,
                     threadId,
@@ -1021,6 +1107,11 @@ class CRMQueueService {
                     zaloApi: liveZaloApi(),
                     options: sendOptions,
                 });
+                if (channel === 'zalo') {
+                    AccountProtectionService.getInstance().recordAccountSend(sendingZaloId);
+                }
+                return res;
+            };
 
             const firstBlock = blocksToSend[0];
             const displayText = (raw: string) => {

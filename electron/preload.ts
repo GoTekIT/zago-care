@@ -710,6 +710,30 @@ contextBridge.exposeInMainWorld('electronAPI', {
     followupSendNow:         (params: any) => ipcRenderer.invoke('ai:followup:sendNow', params),
   },
 
+  // ─── Growth & Automation Suite (AI Lead Scoring, Kanban, Warm-up, Dedup, Smart Spin, GoTek Leads) ─
+  growth: {
+    leadsList:               (opts?: any) => ipcRenderer.invoke('growth:leads:list', opts || {}),
+    leadsUpdate:             (params: any) => ipcRenderer.invoke('growth:leads:update', params),
+    leadsDelete:             (params: any) => ipcRenderer.invoke('growth:leads:delete', params),
+    leadsRescan:             (params?: any) => ipcRenderer.invoke('growth:leads:rescan', params || {}),
+    leadsGetConfig:          () => ipcRenderer.invoke('growth:leads:getConfig'),
+    leadsSaveConfig:         (patch: any) => ipcRenderer.invoke('growth:leads:saveConfig', patch),
+    leadsAntiDrop:           (opts?: any) => ipcRenderer.invoke('growth:leads:antiDrop', opts || {}),
+    leadsSendEodLark:        () => ipcRenderer.invoke('growth:leads:sendEodLark'),
+    protectionGetAll:        () => ipcRenderer.invoke('growth:protection:getAll'),
+    protectionSaveWarmup:    (params: any) => ipcRenderer.invoke('growth:protection:saveWarmup', params),
+    protectionSaveDedup:     (patch: any) => ipcRenderer.invoke('growth:protection:saveDedup', patch),
+    protectionScanDuplicates:(opts?: any) => ipcRenderer.invoke('growth:protection:scanDuplicates', opts || {}),
+    protectionSaveRoundRobin:(patch: any) => ipcRenderer.invoke('growth:protection:saveRoundRobin', patch),
+    protectionSaveSmartSpin: (patch: any) => ipcRenderer.invoke('growth:protection:saveSmartSpin', patch),
+    gotekGetConfig:          () => ipcRenderer.invoke('growth:gotek:getConfig'),
+    gotekSaveConfig:         (patch: any) => ipcRenderer.invoke('growth:gotek:saveConfig', patch),
+    gotekPing:               () => ipcRenderer.invoke('growth:gotek:ping'),
+    gotekPollNow:            () => ipcRenderer.invoke('growth:gotek:pollNow'),
+    gotekTestLead:           (lead: any) => ipcRenderer.invoke('growth:gotek:testLead', lead),
+    gotekSyncPipeline:       () => ipcRenderer.invoke('growth:gotek:syncPipeline'),
+  },
+
   // ─── Team Collaboration & Lark SLA/KPI Alerts ─────────────────────
   collab: {
     setPresence:         (params: any) => ipcRenderer.invoke('collab:setPresence', params),
@@ -1367,6 +1391,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       'ai:activityLog',
       'ai:oauthUpdated',
       'ai:cliAuthUpdated',
+      'crm:leadScored',
+      'gotek:leadProcessed',
       'db:pinnedConversationChanged',
       'db:starredMessageChanged',
       'db:contactFlagsChanged',

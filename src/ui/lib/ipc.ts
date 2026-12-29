@@ -1766,6 +1766,28 @@ export const ipc = {
   update: window.electronAPI?.update,
   support: window.electronAPI?.support,
   collab: window.electronAPI?.collab,
+  growth: (window.electronAPI as any)?.growth as {
+    leadsList: (opts?: any) => Promise<any>;
+    leadsUpdate: (params: any) => Promise<any>;
+    leadsDelete: (params: { ownerZaloId: string; contactId: string }) => Promise<any>;
+    leadsRescan: (params?: any) => Promise<any>;
+    leadsGetConfig: () => Promise<any>;
+    leadsSaveConfig: (patch: any) => Promise<any>;
+    leadsAntiDrop: (opts?: any) => Promise<any>;
+    leadsSendEodLark: () => Promise<any>;
+    protectionGetAll: () => Promise<any>;
+    protectionSaveWarmup: (params: any) => Promise<any>;
+    protectionSaveDedup: (patch: any) => Promise<any>;
+    protectionScanDuplicates: (opts?: any) => Promise<any>;
+    protectionSaveRoundRobin: (patch: any) => Promise<any>;
+    protectionSaveSmartSpin: (patch: any) => Promise<any>;
+    gotekGetConfig: () => Promise<any>;
+    gotekSaveConfig: (patch: any) => Promise<any>;
+    gotekPing: () => Promise<any>;
+    gotekPollNow: () => Promise<any>;
+    gotekTestLead: (lead: any) => Promise<any>;
+    gotekSyncPipeline: () => Promise<any>;
+  } | undefined,
   lark: window.electronAPI?.lark,
   arch: window.electronAPI?.arch,
   on: window.electronAPI?.on,

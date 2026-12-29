@@ -19,6 +19,7 @@ import { erpRoutes } from './erp';
 import { aiRoutes } from './ai';
 import { mediaRoutes } from './media';
 import { employeeRoutes } from './employees';
+import { gotekRoutes } from './gotek';
 
 export interface RouteDeps {
     uploads: UploadStore;
@@ -46,6 +47,7 @@ export function buildRoutes(deps: RouteDeps): RouteDef[] {
         aiRoutes(),
         mediaRoutes({ uploads: deps.uploads }),
         employeeRoutes(),
+        gotekRoutes(),
     ];
     for (const extra of deps.extra || []) groups.push(extra());
     return groups.flat();

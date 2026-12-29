@@ -379,6 +379,16 @@ class LarkAlertService {
         });
     }
 
+    public async sendCustomCard(opts: {
+        title: string;
+        template: 'blue' | 'red' | 'orange' | 'green' | 'grey';
+        body: string;
+        webhookUrl?: string;
+    }): Promise<{ success: boolean; error?: string }> {
+        const url = String(opts.webhookUrl || this.getConfig().webhookUrl || DEFAULT_LARK_ALERT_WEBHOOK_URL).trim();
+        return this.postCard(url, { title: opts.title, template: opts.template, body: opts.body });
+    }
+
     private async postCard(
         webhookUrl: string,
         opts: { title: string; template: 'blue' | 'red' | 'orange' | 'green' | 'grey'; body: string },

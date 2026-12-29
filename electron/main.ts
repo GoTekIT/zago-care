@@ -15,6 +15,7 @@ import { registerCRMIpc } from './ipc/crm/crmIpc';
 import { registerWorkflowIpc } from './ipc/workflow/workflowIpc';
 import { registerIntegrationIpc } from './ipc/integrations/integrationIpc';
 import { registerAIAssistantIpc } from './ipc/ai/aiAssistantIpc';
+import { registerGrowthIpc } from './ipc/growth/growthIpc';
 import { registerUtilIpc } from './ipc/util/utilIpc';
 import { registerEmployeeIpc } from './ipc/employee/employeeIpc';
 import { registerRelayIpc } from './ipc/network/relayIpc';
@@ -42,6 +43,8 @@ import TeamCollaborationService from '../src/services/collaboration/TeamCollabor
 import LarkAlertService from '../src/services/notifications/LarkAlertService';
 import AILearningService from '../src/services/ai/AILearningService';
 import AIFollowupService from '../src/services/ai/AIFollowupService';
+import AILeadScoringService from '../src/services/ai/AILeadScoringService';
+import GotekLeadWebhookService from '../src/services/crm/GotekLeadWebhookService';
 import { setupRealtimeUpdater } from './app/realtimeUpdater';
 import ApiPlatform from '../src/services/api/ApiPlatform';
 import WorkspaceManager from '../src/utils/app/WorkspaceManager';
@@ -1736,6 +1739,7 @@ app.whenReady().then(async () => {
   registerWorkflowIpc();
   registerIntegrationIpc();
   registerAIAssistantIpc();
+  registerGrowthIpc();
   registerUtilIpc();
   registerEmployeeIpc();
   registerRelayIpc();
@@ -1857,6 +1861,8 @@ app.whenReady().then(async () => {
     LarkAlertService.getInstance().start();
     AILearningService.getInstance().start();
     AIFollowupService.getInstance().start();
+    AILeadScoringService.getInstance().start();
+    GotekLeadWebhookService.getInstance().start();
     try {
       const AIWebLoginService = require('../src/services/ai/AIWebLoginService').default;
       const webSvc = AIWebLoginService.getInstance();
@@ -2081,6 +2087,10 @@ app.on('before-quit', (event) => {
   try {
     AILearningService.getInstance().stop();
   } catch {}
+  try {
+    AILeadScoringService.getInstance().stop();
+    GotekLeadWebhookService.getInstance().stop();
+  } catch {}
 });
 
 // ─── Last-resort: ensure DB is closed before process exits ──────────────────
@@ -2095,6 +2105,10 @@ app.on('will-quit', () => {
   } catch {}
   try {
     AILearningService.getInstance().stop();
+  } catch {}
+  try {
+    AILeadScoringService.getInstance().stop();
+    GotekLeadWebhookService.getInstance().stop();
   } catch {}
   try { DatabaseService.getInstance().close(); } catch {}
 });

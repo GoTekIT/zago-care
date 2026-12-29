@@ -20,6 +20,34 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.2.0',
+    date: '12/2026',
+    type: 'minor',
+    highlights: [
+      tr('**Bộ tính năng AI Chốt đơn & Pipeline Kanban (CRM → Pipeline AI)**: AI tự động chấm điểm khách **Nóng / Ấm / Lạnh** theo thời gian thực, tự gắn nhãn tín hiệu mua hàng, bắn cảnh báo Khách Nóng tức thì về **Lark Bot** kèm câu gợi ý chốt sale, bảng **Kanban 6 giai đoạn kéo-thả** tính tổng giá trị deal, và **Radar Anti-Drop** nhắc khách bị bỏ quên + tổng kết KPI cuối ngày về Lark.'),
+      tr('**Bộ Bảo vệ Tài khoản & Quy mô Chiến dịch (CRM → Bảo vệ & GoTek)**: Chế độ **Nuôi nick & Làm ấm tài khoản** tăng dần hạn mức theo tuần (20→40→70→120 tin/ngày) trong giờ hành chính, **Luân phiên đa tài khoản Round-Robin & Tự chuyển dự phòng**, **Chống nhắn trùng khách giữa các nhân sự** (cục bộ + đồng bộ đa máy qua `gotek.asia`), và **AI Smart Spin** cá nhân hoá văn phong tự nhiên cho từng người nhận.'),
+      tr('**Đồng bộ Form Website `gotek.asia` → Tự nhắn Zalo chào khách trong 30 giây**: Cơ chế dự phòng 3 lớp (`/api/*` → `/wp-json/zago/v1/*` → cục bộ) kèm WordPress Plugin `gotek-zago-api` v1.2.0 tự bắt Contact Form 7 / Elementor Pro, tự tìm Zalo theo SĐT, gửi lời chào, đẩy vào Pipeline Nóng, lên lịch Follow-up 1–3–7–30 và báo Lark Bot.'),
+      tr('**Thay thế 100% icon sang bộ thư viện `lucide-react`** chuẩn đồng nhất toàn ứng dụng (loại bỏ hoàn toàn SVG vẽ tay rời rạc).'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('Thêm tab **CRM → Pipeline AI**: Bảng Kanban kéo-thả 6 cột (`Khách mới` → `Đang tư vấn` → `Đã gửi báo giá` → `Chờ ký / Chốt` → `Đã chốt đơn` → `Chưa phù hợp`), chấm điểm AI Lead Scoring realtime, cảnh báo Khách Nóng Lark Bot, Radar Anti-Drop và nút gửi Báo cáo tổng kết cuối ngày.'),
+          tr('Thêm tab **CRM → Bảo vệ & GoTek**: Cấu hình Nuôi nick từng tài khoản, Pool tài khoản dự phòng Round-Robin, bật/tắt AI Smart Spin chiến dịch, Quét & Chống nhắn trùng khách giữa các tài khoản, và cấu hình/test luồng Form Website `gotek.asia` → Zalo 30 giây.'),
+          tr('Thêm REST Webhook `POST /api/v1/webhooks/gotek-lead` và nâng cấp WordPress Plugin `gotek-zago-api.zip` v1.2.0 + Node.js `server.mjs` hỗ trợ đồng bộ Lead, Pipeline và Chống trùng đa máy không xung đột.'),
+        ],
+      },
+      {
+        category: 'improved',
+        items: [
+          tr('Thay thế toàn bộ icon (kể cả biểu tượng AI & nền tảng) trong `icons.tsx` sang thư viện chuẩn `lucide-react`.'),
+          tr('Tích hợp trực tiếp Nuôi nick, Tự chuyển tài khoản dự phòng, Chống nhắn trùng và AI Smart Spin vào hàng đợi gửi chiến dịch `CRMQueueService`.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.1.12',
     date: '12/2026',
     type: 'minor',

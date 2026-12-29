@@ -1,0 +1,680 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+    AlertTriangle,
+    Bell,
+    CalendarClock,
+    CheckCircle2,
+    CloudUpload,
+    Copy,
+    DollarSign,
+    Flame,
+    Kanban,
+    Loader2,
+    MessageSquare,
+    Phone,
+    RefreshCw,
+    Search,
+    Send,
+    Settings2,
+    Snowflake,
+    Sparkles,
+    Sun,
+    Trash2,
+    TrendingUp,
+} from 'lucide-react';
+import ipc from '@/lib/ipc';
+import { useAppStore } from '@/store/app/appStore';
+
+type PipelineStage = 'new' | 'consulting' | 'quoted' | 'negotiating' | 'won' | 'lost';
+type LeadTier = 'hot' | 'warm' | 'cold';
+
+const STAGES: Array<{ id: PipelineStage; label: string; dot: string; headerBg: string; border: string }> = [
+    { id: 'new',         label: 'Khách mới',      dot: 'bg-sky-500',     headerBg: 'bg-sky-500/10 text-sky-500',         border: 'border-sky-500/25' },
+    { id: 'consulting',  label: 'Đang tư vấn',    dot: 'bg-blue-500',    headerBg: 'bg-blue-500/10 text-blue-500',       border: 'border-blue-500/25' },
+    { id: 'quoted',      label: 'Đã gửi báo giá', dot: 'bg-amber-500',   headerBg: 'bg-amber-500/10 text-amber-500',     border: 'border-amber-500/25' },
+    { id: 'negotiating', label: 'Chờ ký / Chốt',  dot: 'bg-purple-500',  headerBg: 'bg-purple-500/10 text-purple-500',   border: 'border-purple-500/25' },
+    { id: 'won',         label: 'Đã chốt đơn',    dot: 'bg-emerald-500', headerBg: 'bg-emerald-500/10 text-emerald-500', border: 'border-emerald-500/25' },
+    { id: 'lost',        label: 'Chưa phù hợp',   dot: 'bg-slate-400',   headerBg: 'bg-slate-500/10 text-slate-400',     border: 'border-border' },
+];
+
+function formatVnd(val: number): string {
+    if (!val || val <= 0) return '0đ';
+    return `${Math.round(val).toLocaleString('vi-VN')}đ`;
+}
+
+function TierBadge({ tier, score }: { tier: LeadTier; score: number }) {
+    if (tier === 'hot') {
+        return (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-500/15 text-orange-500 text-[10px] font-bold">
+                <Flame className="h-3 w-3" /> Nóng · {score}đ
+            </span>
+        );
+    }
+    if (tier === 'warm') {
+        return (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500 text-[10px] font-bold">
+                <Sun className="h-3 w-3" /> Ấm · {score}đ
+            </span>
+        );
+    }
+    return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-500/15 text-slate-400 text-[10px] font-semibold">
+            <Snowflake className="h-3 w-3" /> Lạnh · {score}đ
+        </span>
+    );
+}
+
+export default function KanbanPipelinePanel({ ownerZaloId }: { ownerZaloId?: string }) {
+    const { openQuickChat, showNotification } = useAppStore();
+    const [subView, setSubView] = useState<'kanban' | 'antidrop' | 'config'>('kanban');
+    const [leads, setLeads] = useState<any[]>([]);
+    const [summary, setSummary] = useState<any>(null);
+    const [antiDrop, setAntiDrop] = useState<any[]>([]);
+    const [config, setConfig] = useState<any>(null);
+
+    const [search, setSearch] = useState('');
+    const [tierFilter, setTierFilter] = useState<'all' | LeadTier>('all');
+    const [scopeAll, setScopeAll] = useState(true);
+
+    const [loading, setLoading] = useState(false);
+    const [rescanning, setRescanning] = useState(false);
+    const [sendingEod, setSendingEod] = useState(false);
+    const [syncingCloud, setSyncingCloud] = useState(false);
+    const [draggingKey, setDraggingKey] = useState<string | null>(null);
+    const [dragOverStage, setDragOverStage] = useState<PipelineStage | null>(null);
+    const [editingDealKey, setEditingDealKey] = useState<string | null>(null);
+    const [editingDealVal, setEditingDealVal] = useState('');
+    const [enrollingKey, setEnrollingKey] = useState<string | null>(null);
+
+    const loadAll = useCallback(async () => {
+        if (!ipc.growth) return;
+        setLoading(true);
+        try {
+            const ownerFilter = scopeAll ? undefined : ownerZaloId;
+            const [listRes, antiRes, cfgRes] = await Promise.all([
+                ipc.growth.leadsList({ ownerZaloId: ownerFilter, tier: tierFilter, search: search.trim() || undefined, limit: 300 }),
+                ipc.growth.leadsAntiDrop({ ownerZaloId: ownerFilter, limit: 50 }),
+                ipc.growth.leadsGetConfig(),
+            ]);
+            if (listRes?.success) {
+                setLeads(listRes.leads || []);
+                setSummary(listRes.summary || null);
+            }
+            if (antiRes?.success) setAntiDrop(antiRes.items || []);
+            if (cfgRes?.success) setConfig(cfgRes.config || null);
+        } finally {
+            setLoading(false);
+        }
+    }, [ownerZaloId, scopeAll, search, tierFilter]);
+
+    useEffect(() => {
+        void loadAll();
+    }, [loadAll]);
+
+    useEffect(() => {
+        const unsub = (window as any).electronAPI?.on?.('crm:leadScored', () => {
+            void loadAll();
+        });
+        return () => unsub?.();
+    }, [loadAll]);
+
+    const handleRescan = async () => {
+        if (!ipc.growth) return;
+        setRescanning(true);
+        try {
+            const res = await ipc.growth.leadsRescan({ ownerZaloId: scopeAll ? undefined : ownerZaloId, limit: 100 });
+            if (res?.success) {
+                showNotification?.('success', `AI đã quét ${res.scanned} hội thoại (Phát hiện ${res.hot} khách Nóng · ${res.warm} khách Ấm)`);
+                await loadAll();
+            }
+        } finally {
+            setRescanning(false);
+        }
+    };
+
+    const handleSendEodLark = async () => {
+        if (!ipc.growth) return;
+        setSendingEod(true);
+        try {
+            const res = await ipc.growth.leadsSendEodLark();
+            showNotification?.(
+                res?.success ? 'success' : 'error',
+                res?.success ? 'Đã gửi Báo cáo KPI & Khách bị sót về Lark Bot!' : (res?.error || 'Gửi báo cáo Lark thất bại'),
+            );
+        } finally {
+            setSendingEod(false);
+        }
+    };
+
+    const handleSyncCloud = async () => {
+        if (!ipc.growth) return;
+        setSyncingCloud(true);
+        try {
+            const res = await ipc.growth.gotekSyncPipeline();
+            showNotification?.(
+                res?.success ? 'success' : 'error',
+                res?.success
+                    ? `Đã sao lưu ${res.synced} khách Pipeline lên gotek.asia (${res.routeUsed === 'primary_api' ? '/api' : 'WP REST dự phòng'})`
+                    : `Chưa đồng bộ được lên gotek.asia (${res?.error || 'offline'})`,
+            );
+        } finally {
+            setSyncingCloud(false);
+        }
+    };
+
+    const handleMoveStage = async (lead: any, nextStage: PipelineStage) => {
+        if (!ipc.growth || lead.stage === nextStage) return;
+        // Optimistic update
+        setLeads((prev) => prev.map((l) => (l.owner_zalo_id === lead.owner_zalo_id && l.contact_id === lead.contact_id ? { ...l, stage: nextStage } : l)));
+        await ipc.growth.leadsUpdate({
+            ownerZaloId: lead.owner_zalo_id,
+            contactId: lead.contact_id,
+            stage: nextStage,
+        });
+        void loadAll();
+    };
+
+    const handleSaveDealValue = async (lead: any) => {
+        const numeric = Number(String(editingDealVal).replace(/[^\d]/g, '')) || 0;
+        setEditingDealKey(null);
+        await ipc.growth?.leadsUpdate({
+            ownerZaloId: lead.owner_zalo_id,
+            contactId: lead.contact_id,
+            dealValue: numeric,
+        });
+        void loadAll();
+    };
+
+    const handleEnrollFollowup = async (lead: any) => {
+        const key = `${lead.owner_zalo_id}::${lead.contact_id}`;
+        setEnrollingKey(key);
+        try {
+            const res = await ipc.ai?.followupEnroll?.({
+                ownerZaloId: lead.owner_zalo_id,
+                contactId: lead.contact_id,
+                displayName: lead.display_name,
+                channel: lead.channel || 'zalo',
+                days: [1, 3, 7, 30],
+                careGoal: 'lead_nurture',
+                useAiContext: true,
+                stopOnReply: true,
+            });
+            showNotification?.(
+                res?.success ? 'success' : 'error',
+                res?.success
+                    ? `Đã đưa "${lead.display_name}" vào chuỗi Follow-up AI 1–3–7–30 ngày!`
+                    : (res?.error || 'Không thể tạo chuỗi Follow-up'),
+            );
+            await loadAll();
+        } finally {
+            setEnrollingKey(null);
+        }
+    };
+
+    const handleSaveConfig = async (patch: any) => {
+        if (!ipc.growth) return;
+        const res = await ipc.growth.leadsSaveConfig(patch);
+        if (res?.success) {
+            setConfig(res.config);
+            showNotification?.('success', 'Đã lưu cấu hình AI Lead Scoring & Cảnh báo Lark!');
+        }
+    };
+
+    const groupedByStage = useMemo(() => {
+        const map: Record<PipelineStage, any[]> = {
+            new: [], consulting: [], quoted: [], negotiating: [], won: [], lost: [],
+        };
+        for (const l of leads) {
+            const st = (map[l.stage as PipelineStage] ? l.stage : 'new') as PipelineStage;
+            map[st].push(l);
+        }
+        return map;
+    }, [leads]);
+
+    return (
+        <div className="h-full flex flex-col overflow-hidden bg-background">
+            {/* Top Executive KPI + Action Bar */}
+            <div className="px-4 py-3 border-b border-border bg-card/70 space-y-3 shrink-0">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 bg-muted/50 p-1 rounded-xl border border-border">
+                        <button
+                            type="button"
+                            onClick={() => setSubView('kanban')}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                                subView === 'kanban' ? 'bg-blue-600 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                            }`}
+                        >
+                            <Kanban className="h-3.5 w-3.5" />
+                            Kanban Pipeline ({summary?.total || leads.length})
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setSubView('antidrop')}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                                subView === 'antidrop' ? 'bg-orange-600 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                            }`}
+                        >
+                            <AlertTriangle className="h-3.5 w-3.5" />
+                            Khách dễ bị sót ({antiDrop.length})
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setSubView('config')}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                                subView === 'config' ? 'bg-slate-700 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                            }`}
+                        >
+                            <Settings2 className="h-3.5 w-3.5" />
+                            Cài đặt AI & Lark
+                        </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                            type="button"
+                            disabled={rescanning}
+                            onClick={() => void handleRescan()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold disabled:opacity-50"
+                        >
+                            {rescanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                            {rescanning ? 'AI đang chấm điểm...' : 'Quét & Chấm điểm AI'}
+                        </button>
+                        <button
+                            type="button"
+                            disabled={sendingEod}
+                            onClick={() => void handleSendEodLark()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-orange-500/40 bg-orange-500/10 hover:bg-orange-500/20 text-orange-500 text-xs font-semibold disabled:opacity-50"
+                        >
+                            {sendingEod ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Bell className="h-3.5 w-3.5" />}
+                            Gửi tổng kết về Lark
+                        </button>
+                        <button
+                            type="button"
+                            disabled={syncingCloud}
+                            onClick={() => void handleSyncCloud()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-xs font-medium disabled:opacity-50"
+                        >
+                            {syncingCloud ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CloudUpload className="h-3.5 w-3.5 text-blue-500" />}
+                            Đồng bộ gotek.asia
+                        </button>
+                    </div>
+                </div>
+
+                {/* Summary Stat Strip + Search */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-500/10 text-orange-500 font-bold">
+                            <Flame className="h-3.5 w-3.5" /> Nóng: {summary?.hot || 0}
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-500 font-semibold">
+                            <Sun className="h-3.5 w-3.5" /> Ấm: {summary?.warm || 0}
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-500 font-semibold">
+                            <TrendingUp className="h-3.5 w-3.5" /> Tổng Pipeline: {formatVnd(summary?.totalDealValue || 0)}
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-500 font-bold">
+                            <DollarSign className="h-3.5 w-3.5" /> Đã chốt: {formatVnd(summary?.wonValue || 0)}
+                        </span>
+                    </div>
+
+                    {subView === 'kanban' && (
+                        <div className="flex items-center gap-2">
+                            <div className="relative">
+                                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
+                                <input
+                                    value={search}
+                                    onChange={(e) => setSearch(e.target.value)}
+                                    placeholder="Tìm khách, SĐT, nhãn AI..."
+                                    className="pl-8 pr-3 py-1 rounded-lg border border-input bg-background text-xs text-foreground outline-none focus:border-blue-500 w-52"
+                                />
+                            </div>
+                            <select
+                                value={tierFilter}
+                                onChange={(e) => setTierFilter(e.target.value as any)}
+                                className="px-2.5 py-1 rounded-lg border border-input bg-background text-xs text-foreground outline-none"
+                            >
+                                <option value="all">Mọi nhiệt độ</option>
+                                <option value="hot">Chỉ khách Nóng</option>
+                                <option value="warm">Chỉ khách Ấm</option>
+                                <option value="cold">Chỉ khách Lạnh</option>
+                            </select>
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer select-none">
+                                <input type="checkbox" checked={scopeAll} onChange={(e) => setScopeAll(e.target.checked)} className="accent-blue-600" />
+                                Tất cả tài khoản
+                            </label>
+                            <button
+                                type="button"
+                                onClick={() => void loadAll()}
+                                className="p-1.5 rounded-lg border border-border hover:bg-muted text-muted-foreground"
+                                title="Làm mới"
+                            >
+                                <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+                            </button>
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            {/* BODY */}
+            {subView === 'kanban' ? (
+                <div className="flex-1 overflow-x-auto overflow-y-hidden p-4">
+                    <div className="flex gap-3 h-full min-w-max">
+                        {STAGES.map((st) => {
+                            const colLeads = groupedByStage[st.id] || [];
+                            const colValue = colLeads.reduce((acc, l) => acc + (Number(l.deal_value) || 0), 0);
+                            const isOver = dragOverStage === st.id;
+                            return (
+                                <div
+                                    key={st.id}
+                                    onDragOver={(e) => { e.preventDefault(); setDragOverStage(st.id); }}
+                                    onDragLeave={() => setDragOverStage(null)}
+                                    onDrop={(e) => {
+                                        e.preventDefault();
+                                        setDragOverStage(null);
+                                        const key = e.dataTransfer.getData('text/plain') || draggingKey;
+                                        const dragged = leads.find((l) => `${l.owner_zalo_id}::${l.contact_id}` === key);
+                                        if (dragged) void handleMoveStage(dragged, st.id);
+                                        setDraggingKey(null);
+                                    }}
+                                    className={`w-76 shrink-0 flex flex-col rounded-2xl border bg-muted/20 transition-all ${
+                                        isOver ? 'border-blue-500 ring-2 ring-blue-500/25 bg-blue-500/5' : st.border
+                                    }`}
+                                >
+                                    {/* Column Header */}
+                                    <div className={`px-3.5 py-2.5 rounded-t-2xl border-b border-border/70 flex items-center justify-between gap-2 ${st.headerBg}`}>
+                                        <div className="flex items-center gap-2 min-w-0">
+                                            <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${st.dot}`} />
+                                            <span className="text-xs font-bold truncate">{st.label}</span>
+                                            <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-background/70">
+                                                {colLeads.length}
+                                            </span>
+                                        </div>
+                                        <span className="text-[10px] font-bold shrink-0">{formatVnd(colValue)}</span>
+                                    </div>
+
+                                    {/* Cards */}
+                                    <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
+                                        {colLeads.length === 0 ? (
+                                            <div className="rounded-xl border border-dashed border-border/70 py-8 px-3 text-center text-[11px] text-muted-foreground">
+                                                Kéo thả khách hàng vào cột này
+                                            </div>
+                                        ) : (
+                                            colLeads.map((l) => {
+                                                const cardKey = `${l.owner_zalo_id}::${l.contact_id}`;
+                                                const isEditingDeal = editingDealKey === cardKey;
+                                                return (
+                                                    <div
+                                                        key={cardKey}
+                                                        draggable
+                                                        onDragStart={(e) => {
+                                                            setDraggingKey(cardKey);
+                                                            e.dataTransfer.setData('text/plain', cardKey);
+                                                        }}
+                                                        className="rounded-xl border border-border bg-card p-3 space-y-2 shadow-xs hover:border-blue-500/45 cursor-grab active:cursor-grabbing transition-colors"
+                                                    >
+                                                        <div className="flex items-start justify-between gap-2">
+                                                            <div className="min-w-0">
+                                                                <p className="text-xs font-bold text-foreground truncate">{l.display_name}</p>
+                                                                {l.phone && (
+                                                                    <p className="text-[10px] text-muted-foreground inline-flex items-center gap-1">
+                                                                        <Phone className="h-2.5 w-2.5" /> {l.phone}
+                                                                    </p>
+                                                                )}
+                                                            </div>
+                                                            <TierBadge tier={l.tier} score={l.score} />
+                                                        </div>
+
+                                                        {/* AI Tags */}
+                                                        {Array.isArray(l.tags) && l.tags.length > 0 && (
+                                                            <div className="flex flex-wrap gap-1">
+                                                                {l.tags.slice(0, 3).map((tag: string) => (
+                                                                    <span key={tag} className="px-1.5 py-0.5 rounded bg-muted text-[9px] font-semibold text-foreground/80">
+                                                                        {tag}
+                                                                    </span>
+                                                                ))}
+                                                            </div>
+                                                        )}
+
+                                                        {/* Intent / Last message */}
+                                                        {l.intent_summary && (
+                                                            <p className="text-[11px] text-muted-foreground line-clamp-2 leading-snug">
+                                                                {l.intent_summary}
+                                                            </p>
+                                                        )}
+
+                                                        {/* Deal value inline edit */}
+                                                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/50">
+                                                            {isEditingDeal ? (
+                                                                <div className="flex items-center gap-1 flex-1">
+                                                                    <input
+                                                                        autoFocus
+                                                                        value={editingDealVal}
+                                                                        onChange={(e) => setEditingDealVal(e.target.value)}
+                                                                        onKeyDown={(e) => {
+                                                                            if (e.key === 'Enter') void handleSaveDealValue(l);
+                                                                            if (e.key === 'Escape') setEditingDealKey(null);
+                                                                        }}
+                                                                        placeholder="VD: 15000000"
+                                                                        className="w-full px-2 py-0.5 rounded border border-blue-500 bg-background text-[11px] text-foreground outline-none"
+                                                                    />
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => void handleSaveDealValue(l)}
+                                                                        className="px-2 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold"
+                                                                    >
+                                                                        Lưu
+                                                                    </button>
+                                                                </div>
+                                                            ) : (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => { setEditingDealKey(cardKey); setEditingDealVal(String(l.deal_value || '')); }}
+                                                                    className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-500 hover:underline"
+                                                                    title="Bấm để cập nhật giá trị đơn hàng dự kiến"
+                                                                >
+                                                                    <DollarSign className="h-3 w-3" />
+                                                                    {l.deal_value > 0 ? formatVnd(l.deal_value) : 'Nhập giá trị'}
+                                                                </button>
+                                                            )}
+
+                                                            <div className="flex items-center gap-1 shrink-0">
+                                                                {l.suggested_reply && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            void navigator.clipboard?.writeText(l.suggested_reply);
+                                                                            showNotification?.('success', 'Đã copy câu gợi ý chốt sale của AI!');
+                                                                        }}
+                                                                        title="Copy câu gợi ý chốt sale từ AI"
+                                                                        className="p-1 rounded hover:bg-muted text-purple-400"
+                                                                    >
+                                                                        <Copy className="h-3 w-3" />
+                                                                    </button>
+                                                                )}
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => void handleEnrollFollowup(l)}
+                                                                    disabled={enrollingKey === cardKey}
+                                                                    title="Đưa vào Follow-up AI 1–3–7–30 ngày"
+                                                                    className="p-1 rounded hover:bg-muted text-blue-500 disabled:opacity-40"
+                                                                >
+                                                                    <CalendarClock className="h-3 w-3" />
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => openQuickChat?.({
+                                                                        zaloId: l.owner_zalo_id,
+                                                                        threadId: l.contact_id,
+                                                                        name: l.display_name,
+                                                                        avatar: l.avatar || '',
+                                                                    })}
+                                                                    title="Mở cửa sổ chat nhanh"
+                                                                    className="p-1 rounded hover:bg-muted text-emerald-500"
+                                                                >
+                                                                    <MessageSquare className="h-3 w-3" />
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={async () => {
+                                                                        await ipc.growth?.leadsDelete({ ownerZaloId: l.owner_zalo_id, contactId: l.contact_id });
+                                                                        void loadAll();
+                                                                    }}
+                                                                    title="Xoá khỏi Pipeline"
+                                                                    className="p-1 rounded hover:bg-red-500/10 text-muted-foreground hover:text-red-400"
+                                                                >
+                                                                    <Trash2 className="h-3 w-3" />
+                                                                </button>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })
+                                        )}
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
+            ) : subView === 'antidrop' ? (
+                /* ─── Feature #2: Anti-Drop Forgotten Leads View ─── */
+                <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                    <div className="rounded-2xl border border-orange-500/30 bg-orange-500/5 p-4 flex flex-wrap items-center justify-between gap-3">
+                        <div className="space-y-1">
+                            <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                                <AlertTriangle className="h-4 w-4 text-orange-500" />
+                                Radar phát hiện khách có nguy cơ bị bỏ quên (Anti-Drop Lead)
+                            </h3>
+                            <p className="text-xs text-muted-foreground">
+                                Tự động gom các khách đã nhắn quá {config?.antiDropSlaMinutes || 15} phút chưa được trả lời, hoặc khách Nóng/Cân nhắc chưa có lịch Follow-up 1–3–7–30 ngày.
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            disabled={sendingEod}
+                            onClick={() => void handleSendEodLark()}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold disabled:opacity-50"
+                        >
+                            <Send className="h-3.5 w-3.5" />
+                            Gửi danh sách & KPI cuối ngày về Lark ngay
+                        </button>
+                    </div>
+
+                    {antiDrop.length === 0 ? (
+                        <div className="rounded-2xl border border-dashed border-border py-12 text-center space-y-2">
+                            <CheckCircle2 className="h-8 w-8 text-emerald-500 mx-auto" />
+                            <p className="text-sm font-bold text-foreground">Không có khách hàng nào đang bị bỏ quên!</p>
+                            <p className="text-xs text-muted-foreground">Bấm "Quét & Chấm điểm AI" ở góc trên để cập nhật dữ liệu mới nhất.</p>
+                        </div>
+                    ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            {antiDrop.map((item) => {
+                                const k = `${item.owner_zalo_id}::${item.contact_id}`;
+                                return (
+                                    <div key={k} className="rounded-2xl border border-border bg-card p-4 space-y-2.5">
+                                        <div className="flex items-start justify-between gap-2">
+                                            <div className="min-w-0">
+                                                <p className="text-sm font-bold text-foreground truncate">{item.display_name}</p>
+                                                <p className="text-[11px] font-semibold text-orange-500">{item.reasonLabel}</p>
+                                            </div>
+                                            <TierBadge tier={item.tier} score={item.score} />
+                                        </div>
+                                        {item.last_customer_msg && (
+                                            <p className="text-xs text-muted-foreground bg-muted/40 rounded-lg p-2.5 line-clamp-2">
+                                                "{item.last_customer_msg}"
+                                            </p>
+                                        )}
+                                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                                            <button
+                                                type="button"
+                                                onClick={() => openQuickChat?.({
+                                                    zaloId: item.owner_zalo_id,
+                                                    threadId: item.contact_id,
+                                                    name: item.display_name,
+                                                    avatar: item.avatar || '',
+                                                })}
+                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                                            >
+                                                <MessageSquare className="h-3.5 w-3.5" /> Trả lời ngay
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={item.hasActiveFollowup || enrollingKey === k}
+                                                onClick={() => void handleEnrollFollowup(item)}
+                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold disabled:opacity-45"
+                                            >
+                                                <CalendarClock className="h-3.5 w-3.5" />
+                                                {item.hasActiveFollowup ? 'Đã có lịch Follow-up' : 'Đưa vào Follow-up 1-3-7-30'}
+                                            </button>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+            ) : (
+                /* ─── Configuration View ─── */
+                <div className="flex-1 overflow-y-auto p-5">
+                    {config && (
+                        <div className="max-w-2xl rounded-2xl border border-border bg-card p-5 space-y-4">
+                            <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                                <Settings2 className="h-4 w-4 text-blue-500" />
+                                Cấu hình AI Chấm điểm khách nóng & Báo cáo cuối ngày Lark Bot
+                            </h3>
+                            <div className="space-y-3 text-xs">
+                                <label className="flex items-center justify-between gap-3 py-2 border-b border-border/60 cursor-pointer">
+                                    <span><strong>Bật AI tự động chấm điểm khách hàng realtime</strong> (Zalo / Facebook / Telegram)</span>
+                                    <input type="checkbox" checked={config.enabled} onChange={(e) => void handleSaveConfig({ enabled: e.target.checked })} className="accent-blue-600 w-4 h-4" />
+                                </label>
+                                <label className="flex items-center justify-between gap-3 py-2 border-b border-border/60 cursor-pointer">
+                                    <span><strong>Tự động bắn thẻ cảnh báo Lark Bot khi có Khách NÓNG</strong> (hỏi giá, xin demo, gửi SĐT, chốt đơn)</span>
+                                    <input type="checkbox" checked={config.larkHotAlertEnabled} onChange={(e) => void handleSaveConfig({ larkHotAlertEnabled: e.target.checked })} className="accent-blue-600 w-4 h-4" />
+                                </label>
+                                <label className="flex items-center justify-between gap-3 py-2 border-b border-border/60 cursor-pointer">
+                                    <span><strong>Dùng AI gợi ý câu chốt sale thông minh</strong> cho từng khách Nóng</span>
+                                    <input type="checkbox" checked={config.useAiEnrichment} onChange={(e) => void handleSaveConfig({ useAiEnrichment: e.target.checked })} className="accent-blue-600 w-4 h-4" />
+                                </label>
+                                <label className="flex items-center justify-between gap-3 py-2 border-b border-border/60 cursor-pointer">
+                                    <span><strong>Tự động gửi Báo cáo KPI & Khách bị sót cuối ngày qua Lark</strong></span>
+                                    <input type="checkbox" checked={config.eodSummaryEnabled} onChange={(e) => void handleSaveConfig({ eodSummaryEnabled: e.target.checked })} className="accent-blue-600 w-4 h-4" />
+                                </label>
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                                    <div>
+                                        <label className="block text-[11px] text-muted-foreground mb-1">Ngưỡng điểm Khách Nóng</label>
+                                        <input
+                                            type="number"
+                                            value={config.hotThreshold}
+                                            onChange={(e) => void handleSaveConfig({ hotThreshold: Number(e.target.value) })}
+                                            className="w-full rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-[11px] text-muted-foreground mb-1">Cảnh báo chưa trả lời sau (phút)</label>
+                                        <input
+                                            type="number"
+                                            value={config.antiDropSlaMinutes}
+                                            onChange={(e) => void handleSaveConfig({ antiDropSlaMinutes: Number(e.target.value) })}
+                                            className="w-full rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-[11px] text-muted-foreground mb-1">Giờ gửi báo cáo cuối ngày</label>
+                                        <input
+                                            type="number"
+                                            min={0}
+                                            max={23}
+                                            value={config.eodSummaryHour}
+                                            onChange={(e) => void handleSaveConfig({ eodSummaryHour: Number(e.target.value) })}
+                                            className="w-full rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs"
+                                        />
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            )}
+        </div>
+    );
+}

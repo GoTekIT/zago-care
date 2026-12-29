@@ -31,10 +31,12 @@ import { campaignInvitesToGroups } from '../../../shared/crm/campaignCopy';
 import ScanPanel from './scan/ScanPanel';
 import ScanHistoryTab from './scan/ScanHistoryTab';
 import ScanStatsTab from './scan/ScanStatsTab';
+import KanbanPipelinePanel from './pipeline/KanbanPipelinePanel';
+import GrowthAutomationPanel from './growth/GrowthAutomationPanel';
 import { Spinner } from '@/components/common/PageLoading';
 import { CHANNEL } from '@/lib/channels/channelHelper';
 import {
-  CampaignIcon, ChartIcon, ClipboardListIcon, CloudIcon, HardDriveIcon, PlusIcon, SearchIcon, SendIcon, ShieldIcon, UserIcon,
+  CampaignIcon, ChartIcon, ClipboardListIcon, CloudIcon, ColumnsIcon, GlobeIcon, HardDriveIcon, PlusIcon, SearchIcon, SendIcon, ShieldIcon, UserIcon,
   UserPlusIcon, UsersIcon, WifiIcon
 } from '@/components/common/icons';
 import { Button, EmptyState } from '@/components/ui';
@@ -755,7 +757,7 @@ export default function CRMPage() {
       {/* Top bar */}
       <div className="flex items-center gap-3 px-5 py-3 border-b border-border flex-shrink-0 bg-card">
         <div className="flex bg-muted rounded-lg p-0.5">
-          {(['search', 'contacts', 'groups', 'requests', 'campaigns', 'history', 'limits', 'scan', 'scan_history', 'scan_stats'] as const).filter(t => {
+          {(['search', 'contacts', 'groups', 'requests', 'campaigns', 'pipeline', 'growth', 'history', 'limits', 'scan', 'scan_history', 'scan_stats'] as const).filter(t => {
             if (t === 'search') return channelCap.supportsCRMSearch;
             if (t === 'requests') return channelCap.supportsFriendRequest;
             if (t === 'campaigns') return channelCap.supportsCampaigns;
@@ -792,6 +794,8 @@ export default function CRMPage() {
                   </span>
                 )
                 : t === 'campaigns' ? <>{trx('<0/> Chiến dịch{{v1}}', { 0: <CampaignIcon className="w-4 h-4 mr-2" />, v1: store.campaigns.length ? ` (${store.campaigns.length})` : '' })}</>
+                : t === 'pipeline' ? <>{trx('<0/> Pipeline AI', { 0: <ColumnsIcon className="w-4 h-4 mr-2" /> })}</>
+                : t === 'growth' ? <>{trx('<0/> Bảo vệ & GoTek', { 0: <GlobeIcon className="w-4 h-4 mr-2" /> })}</>
                 : t === 'history' ? <>{trx('<0/> Lịch sử', { 0: <ClipboardListIcon className="w-4 h-4 mr-2" /> })}</>
                 : t === 'limits' ? <>{trx('<0/> Giới hạn', { 0: <ShieldIcon className="w-4 h-4 mr-2" /> })}</>
                 : t === 'scan' ? <>{trx('<0/> Quét dữ liệu', { 0: <SearchIcon className="w-4 h-4 mr-2" /> })}</>
@@ -972,6 +976,18 @@ export default function CRMPage() {
           )}
 
           {/* ── Scan Stats tab ── */}
+          {store.tab === 'pipeline' && (
+            <div className="flex-1 overflow-hidden">
+              <KanbanPipelinePanel ownerZaloId={activeAccountId || undefined} />
+            </div>
+          )}
+
+          {store.tab === 'growth' && (
+            <div className="flex-1 overflow-hidden">
+              <GrowthAutomationPanel />
+            </div>
+          )}
+
           {store.tab === 'scan_stats' && (
             <div className="flex-1 overflow-hidden">
               <ScanStatsTab accountId={activeAccountId || ''} />

@@ -1458,6 +1458,79 @@ class DatabaseService {
             CREATE INDEX IF NOT EXISTS idx_conv_assignments_assignee ON conversation_assignments(assignee_id);
         `);
 
+        // AI Lead Scoring & Kanban Sales Pipeline (Features #1, #2, #7)
+        this.exec(`
+            CREATE TABLE IF NOT EXISTS crm_lead_scores (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_zalo_id TEXT NOT NULL,
+                contact_id TEXT NOT NULL,
+                channel TEXT NOT NULL DEFAULT 'zalo',
+                display_name TEXT NOT NULL DEFAULT '',
+                phone TEXT NOT NULL DEFAULT '',
+                avatar TEXT NOT NULL DEFAULT '',
+                tier TEXT NOT NULL DEFAULT 'cold',
+                score INTEGER NOT NULL DEFAULT 0,
+                stage TEXT NOT NULL DEFAULT 'new',
+                deal_value REAL NOT NULL DEFAULT 0,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                intent_summary TEXT NOT NULL DEFAULT '',
+                suggested_reply TEXT NOT NULL DEFAULT '',
+                last_customer_msg TEXT NOT NULL DEFAULT '',
+                last_customer_at INTEGER NOT NULL DEFAULT 0,
+                last_staff_reply_at INTEGER NOT NULL DEFAULT 0,
+                lark_alerted_at INTEGER NOT NULL DEFAULT 0,
+                source TEXT NOT NULL DEFAULT 'chat',
+                notes TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(owner_zalo_id, contact_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_crm_lead_scores_stage ON crm_lead_scores(stage, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_crm_lead_scores_tier ON crm_lead_scores(tier, score DESC);
+            CREATE INDEX IF NOT EXISTS idx_crm_lead_scores_owner ON crm_lead_scores(owner_zalo_id, updated_at DESC);
+        `);
+
+        // Account Warm-up Scheduler per Zalo/Channel Account (Feature #4)
+        this.exec(`
+            CREATE TABLE IF NOT EXISTS zalo_account_warmup (
+                zalo_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                started_at INTEGER NOT NULL DEFAULT 0,
+                custom_daily_cap INTEGER NOT NULL DEFAULT 0,
+                work_hour_start INTEGER NOT NULL DEFAULT 8,
+                work_hour_end INTEGER NOT NULL DEFAULT 21,
+                jitter_min_sec INTEGER NOT NULL DEFAULT 15,
+                jitter_max_sec INTEGER NOT NULL DEFAULT 45,
+                sent_today INTEGER NOT NULL DEFAULT 0,
+                sent_date TEXT NOT NULL DEFAULT '',
+                auto_pause_on_block INTEGER NOT NULL DEFAULT 1,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+        `);
+
+        // GoTek Website Form Inbound Leads -> Instant 30s Zalo Auto-Greeting (Feature #8)
+        this.exec(`
+            CREATE TABLE IF NOT EXISTS gotek_inbound_leads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                external_id TEXT NOT NULL DEFAULT '',
+                name TEXT NOT NULL DEFAULT '',
+                phone TEXT NOT NULL DEFAULT '',
+                email TEXT NOT NULL DEFAULT '',
+                service TEXT NOT NULL DEFAULT '',
+                message TEXT NOT NULL DEFAULT '',
+                source_url TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                assigned_account_id TEXT NOT NULL DEFAULT '',
+                zalo_uid TEXT NOT NULL DEFAULT '',
+                greeting_sent TEXT NOT NULL DEFAULT '',
+                error_message TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0,
+                processed_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_gotek_leads_created ON gotek_inbound_leads(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_gotek_leads_ext ON gotek_inbound_leads(external_id);
+        `);
+
         // Internal AI Knowledge Base documents & Learned Operational Memories (RAG Copilot + Continuous Learning, isolated by channel)
         this.exec(`
             CREATE TABLE IF NOT EXISTS ai_knowledge_docs (
