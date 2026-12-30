@@ -3,8 +3,19 @@ import DatabaseService from '../database/DatabaseService';
 import EventBroadcaster from '../event/EventBroadcaster';
 import Logger from '../../utils/Logger';
 
-export const DEFAULT_LARK_ALERT_WEBHOOK_URL =
-    'https://open.larksuite.com/open-apis/bot/v2/hook/9dfd9c8d-6625-4f04-90f4-d96503556a72';
+// Removed hardcoded personal webhook URL so staff machines NEVER spam the owner's Lark by default.
+export const DEFAULT_LARK_ALERT_WEBHOOK_URL = '';
+const LEGACY_HARDCODED_WEBHOOK_SUFFIX = '9dfd9c8d-6625-4f04-90f4-d96503556a72';
+
+export interface LarkRecipient {
+    id: string;
+    name: string;
+    role: string;
+    webhookUrl: string;
+    createdAt: number;
+}
+
+const RECIPIENTS_KEY = 'lark_recipients_v1';
 
 export interface LarkAlertsConfig {
     enabled: boolean;
@@ -61,10 +72,12 @@ class LarkAlertService {
             const raw = DatabaseService.getInstance().getSetting(SETTING_KEY);
             if (raw) {
                 const parsed = JSON.parse(raw);
+                const rawUrl = String(parsed.webhookUrl || '').trim();
+                const safeUrl = rawUrl.includes(LEGACY_HARDCODED_WEBHOOK_SUFFIX) ? '' : rawUrl;
                 return {
                     ...DEFAULT_LARK_ALERTS_CONFIG,
                     ...parsed,
-                    webhookUrl: String(parsed.webhookUrl || DEFAULT_LARK_ALERT_WEBHOOK_URL).trim(),
+                    webhookUrl: safeUrl,
                     slaMinutes: Math.max(1, Math.min(240, Number(parsed.slaMinutes) || 10)),
                     dailyReportHour: Math.max(0, Math.min(23, Number(parsed.dailyReportHour ?? 18))),
                 };
@@ -78,7 +91,7 @@ class LarkAlertService {
             ...this.getConfig(),
             ...partial,
         };
-        merged.webhookUrl = String(merged.webhookUrl || DEFAULT_LARK_ALERT_WEBHOOK_URL).trim();
+        merged.webhookUrl = String(merged.webhookUrl || '').trim();
         merged.slaMinutes = Math.max(1, Math.min(240, Number(merged.slaMinutes) || 10));
         merged.dailyReportHour = Math.max(0, Math.min(23, Number(merged.dailyReportHour ?? 18)));
 
@@ -86,6 +99,60 @@ class LarkAlertService {
         db.setSetting(SETTING_KEY, JSON.stringify(merged));
         db.save();
         return merged;
+    }
+
+    /** List saved Lark recipients (staff accounts / team groups) for explicit recipient selection before sending. */
+    public listRecipients(): LarkRecipient[] {
+        try {
+            const raw = DatabaseService.getInstance().getSetting(RECIPIENTS_KEY);
+            if (!raw) return [];
+            const arr = JSON.parse(raw);
+            if (!Array.isArray(arr)) return [];
+            return arr
+                .filter((r: any) => r && r.webhookUrl)
+                .map((r: any) => ({
+                    id: String(r.id || `lark_${Date.now()}`),
+                    name: String(r.name || 'Tài khoản Lark').trim(),
+                    role: String(r.role || '').trim(),
+                    webhookUrl: String(r.webhookUrl || '').trim(),
+                    createdAt: Number(r.createdAt) || Date.now(),
+                }));
+        } catch {
+            return [];
+        }
+    }
+
+    public saveRecipient(input: { id?: string; name: string; role?: string; webhookUrl: string }): LarkRecipient {
+        const name = String(input.name || '').trim();
+        const webhookUrl = String(input.webhookUrl || '').trim();
+        if (!name) throw new Error('Vui lòng nhập tên tài khoản / nhóm Lark nhận');
+        if (!webhookUrl || !/^https?:\/\//i.test(webhookUrl)) {
+            throw new Error('Lark Webhook URL không hợp lệ (phải bắt đầu bằng https://)');
+        }
+        const list = this.listRecipients();
+        const id = String(input.id || `lark_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+        const item: LarkRecipient = {
+            id,
+            name,
+            role: String(input.role || '').trim(),
+            webhookUrl,
+            createdAt: Date.now(),
+        };
+        const idx = list.findIndex((r) => r.id === id);
+        if (idx >= 0) list[idx] = item;
+        else list.unshift(item);
+        const db = DatabaseService.getInstance();
+        db.setSetting(RECIPIENTS_KEY, JSON.stringify(list));
+        db.save();
+        return item;
+    }
+
+    public deleteRecipient(id: string): LarkRecipient[] {
+        const next = this.listRecipients().filter((r) => r.id !== String(id));
+        const db = DatabaseService.getInstance();
+        db.setSetting(RECIPIENTS_KEY, JSON.stringify(next));
+        db.save();
+        return next;
     }
 
     public start(): void {
@@ -346,10 +413,13 @@ class LarkAlertService {
         };
     }
 
-    public async sendDailyKpiReport(manual = false): Promise<{ success: boolean; error?: string; snapshot?: ReturnType<LarkAlertService['collectDailyKpiSnapshot']> }> {
+    public async sendDailyKpiReport(manual = false, targetWebhookUrl?: string): Promise<{ success: boolean; error?: string; snapshot?: ReturnType<LarkAlertService['collectDailyKpiSnapshot']> }> {
         const cfg = this.getConfig();
-        const url = cfg.webhookUrl || DEFAULT_LARK_ALERT_WEBHOOK_URL;
+        const url = String(targetWebhookUrl || cfg.webhookUrl || '').trim();
         const snap = this.collectDailyKpiSnapshot();
+        if (!url) {
+            return { success: false, error: 'Chưa chọn tài khoản/nhóm Lark nhận (chưa có Webhook URL).', snapshot: snap };
+        }
         const totalCamp = snap.campaignSent + snap.campaignFailed;
         const successRate = totalCamp > 0 ? `${Math.round((snap.campaignSent / totalCamp) * 100)}%` : '—';
 
@@ -369,7 +439,8 @@ class LarkAlertService {
     }
 
     public async sendTestAlert(webhookUrl?: string): Promise<{ success: boolean; error?: string }> {
-        const url = String(webhookUrl || this.getConfig().webhookUrl || DEFAULT_LARK_ALERT_WEBHOOK_URL).trim();
+        const url = String(webhookUrl || this.getConfig().webhookUrl || '').trim();
+        if (!url) return { success: false, error: 'Vui lòng nhập hoặc chọn Lark Webhook URL trước khi gửi thử.' };
         return this.postCard(url, {
             title: '✅ Kết nối Lark Bot SLA & KPI thành công',
             template: 'green',
@@ -385,7 +456,8 @@ class LarkAlertService {
         body: string;
         webhookUrl?: string;
     }): Promise<{ success: boolean; error?: string }> {
-        const url = String(opts.webhookUrl || this.getConfig().webhookUrl || DEFAULT_LARK_ALERT_WEBHOOK_URL).trim();
+        const url = String(opts.webhookUrl || this.getConfig().webhookUrl || '').trim();
+        if (!url) return { success: false, error: 'Chưa chọn tài khoản/nhóm Lark nhận. Vui lòng chọn người nhận trước khi gửi.' };
         return this.postCard(url, { title: opts.title, template: opts.template, body: opts.body });
     }
 

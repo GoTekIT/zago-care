@@ -28,7 +28,7 @@ const DEFAULT_ROUTING_CONFIG: TeamRoutingConfig = {
   roundRobinEnabled: true,
   slaEscalationEnabled: true,
   slaMinutes: 5,
-  notifyLarkOnEscalation: true,
+  notifyLarkOnEscalation: false,
   skipGroups: true,
   skipMutedAndOthers: true,
 };

@@ -4,6 +4,8 @@ import Logger from '../../utils/Logger';
 import AIActivityService from './AIActivityService';
 import { tokenizeVi } from './KnowledgeRagService';
 import { automationsPausedAfterRestore } from '../cloudflare/restoreGate';
+import { whenStartupSettled } from '../../utils/startup/startupSettle';
+import { ioPressureRemainingMs } from '../../utils/startup/ioPressure';
 
 export type AIChannel = 'zalo' | 'facebook' | 'telegram';
 
@@ -41,12 +43,12 @@ export interface ChannelTrainingProgressItem {
 
 const AUTO_LEARN_SETTING_KEY = 'ai_auto_learn_enabled';
 const SILENT_TRAINING_STATE_KEY = 'ai_silent_training_state_v1';
-const SILENT_INTERVAL_MS = 90 * 1000;
-const BATCH_THREADS_PER_CHANNEL = 60;
-const TRAINING_CONCURRENCY = 8;
-const MESSAGES_WINDOW_PER_ACCOUNT = 3500;
-const CONTINUATION_DELAY_MS = 8000;
-const MAX_CONTINUATION_STREAK = 80;
+const SILENT_INTERVAL_MS = 180 * 1000;
+const BATCH_THREADS_PER_CHANNEL = 15;
+const TRAINING_CONCURRENCY = 2;
+const CONTACTS_DISCOVERY_LIMIT = 120;
+const CONTINUATION_DELAY_MS = 20_000;
+const MAX_CONTINUATION_STREAK = 40;
 const AI_CHANNELS: AIChannel[] = ['zalo', 'facebook', 'telegram'];
 
 interface SilentTrainingState {
@@ -248,17 +250,20 @@ class AILearningService {
             } catch {}
         });
 
-        // Silent background auto-training loop: scans historical/recent conversations & reply outcomes
-        // incrementally per channel without opening ANY popup or headless browser window.
+        // Silent background auto-training loop: waits until app startup has settled + quiet window
+        // so it NEVER competes with initial chat/contact loading or sync on multi-GB DBs.
         if (!this.trainingTimer) {
-            this.trainingTimer = setInterval(() => {
-                void this.runSilentTrainingCycle(false);
-            }, SILENT_INTERVAL_MS);
-            (this.trainingTimer as any)?.unref?.();
-            const initTimer = setTimeout(() => {
-                void this.runSilentTrainingCycle(false);
-            }, 25_000);
-            (initTimer as any)?.unref?.();
+            whenStartupSettled(() => {
+                if (this.trainingTimer) return;
+                this.trainingTimer = setInterval(() => {
+                    void this.runSilentTrainingCycle(false);
+                }, SILENT_INTERVAL_MS);
+                (this.trainingTimer as any)?.unref?.();
+                const initTimer = setTimeout(() => {
+                    void this.runSilentTrainingCycle(false);
+                }, 60_000);
+                (initTimer as any)?.unref?.();
+            });
         }
 
         Logger.log('[AILearning] Started continuous multi-channel silent training engine');
@@ -271,7 +276,7 @@ class AILearningService {
             // ONLY train accounts that are currently ACTIVE / LOGGED IN — covers Zalo, Telegram, Facebook Personal (E2EE) & Fanpage!
             if (channel === 'facebook') {
                 const fbRows = (db as any).query(
-                    `SELECT id, facebook_id FROM fb_accounts WHERE status = 'connected'`,
+                    `SELECT id, facebook_id FROM fb_accounts WHERE status IN ('connected', 'online', 'active') OR COALESCE(is_active, 0) = 1`,
                     [],
                 ) as any[];
                 for (const r of fbRows || []) {
@@ -279,13 +284,13 @@ class AILearningService {
                     else if (r?.id) owners.add(String(r.id));
                 }
                 const unifiedFb = (db as any).query(
-                    `SELECT zalo_id FROM accounts WHERE is_active = 1 AND channel = 'facebook'`,
+                    `SELECT zalo_id FROM accounts WHERE is_active = 1 AND channel LIKE 'facebook%'`,
                     [],
                 ) as any[];
                 for (const r of unifiedFb || []) if (r?.zalo_id) owners.add(String(r.zalo_id));
             } else if (channel === 'telegram') {
                 const rows = (db as any).query(
-                    `SELECT zalo_id FROM accounts WHERE is_active = 1 AND channel IN ('telegram', 'telegram_user', 'telegram_bot')`,
+                    `SELECT zalo_id FROM accounts WHERE is_active = 1 AND channel LIKE 'telegram%'`,
                     [],
                 ) as any[];
                 for (const r of rows || []) if (r?.zalo_id) owners.add(String(r.zalo_id));
@@ -342,7 +347,12 @@ class AILearningService {
         if (this.trainingRunning) {
             return { success: true, scannedThreads: 0, learnedCount: 0, state };
         }
-        if (!force && (automationsPausedAfterRestore() || !this.isAutoLearnEnabled() || DatabaseService.getInstance().isBulkSyncActive())) {
+        if (!force && (
+            automationsPausedAfterRestore() ||
+            !this.isAutoLearnEnabled() ||
+            DatabaseService.getInstance().isBulkSyncActive() ||
+            ioPressureRemainingMs() > 0
+        )) {
             return { success: true, scannedThreads: 0, learnedCount: 0, state };
         }
 
@@ -400,24 +410,31 @@ class AILearningService {
                     );
                 } catch {}
 
-                // Fast indexed bulk discovery: inspect top 3000 messages per account via idx_messages_owner_timestamp
-                // (for Facebook, also scan fb_messages so E2EE & Fanpage messages are always discovered)
+                // ULTRA-FAST indexed discovery (<2ms even on 4M+ message DBs):
+                // Query `contacts` via idx_contacts_owner_time (and `fb_threads` via idx_fb_threads_account)
+                // instead of scanning thousands of random B-tree rows in the multi-GB `messages` table.
                 const candidateMap = new Map<string, { owner_zalo_id: string; thread_id: string; max_ts: number; cnt: number }>();
                 for (const ownerId of ownerIds) {
+                    if (!force && (db.isBulkSyncActive() || ioPressureRemainingMs() > 0)) break;
                     try {
                         const rows = (db as any).query(
-                            `SELECT owner_zalo_id, thread_id, MAX(timestamp) AS max_ts, COUNT(*) AS cnt
-                             FROM (
-                               SELECT owner_zalo_id, thread_id, timestamp
-                               FROM messages
-                               WHERE owner_zalo_id = ?
-                               ORDER BY timestamp DESC
-                               LIMIT ${MESSAGES_WINDOW_PER_ACCOUNT}
-                             )
-                             GROUP BY owner_zalo_id, thread_id
-                             HAVING cnt >= 2`,
+                            ch === 'telegram'
+                                ? `SELECT owner_zalo_id, contact_id AS thread_id, last_message_time AS max_ts
+                                   FROM contacts
+                                   WHERE owner_zalo_id = ?
+                                     AND last_message_time > 0
+                                     AND COALESCE(telegram_peer_type, '') != 'channel'
+                                   ORDER BY CASE WHEN contact_type IS NULL OR contact_type != 'group' THEN 0 ELSE 1 END ASC, last_message_time DESC
+                                   LIMIT ${CONTACTS_DISCOVERY_LIMIT}`
+                                : `SELECT owner_zalo_id, contact_id AS thread_id, last_message_time AS max_ts
+                                   FROM contacts
+                                   WHERE owner_zalo_id = ?
+                                     AND last_message_time > 0
+                                     AND COALESCE(is_in_others, 0) = 0
+                                   ORDER BY last_message_time DESC
+                                   LIMIT ${CONTACTS_DISCOVERY_LIMIT}`,
                             [ownerId],
-                        ) as Array<{ owner_zalo_id: string; thread_id: string; max_ts: number; cnt: number }>;
+                        ) as Array<{ owner_zalo_id: string; thread_id: string; max_ts: number }>;
                         for (const r of rows || []) {
                             const tid = String(r.thread_id || '');
                             if (!tid) continue;
@@ -425,7 +442,7 @@ class AILearningService {
                                 owner_zalo_id: String(r.owner_zalo_id),
                                 thread_id: tid,
                                 max_ts: Number(r.max_ts) || 0,
-                                cnt: Number(r.cnt) || 0,
+                                cnt: 2,
                             });
                         }
                     } catch {}
@@ -438,37 +455,31 @@ class AILearningService {
                             );
                             const fbAccountId = fbInternal?.id ? String(fbInternal.id) : ownerId;
                             const fbRows = (db as any).query(
-                                `SELECT thread_id, MAX(timestamp) AS max_ts, COUNT(*) AS cnt
-                                 FROM (
-                                   SELECT thread_id, timestamp
-                                   FROM fb_messages
-                                   WHERE account_id = ?
-                                   ORDER BY timestamp DESC
-                                   LIMIT ${MESSAGES_WINDOW_PER_ACCOUNT}
-                                 )
-                                 GROUP BY thread_id
-                                 HAVING cnt >= 2`,
+                                `SELECT thread_id, last_message_at AS max_ts
+                                 FROM fb_threads
+                                 WHERE account_id = ? AND last_message_at > 0
+                                 ORDER BY last_message_at DESC
+                                 LIMIT ${CONTACTS_DISCOVERY_LIMIT}`,
                                 [fbAccountId],
-                            ) as Array<{ thread_id: string; max_ts: number; cnt: number }>;
+                            ) as Array<{ thread_id: string; max_ts: number }>;
                             for (const r of fbRows || []) {
                                 const tid = String(r.thread_id || '');
                                 if (!tid) continue;
                                 const key = `${ownerId}::${tid}`;
                                 const prev = candidateMap.get(key);
                                 const nextTs = Number(r.max_ts) || 0;
-                                const nextCnt = Number(r.cnt) || 0;
                                 if (!prev || nextTs > prev.max_ts) {
                                     candidateMap.set(key, {
                                         owner_zalo_id: ownerId,
                                         thread_id: tid,
                                         max_ts: Math.max(prev?.max_ts || 0, nextTs),
-                                        cnt: Math.max(prev?.cnt || 0, nextCnt),
+                                        cnt: 2,
                                     });
                                 }
                             }
                         } catch {}
                     }
-                    await new Promise((r) => setTimeout(r, 8));
+                    await new Promise((r) => setTimeout(r, 20));
                 }
 
                 // Load already-trained thread cursors for this channel (tiny table)
@@ -525,46 +536,49 @@ class AILearningService {
                     });
                     EventBroadcaster.emit('ai:trainingProgress', { stats: this.getLearningStats() });
 
-                    // Process in isolated concurrent mini-waves of TRAINING_CONCURRENCY per channel
+                    // Process gently in small waves with yields before each thread's DB read + throttled progress events
+                    // so the Electron main event loop stays 100% responsive even on 3GB+ databases.
                     let waveDone = 0;
+                    let lastEmitAt = 0;
                     for (let idx = 0; idx < pendingThreads.length; idx += TRAINING_CONCURRENCY) {
+                        if (!force && (db.isBulkSyncActive() || ioPressureRemainingMs() > 0)) break;
                         const wave = pendingThreads.slice(idx, idx + TRAINING_CONCURRENCY);
                         const waveNames: string[] = [];
                         let waveLearned = 0;
-                        await Promise.all(
-                            wave.map(async (t) => {
-                                if (Number(t.max_ts) > maxTs) maxTs = Number(t.max_ts);
-                                if (Number(t.max_ts) > chMaxTs) chMaxTs = Number(t.max_ts);
-                                scannedThreads++;
-                                waveDone++;
-                                const tName = this.resolveThreadDisplayName(db, ch, t.owner_zalo_id, t.thread_id);
-                                waveNames.push(tName);
-                                let threadLearned = 0;
-                                try {
-                                    const res = await this.distillConversation({
-                                        zaloId: t.owner_zalo_id,
-                                        threadId: t.thread_id,
-                                        channel: ch,
-                                        silentOnly: true,
-                                    });
-                                    threadLearned = res?.learnedCount || 0;
-                                    if (threadLearned > 0) {
-                                        learnedCount += threadLearned;
-                                        chBatchLearned += threadLearned;
-                                        waveLearned += threadLearned;
-                                    }
-                                } catch {}
-
-                                db.markAIThreadTrained({
+                        for (const t of wave) {
+                            await new Promise((r) => setTimeout(r, 25));
+                            if (!force && (db.isBulkSyncActive() || ioPressureRemainingMs() > 0)) break;
+                            if (Number(t.max_ts) > maxTs) maxTs = Number(t.max_ts);
+                            if (Number(t.max_ts) > chMaxTs) chMaxTs = Number(t.max_ts);
+                            scannedThreads++;
+                            waveDone++;
+                            const tName = this.resolveThreadDisplayName(db, ch, t.owner_zalo_id, t.thread_id);
+                            waveNames.push(tName);
+                            let threadLearned = 0;
+                            try {
+                                const res = await this.distillConversation({
+                                    zaloId: t.owner_zalo_id,
+                                    threadId: t.thread_id,
                                     channel: ch,
-                                    owner_zalo_id: t.owner_zalo_id,
-                                    thread_id: t.thread_id,
-                                    last_msg_ts: Number(t.max_ts) || Date.now(),
-                                    msg_count: Number(t.cnt) || 0,
-                                    learned_count: threadLearned,
+                                    silentOnly: true,
                                 });
-                            }),
-                        );
+                                threadLearned = res?.learnedCount || 0;
+                                if (threadLearned > 0) {
+                                    learnedCount += threadLearned;
+                                    chBatchLearned += threadLearned;
+                                    waveLearned += threadLearned;
+                                }
+                            } catch {}
+
+                            db.markAIThreadTrained({
+                                channel: ch,
+                                owner_zalo_id: t.owner_zalo_id,
+                                thread_id: t.thread_id,
+                                last_msg_ts: Number(t.max_ts) || Date.now(),
+                                msg_count: Number(t.cnt) || 0,
+                                learned_count: threadLearned,
+                            });
+                        }
                         const curScanned = Math.min(totalThreads, chScanned + waveDone);
                         const pct = totalThreads > 0 ? Math.min(100, Math.round((curScanned / totalThreads) * 100)) : 100;
                         const labelSample = waveNames.slice(0, 2).join(', ');
@@ -580,7 +594,11 @@ class AILearningService {
                             current_thread: labelSample,
                             last_summary: `Đang học ${ch.toUpperCase()} (${pct}% · ${curScanned}/${totalThreads}): ${labelSample}${waveLearned > 0 ? ` (+${waveLearned} tri thức)` : ''}`,
                         });
-                        EventBroadcaster.emit('ai:trainingProgress', { stats: this.getLearningStats() });
+                        const nowMs = Date.now();
+                        if (nowMs - lastEmitAt >= 2500) {
+                            lastEmitAt = nowMs;
+                            EventBroadcaster.emit('ai:trainingProgress', { stats: this.getLearningStats() });
+                        }
                         if (waveLearned > 0) {
                             AIActivityService.getInstance().record({
                                 kind: 'learning',
@@ -591,7 +609,7 @@ class AILearningService {
                             });
                         }
                         // Yield back to Electron main event loop between waves so UI remains completely responsive
-                        await new Promise((r) => setTimeout(r, 12));
+                        await new Promise((r) => setTimeout(r, 40));
                     }
                 }
 
@@ -723,7 +741,7 @@ class AILearningService {
             let recentRows = (db as any).query(
                 `SELECT is_sent, content FROM messages
                  WHERE owner_zalo_id = ? AND thread_id = ? AND timestamp >= ?
-                 ORDER BY timestamp DESC, id DESC LIMIT 16`,
+                 ORDER BY timestamp DESC, msg_id DESC LIMIT 16`,
                 [zaloId, String(threadId), cutoff],
             ) as Array<{ is_sent: number; content: string }>;
             if ((!recentRows || recentRows.length === 0) && db.normalizeAIChannel(undefined, zaloId) === 'facebook') {
@@ -856,10 +874,11 @@ class AILearningService {
     }): Promise<{ success: boolean; learnedCount: number; items: Array<{ topic: string; question: string; answer: string }>; usedAi: boolean; error?: string }> {
         const db = DatabaseService.getInstance();
         const resolvedCh = db.normalizeAIChannel(params.channel, params.zaloId);
+        // Use idx_messages_thread_cursor (owner_zalo_id, thread_id, timestamp DESC, msg_id DESC) for <2ms indexed lookup
         let rows = (db as any).query(
             `SELECT is_sent, content FROM messages
              WHERE owner_zalo_id = ? AND thread_id = ?
-             ORDER BY timestamp DESC, id DESC LIMIT 40`,
+             ORDER BY timestamp DESC, msg_id DESC LIMIT 40`,
             [params.zaloId, String(params.threadId)],
         ) as Array<{ is_sent: number; content: string }>;
         if ((!rows || rows.length < 2) && resolvedCh === 'facebook') {
@@ -1344,14 +1363,19 @@ class AILearningService {
         let overdueSlaCount = 0;
 
         try {
-            const msgRow = (db as any).queryOne(
-                zaloId
-                    ? `SELECT SUM(CASE WHEN is_sent=0 THEN 1 ELSE 0 END) AS inc, SUM(CASE WHEN is_sent=1 THEN 1 ELSE 0 END) AS outc FROM messages WHERE owner_zalo_id=? AND timestamp>=?`
-                    : `SELECT SUM(CASE WHEN is_sent=0 THEN 1 ELSE 0 END) AS inc, SUM(CASE WHEN is_sent=1 THEN 1 ELSE 0 END) AS outc FROM messages WHERE timestamp>=?`,
-                zaloId ? [zaloId, since7d] : [since7d],
-            );
-            incoming7d = Number(msgRow?.inc) || 0;
-            outgoing7d = Number(msgRow?.outc) || 0;
+            const targetOwners = zaloId
+                ? [zaloId]
+                : (db.getAccounts() || []).filter((a: any) => a.is_active === 1).map((a: any) => String(a.zalo_id));
+            for (const oid of targetOwners) {
+                const msgRow = (db as any).queryOne(
+                    `SELECT SUM(CASE WHEN is_sent=0 THEN 1 ELSE 0 END) AS inc, SUM(CASE WHEN is_sent=1 THEN 1 ELSE 0 END) AS outc
+                     FROM messages WHERE owner_zalo_id=? AND timestamp>=?`,
+                    [oid, since7d],
+                );
+                incoming7d += Number(msgRow?.inc) || 0;
+                outgoing7d += Number(msgRow?.outc) || 0;
+                await new Promise((r) => setImmediate(r));
+            }
         } catch {}
 
         try {

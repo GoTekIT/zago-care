@@ -218,7 +218,25 @@ export function ensureMessageSearchIndex(conn: SqlConn, now = Date.now()): Ensur
 }
 
 let insertSqlCache = '';
-function insertWindowSql(): string {
+let insertDocsizeSqlCache = '';
+
+function hasDocsizeShadowTable(conn: SqlConn): boolean {
+  try {
+    return !!conn.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts_docsize'").get();
+  } catch {
+    return false;
+  }
+}
+
+function insertWindowSql(useDocsize: boolean): string {
+  if (useDocsize) {
+    if (!insertDocsizeSqlCache) {
+      insertDocsizeSqlCache = `INSERT INTO messages_fts(rowid, body, owner_zalo_id, thread_id)
+        SELECT m.rowid, ${messageSearchBodySql('m')}, m.owner_zalo_id, m.thread_id FROM messages AS m
+        WHERE m.rowid > ? AND m.rowid <= ? AND NOT EXISTS (SELECT 1 FROM messages_fts_docsize AS f WHERE f.id = m.rowid)`;
+    }
+    return insertDocsizeSqlCache;
+  }
   if (!insertSqlCache) {
     insertSqlCache = `INSERT INTO messages_fts(rowid, body, owner_zalo_id, thread_id)
       SELECT m.rowid, ${messageSearchBodySql('m')}, m.owner_zalo_id, m.thread_id FROM messages AS m
@@ -227,7 +245,14 @@ function insertWindowSql(): string {
   return insertSqlCache;
 }
 
-const DELETE_STALE_SQL = `DELETE FROM messages_fts WHERE rowid IN (
+// CRITICAL PERF FIX: Querying `messages_fts` with `rowid > ? AND rowid <= ?` triggers an FTS5 virtual-table
+// full scan across millions of rows (>45s main-thread freeze on 3GB+ DBs). Querying the standard FTS5 shadow
+// table `messages_fts_docsize(id INTEGER PRIMARY KEY)` uses an O(log N) PK range seek (<1ms!).
+const DELETE_STALE_DOCSIZE_SQL = `DELETE FROM messages_fts WHERE rowid IN (
+  SELECT f.id FROM messages_fts_docsize AS f WHERE f.id > ? AND f.id <= ?
+    AND NOT EXISTS (SELECT 1 FROM messages AS m WHERE m.rowid = f.id))`;
+
+const DELETE_STALE_FALLBACK_SQL = `DELETE FROM messages_fts WHERE rowid IN (
   SELECT f.rowid FROM messages_fts AS f WHERE f.rowid > ? AND f.rowid <= ?
     AND NOT EXISTS (SELECT 1 FROM messages AS m WHERE m.rowid = f.rowid))`;
 
@@ -241,9 +266,12 @@ export function backfillStep(conn: SqlConn, state: MessageFtsBackfillState, span
   const floor = Math.max(0, state.minRowid || 0);
   const hi = state.next;
   const lo = Math.max(floor, hi - Math.max(1, Math.floor(span)));
+  const useDocsize = hasDocsizeShadowTable(conn);
   return inSavepoint(conn, () => {
-    const inserted = Number(conn.prepare(insertWindowSql()).run(lo, hi)?.changes) || 0;
-    const removed = state.mode === 'gap' ? Number(conn.prepare(DELETE_STALE_SQL).run(lo, hi)?.changes) || 0 : 0;
+    const inserted = Number(conn.prepare(insertWindowSql(useDocsize)).run(lo, hi)?.changes) || 0;
+    const removed = state.mode === 'gap'
+      ? Number(conn.prepare(useDocsize ? DELETE_STALE_DOCSIZE_SQL : DELETE_STALE_FALLBACK_SQL).run(lo, hi)?.changes) || 0
+      : 0;
     const next: MessageFtsBackfillState | null = lo > floor ? { ...state, next: lo } : null;
     writeBackfillState(conn, next);
     return { state: next, inserted, removed };
@@ -261,17 +289,17 @@ export interface BackfillRunDeps {
 }
 
 export interface BackfillRunOptions {
-  /** rowids per batch at the start (adapted to keep one batch around 10-30 ms). */
+  /** rowids per batch at the start (adapted to keep one batch around 5-15 ms). */
   span?: number;
   /** Pause between two batches. */
   pauseMs?: number;
 }
 
 const MIN_SPAN = 100;
-const MAX_SPAN = 20_000;
+const MAX_SPAN = 2_500;
 /** A pause that came back this much later than asked = the main thread is busy (UI, sync…): wait longer. */
-const BUSY_LAG_MS = 80;
-const BUSY_BACKOFF_MS = 2_000;
+const BUSY_LAG_MS = 50;
+const BUSY_BACKOFF_MS = 4_000;
 
 /** Fills the index batch by batch. 'idle' = nothing to do, 'done' = finished, 'stopped' = the DB changed. */
 export async function runMessageSearchBackfill(deps: BackfillRunDeps, options: BackfillRunOptions = {}): Promise<'idle' | 'done' | 'stopped'> {
@@ -279,8 +307,8 @@ export async function runMessageSearchBackfill(deps: BackfillRunDeps, options: B
   if (!target) return 'stopped';
   let state = readBackfillState(target);
   if (!state) return 'idle';
-  const pauseMs = Math.max(0, options.pauseMs ?? 200);
-  let span = Math.min(MAX_SPAN, Math.max(1, Math.floor(options.span ?? 2_000)));
+  const pauseMs = Math.max(0, options.pauseMs ?? 300);
+  let span = Math.min(MAX_SPAN, Math.max(1, Math.floor(options.span ?? 500)));
   const started = deps.now();
   let inserted = 0;
   let removed = 0;

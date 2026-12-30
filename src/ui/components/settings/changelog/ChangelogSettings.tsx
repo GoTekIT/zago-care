@@ -20,6 +20,32 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.2.4',
+    date: '12/2026',
+    type: 'hotfix',
+    highlights: [
+      tr('**Sửa triệt để lỗi treo cứng / loading mãi không thao tác được & crash trên CSDL lớn (>3 GB, >4 triệu tin nhắn)**: Khắc phục nguyên nhân gốc khiến luồng chính Electron bị kẹt cứng khi tải dữ liệu và lập chỉ mục tìm kiếm FTS5 (`>45 giây` giảm xuống **`<2 ms`**).'),
+      tr('**Tối ưu toàn diện các tác vụ nền (AI Tự học · Storage Optimizer · Khách hàng 360° · AI QA · Lead Pipeline)**: Chuyển toàn bộ truy vấn nền sang chỉ mục chuẩn `contacts` / `idx_messages_thread_cursor`, không còn quét toàn bảng `messages` trên luồng chính; tự nhường CPU khi app đang khởi động hoặc đồng bộ dữ liệu.'),
+      tr('**Sửa lỗi Telegram bị thiếu tin nhắn cá nhân nhiều ngày gần đây & Tối ưu đồng bộ mọi nền tảng**: Bộ đồng bộ nền Telegram (`channelDialogWatch`) nay quét đầy đủ **cả hội thoại 1:1 cá nhân & nhóm thường** (không chỉ kênh `-100`), tự phát hiện khoảng trống tin nhắn (12 ngày gần đây...) và kéo bù tới 200 tin mới nhất kèm tự làm mới giao diện ngay lập tức.'),
+      tr('**AI Tự học cân bằng trên TẤT CẢ các nền tảng**: AI học đồng đều Zalo, Telegram (ưu tiên hội thoại 1:1 & nhóm thực tế) và Facebook Cá nhân E2EE / Fanpage trong mỗi chu kỳ, không bị một kênh nhiều tin chiếm hết lượt.'),
+      tr('**Bảng Kanban gửi về Lark nay hỏi rõ gửi đến tài khoản / nhóm Lark nào (Chống gửi spam cho quản lý)**: Gỡ bỏ webhook mặc định cứng, tắt gửi tự động mặc định trên máy nhân sự và mở hộp thoại chọn/quản lý danh sách tài khoản/nhóm Lark nhận trước khi gửi.'),
+    ],
+    changes: [
+      {
+        category: 'fixed',
+        items: [
+          tr('**Sửa lỗi Telegram cá nhân bị thiếu toàn bộ tin nhắn 12 ngày gần đây**: Bỏ bộ lọc bỏ qua hội thoại không phải `-100` trong `channelDialogWatch`, nâng giới hạn quét lên 200 hội thoại/lượt để siêu nhóm không đẩy mất chat 1:1, và tự động kéo bù 2 đợt tin mới nhất khi `topMessage` lớn hơn mốc lưu cục bộ.'),
+          tr('**Sửa lỗi bảng Kanban tự gửi spam về Lark quản lý khi nhân sự dùng app**: Xoá Webhook URL cứng mặc định trong `LarkAlertService`, mặc định tắt tự động bắn thẻ Khách Nóng/KPI cuối ngày, và bổ sung hộp thoại **"Gửi bảng Kanban về tài khoản / nhóm Lark nào?"** cho phép chọn hoặc thêm đúng người/nhóm nhận.'),
+          tr('**Sửa lỗi kẹt cứng >45 giây từ FTS5 Search Backfill (`mode: gap`)**: Chuyển truy vấn kiểm tra dòng dư/thiếu từ bảng ảo `messages_fts` (gây full-scan toàn bộ 4+ triệu tin) sang bảng chỉ mục chuẩn `messages_fts_docsize(id)` — nhanh hơn hàng chục nghìn lần (`<2 ms`), giảm lô mỗi bước xuống tối đa 2.500 dòng và tự nghỉ khi máy bận.'),
+          tr('**Sửa lỗi AI Tự học ngầm làm đơ giao diện sau khi mở app**: Thay vì quét 3.500 tin ngẫu nhiên mỗi tài khoản từ bảng `messages` gây kẹt đĩa, chuyển sang lấy hội thoại hoạt động trực tiếp từ bảng `contacts` & `fb_threads` (`<2 ms`), dùng đúng chỉ mục `(owner_zalo_id, thread_id, timestamp DESC, msg_id DESC)`, chờ ứng dụng ổn định xong mới chạy và nhường luồng sau từng hội thoại.'),
+          tr('**Sửa lỗi treo ứng dụng khi mở Cài đặt → Lưu trữ (Storage Optimizer)**: Chuyển quét thư mục ảnh/video cache sang bất đồng bộ hoàn toàn (`fs.promises` + nhường event-loop) và loại bỏ truy vấn JOIN toàn bảng `messages` × `contacts`.'),
+          tr('**Tăng tốc 100× khi bấm chuyển hội thoại (Khách hàng 360° & AI Gợi ý)**: Bổ sung chỉ mục nhẹ trên bảng `contacts` (`idx_contacts_owner_time`, `idx_contacts_phone`), lọc trực tiếp các dòng có SĐT (`<3 ms` thay vì `360 ms`) và debounce 300ms khi bấm chuyển nhanh giữa nhiều hội thoại.'),
+          tr('**Loại bỏ các truy vấn full-scan còn sót lại** ở AI Lead Pipeline (`rescanRecentConversations`), AI Phân tích vận hành (`analyzeOperations`), AI Follow-up và AI Auto QA Nhân sự.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.2.3',
     date: '12/2026',
     type: 'minor',

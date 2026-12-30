@@ -53,63 +53,85 @@ class StorageOptimizerService {
     return path.join(app.getPath('userData'), 'media');
   }
 
-  /** Collect local file paths associated with muted or "Khác" conversations. */
-  private collectMutedOrOthersMediaPaths(): Set<string> {
+  /** Collect local file paths associated with muted or "Khác" conversations without scanning millions of messages. */
+  private async collectMutedOrOthersMediaPaths(): Promise<Set<string>> {
     const db = DatabaseService.getInstance();
     const paths = new Set<string>();
     try {
-      const rows = db.query<{ local_paths: string }>(
-        `SELECT m.local_paths FROM messages m
-         JOIN contacts c ON c.owner_zalo_id = m.owner_zalo_id AND c.contact_id = m.thread_id
-         WHERE (COALESCE(c.is_in_others, 0) = 1 OR COALESCE(c.is_muted, 0) = 1)
-           AND m.local_paths IS NOT NULL AND m.local_paths != '' AND m.local_paths != '{}'
-         ORDER BY m.timestamp DESC
-         LIMIT 25000`,
+      const mutedContacts = db.query<{ owner_zalo_id: string; contact_id: string }>(
+        `SELECT owner_zalo_id, contact_id FROM contacts
+         WHERE COALESCE(is_in_others, 0) = 1 OR COALESCE(is_muted, 0) = 1
+         ORDER BY last_message_time DESC
+         LIMIT 120`,
       );
-      for (const r of rows || []) {
-        try {
-          const obj = JSON.parse(r.local_paths);
-          if (obj && typeof obj === 'object') {
-            for (const v of Object.values(obj)) {
-              if (typeof v === 'string' && v.trim()) paths.add(path.resolve(v));
+      let checked = 0;
+      for (const c of mutedContacts || []) {
+        const rows = db.query<{ local_paths: string }>(
+          `SELECT local_paths FROM messages
+           WHERE owner_zalo_id = ? AND thread_id = ?
+           ORDER BY timestamp DESC, msg_id DESC
+           LIMIT 30`,
+          [c.owner_zalo_id, c.contact_id],
+        );
+        for (const r of rows || []) {
+          if (!r.local_paths || r.local_paths === '{}') continue;
+          try {
+            const obj = JSON.parse(r.local_paths);
+            if (obj && typeof obj === 'object') {
+              for (const v of Object.values(obj)) {
+                if (typeof v === 'string' && v.trim()) paths.add(path.resolve(v));
+              }
             }
-          }
-        } catch {}
+          } catch {}
+        }
+        checked++;
+        if (checked % 8 === 0) {
+          await new Promise((r) => setImmediate(r));
+        }
       }
     } catch {}
     return paths;
   }
 
-  private walkDirFiles(dir: string, out: Array<{ fullPath: string; size: number; mtimeMs: number }>, cap = 100_000): void {
-    if (!fs.existsSync(dir) || out.length >= cap) return;
+  private async walkDirFilesAsync(
+    dir: string,
+    out: Array<{ fullPath: string; size: number; mtimeMs: number }>,
+    cap = 50_000,
+  ): Promise<void> {
+    if (out.length >= cap) return;
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
     } catch {
       return;
     }
+    let step = 0;
     for (const entry of entries) {
       if (out.length >= cap) break;
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        this.walkDirFiles(fullPath, out, cap);
+        await this.walkDirFilesAsync(fullPath, out, cap);
       } else if (entry.isFile()) {
         try {
-          const st = fs.statSync(fullPath);
+          const st = await fs.promises.stat(fullPath);
           out.push({ fullPath: path.resolve(fullPath), size: st.size, mtimeMs: st.mtimeMs });
         } catch {}
+      }
+      step++;
+      if (step % 100 === 0) {
+        await new Promise((r) => setImmediate(r));
       }
     }
   }
 
-  public analyzeStorage(): StorageAnalysis {
+  public async analyzeStorage(): Promise<StorageAnalysis> {
     const db = DatabaseService.getInstance();
     const dbPath = (db as any).getDbPath?.() || path.join(app.getPath('userData'), 'Zago Care-tool.db');
     const mediaDir = this.getMediaRoot();
     const files: Array<{ fullPath: string; size: number; mtimeMs: number }> = [];
-    this.walkDirFiles(mediaDir, files);
+    await this.walkDirFilesAsync(mediaDir, files);
 
-    const mutedSet = this.collectMutedOrOthersMediaPaths();
+    const mutedSet = await this.collectMutedOrOthersMediaPaths();
     const now = Date.now();
     const d30 = now - 30 * 86400_000;
     const d60 = now - 60 * 86400_000;
@@ -137,7 +159,7 @@ class StorageOptimizerService {
     let totalMessages = 0;
     let totalContacts = 0;
     try {
-      totalMessages = Number(db.queryOne<any>(`SELECT COALESCE(MAX(id), 0) AS n FROM messages`)?.n || 0);
+      totalMessages = Number(db.queryOne<any>(`SELECT COALESCE(MAX(rowid), 0) AS n FROM messages`)?.n || 0);
       totalContacts = Number(db.queryOne<any>(`SELECT COUNT(*) AS n FROM contacts`)?.n || 0);
     } catch {}
 
@@ -164,16 +186,16 @@ class StorageOptimizerService {
   /**
    * Clean cached media files without touching ANY text message history in SQLite.
    */
-  public cleanMediaCache(opts: { olderThanDays?: number; othersAndMutedOnly?: boolean }): {
+  public async cleanMediaCache(opts: { olderThanDays?: number; othersAndMutedOnly?: boolean }): Promise<{
     success: boolean;
     deletedFiles: number;
     freedBytes: number;
-  } {
+  }> {
     const mediaDir = this.getMediaRoot();
     const files: Array<{ fullPath: string; size: number; mtimeMs: number }> = [];
-    this.walkDirFiles(mediaDir, files);
+    await this.walkDirFilesAsync(mediaDir, files);
 
-    const mutedSet = opts.othersAndMutedOnly ? this.collectMutedOrOthersMediaPaths() : null;
+    const mutedSet = opts.othersAndMutedOnly ? await this.collectMutedOrOthersMediaPaths() : null;
     const cutoff = opts.olderThanDays && opts.olderThanDays > 0
       ? Date.now() - opts.olderThanDays * 86400_000
       : 0;
@@ -185,9 +207,10 @@ class StorageOptimizerService {
       if (mutedSet && !mutedSet.has(f.fullPath)) continue;
       if (cutoff > 0 && f.mtimeMs >= cutoff) continue;
       try {
-        fs.unlinkSync(f.fullPath);
+        await fs.promises.unlink(f.fullPath);
         deletedFiles++;
         freedBytes += f.size;
+        if (deletedFiles % 50 === 0) await new Promise((r) => setImmediate(r));
       } catch {}
     }
 

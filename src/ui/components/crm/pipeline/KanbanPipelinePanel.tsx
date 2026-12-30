@@ -12,6 +12,7 @@ import {
     Loader2,
     MessageSquare,
     Phone,
+    Plus,
     RefreshCw,
     Search,
     Send,
@@ -21,6 +22,8 @@ import {
     Sun,
     Trash2,
     TrendingUp,
+    UserCheck,
+    X,
 } from 'lucide-react';
 import ipc from '@/lib/ipc';
 import { useAppStore } from '@/store/app/appStore';
@@ -86,6 +89,33 @@ export default function KanbanPipelinePanel({ ownerZaloId }: { ownerZaloId?: str
     const [editingDealVal, setEditingDealVal] = useState('');
     const [enrollingKey, setEnrollingKey] = useState<string | null>(null);
 
+    // Explicit Lark recipient picker modal (prevents staff machines from spamming owner's Lark)
+    const [larkModalOpen, setLarkModalOpen] = useState(false);
+    const [larkModalMode, setLarkModalMode] = useState<'send' | 'select_default'>('send');
+    const [larkRecipients, setLarkRecipients] = useState<Array<{ id: string; name: string; role: string; webhookUrl: string }>>([]);
+    const [selectedRecipientId, setSelectedRecipientId] = useState<string>('');
+    const [saveAsDefaultRecipient, setSaveAsDefaultRecipient] = useState(false);
+    const [addingRecipient, setAddingRecipient] = useState(false);
+    const [newRecipName, setNewRecipName] = useState('');
+    const [newRecipRole, setNewRecipRole] = useState('');
+    const [newRecipWebhook, setNewRecipWebhook] = useState('');
+    const [savingRecipient, setSavingRecipient] = useState(false);
+
+    const loadLarkRecipients = useCallback(async () => {
+        if (!ipc.growth?.larkRecipientsList) return;
+        const res = await ipc.growth.larkRecipientsList();
+        if (res?.success) {
+            const list = res.recipients || [];
+            setLarkRecipients(list);
+            if (!selectedRecipientId && list.length > 0) {
+                const matchDefault = config?.larkTargetWebhookUrl
+                    ? list.find((r) => r.webhookUrl === config.larkTargetWebhookUrl)
+                    : null;
+                setSelectedRecipientId((matchDefault || list[0]).id);
+            }
+        }
+    }, [config?.larkTargetWebhookUrl, selectedRecipientId]);
+
     const loadAll = useCallback(async () => {
         if (!ipc.growth) return;
         setLoading(true);
@@ -132,18 +162,89 @@ export default function KanbanPipelinePanel({ ownerZaloId }: { ownerZaloId?: str
         }
     };
 
-    const handleSendEodLark = async () => {
+    const openLarkRecipientModal = async (mode: 'send' | 'select_default' = 'send') => {
+        setLarkModalMode(mode);
+        setSaveAsDefaultRecipient(mode === 'select_default');
+        setLarkModalOpen(true);
+        await loadLarkRecipients();
+    };
+
+    const handleAddLarkRecipient = async () => {
+        if (!ipc.growth?.larkRecipientSave) return;
+        if (!newRecipName.trim() || !newRecipWebhook.trim()) {
+            showNotification?.('error', 'Vui lòng nhập Tên tài khoản / Nhóm Lark và Webhook URL');
+            return;
+        }
+        setSavingRecipient(true);
+        try {
+            const res = await ipc.growth.larkRecipientSave({
+                name: newRecipName.trim(),
+                role: newRecipRole.trim(),
+                webhookUrl: newRecipWebhook.trim(),
+            });
+            if (res?.success) {
+                setLarkRecipients(res.recipients || []);
+                if (res.recipient?.id) setSelectedRecipientId(res.recipient.id);
+                setNewRecipName('');
+                setNewRecipRole('');
+                setNewRecipWebhook('');
+                setAddingRecipient(false);
+                showNotification?.('success', `Đã thêm người/nhóm nhận Lark: ${res.recipient?.name}`);
+            } else {
+                showNotification?.('error', res?.error || 'Không lưu được tài khoản Lark');
+            }
+        } finally {
+            setSavingRecipient(false);
+        }
+    };
+
+    const handleDeleteLarkRecipient = async (id: string) => {
+        if (!ipc.growth?.larkRecipientDelete) return;
+        const res = await ipc.growth.larkRecipientDelete(id);
+        if (res?.success) {
+            const next = res.recipients || [];
+            setLarkRecipients(next);
+            if (selectedRecipientId === id) setSelectedRecipientId(next[0]?.id || '');
+        }
+    };
+
+    const handleConfirmLarkModal = async () => {
+        const picked = larkRecipients.find((r) => r.id === selectedRecipientId);
+        if (!picked) {
+            showNotification?.('error', 'Vui lòng chọn hoặc thêm 1 tài khoản / nhóm Lark nhận trước khi tiếp tục.');
+            return;
+        }
+        if (saveAsDefaultRecipient || larkModalMode === 'select_default') {
+            await handleSaveConfig({
+                larkTargetWebhookUrl: picked.webhookUrl,
+                larkTargetName: picked.name,
+            });
+        }
+        if (larkModalMode === 'select_default') {
+            setLarkModalOpen(false);
+            return;
+        }
         if (!ipc.growth) return;
         setSendingEod(true);
         try {
-            const res = await ipc.growth.leadsSendEodLark();
+            const res = await ipc.growth.leadsSendEodLark({
+                webhookUrl: picked.webhookUrl,
+                recipientName: picked.name,
+            });
             showNotification?.(
                 res?.success ? 'success' : 'error',
-                res?.success ? 'Đã gửi Báo cáo KPI & Khách bị sót về Lark Bot!' : (res?.error || 'Gửi báo cáo Lark thất bại'),
+                res?.success
+                    ? `Đã gửi bảng Kanban & KPI đến "${picked.name}" thành công!`
+                    : (res?.error || 'Gửi báo cáo Lark thất bại'),
             );
+            if (res?.success) setLarkModalOpen(false);
         } finally {
             setSendingEod(false);
         }
+    };
+
+    const handleSendEodLark = async () => {
+        await openLarkRecipientModal('send');
     };
 
     const handleSyncCloud = async () => {
@@ -623,21 +724,75 @@ export default function KanbanPipelinePanel({ ownerZaloId }: { ownerZaloId?: str
                                 Cấu hình AI Chấm điểm khách nóng & Báo cáo cuối ngày Lark Bot
                             </h3>
                             <div className="space-y-3 text-xs">
+                                <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 flex flex-wrap items-center justify-between gap-2">
+                                    <div className="space-y-0.5 min-w-0">
+                                        <p className="font-semibold text-foreground flex items-center gap-1.5">
+                                            <UserCheck className="h-3.5 w-3.5 text-amber-500" />
+                                            Tài khoản / Nhóm Lark nhận báo cáo (riêng cho máy này):
+                                            <span className={config.larkTargetName ? 'text-emerald-500' : 'text-amber-500'}>
+                                                {config.larkTargetName || 'Chưa chọn (Đang tắt chống spam)'}
+                                            </span>
+                                        </p>
+                                        <p className="text-[11px] text-muted-foreground">
+                                            Mặc định tắt gửi tự động để nhân sự dùng không gửi spam sang Lark quản lý. Chỉ gửi khi đã chọn rõ người/nhóm nhận.
+                                        </p>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                        <button
+                                            type="button"
+                                            onClick={() => void openLarkRecipientModal('select_default')}
+                                            className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold"
+                                        >
+                                            Chọn người nhận Lark
+                                        </button>
+                                        {config.larkTargetWebhookUrl && (
+                                            <button
+                                                type="button"
+                                                onClick={() => void handleSaveConfig({ larkTargetWebhookUrl: '', larkTargetName: '', larkHotAlertEnabled: false, eodSummaryEnabled: false })}
+                                                className="px-2 py-1.5 rounded-lg border border-border hover:bg-muted text-muted-foreground text-[11px]"
+                                            >
+                                                Xoá
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
                                 <label className="flex items-center justify-between gap-3 py-2 border-b border-border/60 cursor-pointer">
                                     <span><strong>Bật AI tự động chấm điểm khách hàng realtime</strong> (Zalo / Facebook / Telegram)</span>
                                     <input type="checkbox" checked={config.enabled} onChange={(e) => void handleSaveConfig({ enabled: e.target.checked })} className="accent-blue-600 w-4 h-4" />
                                 </label>
                                 <label className="flex items-center justify-between gap-3 py-2 border-b border-border/60 cursor-pointer">
-                                    <span><strong>Tự động bắn thẻ cảnh báo Lark Bot khi có Khách NÓNG</strong> (hỏi giá, xin demo, gửi SĐT, chốt đơn)</span>
-                                    <input type="checkbox" checked={config.larkHotAlertEnabled} onChange={(e) => void handleSaveConfig({ larkHotAlertEnabled: e.target.checked })} className="accent-blue-600 w-4 h-4" />
+                                    <span><strong>Tự động bắn thẻ cảnh báo Lark khi có Khách NÓNG</strong> (chỉ gửi đến tài khoản Lark đã chọn ở trên)</span>
+                                    <input
+                                        type="checkbox"
+                                        checked={Boolean(config.larkHotAlertEnabled && config.larkTargetWebhookUrl)}
+                                        onChange={(e) => {
+                                            if (e.target.checked && !config.larkTargetWebhookUrl) {
+                                                void openLarkRecipientModal('select_default');
+                                                return;
+                                            }
+                                            void handleSaveConfig({ larkHotAlertEnabled: e.target.checked });
+                                        }}
+                                        className="accent-blue-600 w-4 h-4"
+                                    />
                                 </label>
                                 <label className="flex items-center justify-between gap-3 py-2 border-b border-border/60 cursor-pointer">
                                     <span><strong>Dùng AI gợi ý câu chốt sale thông minh</strong> cho từng khách Nóng</span>
                                     <input type="checkbox" checked={config.useAiEnrichment} onChange={(e) => void handleSaveConfig({ useAiEnrichment: e.target.checked })} className="accent-blue-600 w-4 h-4" />
                                 </label>
                                 <label className="flex items-center justify-between gap-3 py-2 border-b border-border/60 cursor-pointer">
-                                    <span><strong>Tự động gửi Báo cáo KPI & Khách bị sót cuối ngày qua Lark</strong></span>
-                                    <input type="checkbox" checked={config.eodSummaryEnabled} onChange={(e) => void handleSaveConfig({ eodSummaryEnabled: e.target.checked })} className="accent-blue-600 w-4 h-4" />
+                                    <span><strong>Tự động gửi Báo cáo KPI & Khách bị sót cuối ngày qua Lark</strong> (chỉ gửi đến tài khoản Lark đã chọn)</span>
+                                    <input
+                                        type="checkbox"
+                                        checked={Boolean(config.eodSummaryEnabled && config.larkTargetWebhookUrl)}
+                                        onChange={(e) => {
+                                            if (e.target.checked && !config.larkTargetWebhookUrl) {
+                                                void openLarkRecipientModal('select_default');
+                                                return;
+                                            }
+                                            void handleSaveConfig({ eodSummaryEnabled: e.target.checked });
+                                        }}
+                                        className="accent-blue-600 w-4 h-4"
+                                    />
                                 </label>
                                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                                     <div>
@@ -673,6 +828,178 @@ export default function KanbanPipelinePanel({ ownerZaloId }: { ownerZaloId?: str
                             </div>
                         </div>
                     )}
+                </div>
+            )}
+
+            {/* ─── Explicit Lark Recipient Picker Modal (Anti-Spam) ─── */}
+            {larkModalOpen && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4">
+                    <div className="w-full max-w-lg rounded-2xl border border-border bg-card shadow-2xl overflow-hidden">
+                        <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                                <Bell className="h-4 w-4 text-orange-500 shrink-0" />
+                                <h4 className="text-sm font-bold text-foreground truncate">
+                                    {larkModalMode === 'send'
+                                        ? 'Gửi bảng Kanban về tài khoản / nhóm Lark nào?'
+                                        : 'Chọn tài khoản / nhóm Lark nhận cho máy này'}
+                                </h4>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setLarkModalOpen(false)}
+                                className="p-1 rounded-lg hover:bg-muted text-muted-foreground"
+                            >
+                                <X className="h-4 w-4" />
+                            </button>
+                        </div>
+
+                        <div className="p-4 space-y-3 max-h-[70vh] overflow-y-auto text-xs">
+                            <p className="text-[11px] text-muted-foreground bg-muted/50 rounded-lg px-3 py-2 border border-border/60">
+                                Chọn chính xác tài khoản hoặc nhóm Lark muốn nhận báo cáo Kanban để tránh gửi nhầm/spam sang Lark của quản lý hoặc đồng nghiệp khác.
+                            </p>
+
+                            {larkRecipients.length > 0 ? (
+                                <div className="space-y-1.5">
+                                    {larkRecipients.map((r) => {
+                                        const active = selectedRecipientId === r.id;
+                                        return (
+                                            <div
+                                                key={r.id}
+                                                onClick={() => setSelectedRecipientId(r.id)}
+                                                className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                                                    active
+                                                        ? 'border-blue-500 bg-blue-500/10'
+                                                        : 'border-border bg-background hover:bg-muted/50'
+                                                }`}
+                                            >
+                                                <div className="flex items-center gap-2.5 min-w-0">
+                                                    <input
+                                                        type="radio"
+                                                        name="larkRecipient"
+                                                        checked={active}
+                                                        onChange={() => setSelectedRecipientId(r.id)}
+                                                        className="accent-blue-600"
+                                                    />
+                                                    <div className="min-w-0">
+                                                        <p className="font-semibold text-foreground truncate">
+                                                            {r.name}
+                                                            {r.role && <span className="ml-1.5 text-[10px] font-normal text-muted-foreground">({r.role})</span>}
+                                                        </p>
+                                                        <p className="text-[10px] text-muted-foreground font-mono truncate">
+                                                            {r.webhookUrl.slice(0, 48)}...
+                                                        </p>
+                                                    </div>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    title="Xoá người nhận"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        void handleDeleteLarkRecipient(r.id);
+                                                    }}
+                                                    className="p-1.5 rounded-lg hover:bg-red-500/10 text-muted-foreground hover:text-red-500 shrink-0"
+                                                >
+                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                </button>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            ) : (
+                                <div className="rounded-xl border border-dashed border-border p-4 text-center text-muted-foreground">
+                                    Chưa có tài khoản / nhóm Lark nào được lưu. Bấm <strong>Thêm tài khoản Lark</strong> bên dưới để khai báo.
+                                </div>
+                            )}
+
+                            {addingRecipient ? (
+                                <div className="rounded-xl border border-blue-500/30 bg-blue-500/5 p-3 space-y-2">
+                                    <p className="font-semibold text-foreground">Thêm tài khoản / nhóm Lark nhận mới</p>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                        <input
+                                            type="text"
+                                            placeholder="Tên tài khoản / Nhóm Lark (VD: Sale Team A)"
+                                            value={newRecipName}
+                                            onChange={(e) => setNewRecipName(e.target.value)}
+                                            className="rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs"
+                                        />
+                                        <input
+                                            type="text"
+                                            placeholder="Bộ phận / Ghi chú (tuỳ chọn)"
+                                            value={newRecipRole}
+                                            onChange={(e) => setNewRecipRole(e.target.value)}
+                                            className="rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs"
+                                        />
+                                    </div>
+                                    <input
+                                        type="url"
+                                        placeholder="Dán Lark Bot Webhook URL (https://open.larksuite.com/open-apis/bot/v2/hook/...)"
+                                        value={newRecipWebhook}
+                                        onChange={(e) => setNewRecipWebhook(e.target.value)}
+                                        className="w-full rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs font-mono"
+                                    />
+                                    <div className="flex justify-end gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => setAddingRecipient(false)}
+                                            className="px-3 py-1.5 rounded-lg border border-border text-muted-foreground hover:bg-muted text-xs"
+                                        >
+                                            Huỷ
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={savingRecipient}
+                                            onClick={() => void handleAddLarkRecipient()}
+                                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold disabled:opacity-50"
+                                        >
+                                            {savingRecipient ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                                            Lưu người nhận
+                                        </button>
+                                    </div>
+                                </div>
+                            ) : (
+                                <button
+                                    type="button"
+                                    onClick={() => setAddingRecipient(true)}
+                                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-dashed border-blue-500/40 text-blue-500 hover:bg-blue-500/5 text-xs font-semibold"
+                                >
+                                    <Plus className="h-3.5 w-3.5" /> Thêm tài khoản / nhóm Lark mới
+                                </button>
+                            )}
+
+                            {larkModalMode === 'send' && larkRecipients.length > 0 && (
+                                <label className="flex items-center gap-2 pt-1 cursor-pointer text-[11px] text-muted-foreground">
+                                    <input
+                                        type="checkbox"
+                                        checked={saveAsDefaultRecipient}
+                                        onChange={(e) => setSaveAsDefaultRecipient(e.target.checked)}
+                                        className="accent-blue-600"
+                                    />
+                                    Lưu làm người nhận mặc định cho máy này
+                                </label>
+                            )}
+                        </div>
+
+                        <div className="px-4 py-3 border-t border-border bg-muted/30 flex items-center justify-end gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setLarkModalOpen(false)}
+                                className="px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-muted text-xs font-medium"
+                            >
+                                Đóng
+                            </button>
+                            <button
+                                type="button"
+                                disabled={sendingEod || !selectedRecipientId}
+                                onClick={() => void handleConfirmLarkModal()}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-semibold disabled:opacity-50"
+                            >
+                                {sendingEod ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                                {larkModalMode === 'send'
+                                    ? `Xác nhận gửi đến ${larkRecipients.find((r) => r.id === selectedRecipientId)?.name || 'Lark'}`
+                                    : 'Lưu người nhận mặc định'}
+                            </button>
+                        </div>
+                    </div>
                 </div>
             )}
         </div>

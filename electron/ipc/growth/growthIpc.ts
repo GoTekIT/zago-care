@@ -9,6 +9,7 @@
 
 import { ipcMain } from 'electron';
 import AILeadScoringService from '../../../src/services/ai/AILeadScoringService';
+import LarkAlertService from '../../../src/services/notifications/LarkAlertService';
 import AccountProtectionService from '../../../src/services/crm/AccountProtectionService';
 import { getSmartSpinConfig, saveSmartSpinConfig } from '../../../src/services/crm/campaignSmartSpin';
 import GotekLeadWebhookService from '../../../src/services/crm/GotekLeadWebhookService';
@@ -89,10 +90,36 @@ export function registerGrowthIpc(): void {
         }
     });
 
-    ipcMain.handle('growth:leads:sendEodLark', async () => {
+    ipcMain.handle('growth:leads:sendEodLark', async (_e, opts?: { webhookUrl?: string; recipientName?: string }) => {
         try {
-            if (isEmployeeMode()) return await proxyToBossWithResult('growth:leads:sendEodLark', {});
-            return await AILeadScoringService.getInstance().sendEndOfDaySummaryToLark(true);
+            if (isEmployeeMode()) return await proxyToBossWithResult('growth:leads:sendEodLark', opts || {});
+            return await AILeadScoringService.getInstance().sendEndOfDaySummaryToLark(true, opts);
+        } catch (e: any) {
+            return { success: false, error: e?.message || String(e) };
+        }
+    });
+
+    ipcMain.handle('growth:lark:recipientsList', async () => {
+        try {
+            return { success: true, recipients: LarkAlertService.getInstance().listRecipients() };
+        } catch (e: any) {
+            return { success: false, recipients: [], error: e?.message || String(e) };
+        }
+    });
+
+    ipcMain.handle('growth:lark:recipientSave', async (_e, input: { id?: string; name: string; role?: string; webhookUrl: string }) => {
+        try {
+            const recipient = LarkAlertService.getInstance().saveRecipient(input);
+            return { success: true, recipient, recipients: LarkAlertService.getInstance().listRecipients() };
+        } catch (e: any) {
+            return { success: false, error: e?.message || String(e) };
+        }
+    });
+
+    ipcMain.handle('growth:lark:recipientDelete', async (_e, { id }: { id: string }) => {
+        try {
+            const recipients = LarkAlertService.getInstance().deleteRecipient(id);
+            return { success: true, recipients };
         } catch (e: any) {
             return { success: false, error: e?.message || String(e) };
         }

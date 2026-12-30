@@ -60,18 +60,22 @@ export default function Customer360AndSummaryCard({ ownerZaloId, contactId, chan
     setTaskCreated(false);
     if (!ownerZaloId || !contactId || !ipc.ops?.customer360) return;
     let cancelled = false;
-    setLoading360(true);
-    ipc.ops
-      .customer360({ ownerZaloId, contactId })
-      .then((res) => {
-        if (!cancelled && res?.success) setProfile360(res.data);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setLoading360(false);
-      });
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      setLoading360(true);
+      ipc.ops
+        .customer360({ ownerZaloId, contactId })
+        .then((res) => {
+          if (!cancelled && res?.success) setProfile360(res.data);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLoading360(false);
+        });
+    }, 300);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [ownerZaloId, contactId]);
 

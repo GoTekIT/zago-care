@@ -2812,7 +2812,7 @@ const URGENT_CHANNEL_RECOVERY_PRIORITY = 1000;
 // typing but delays/omits UpdateNewChannelMessage after a reconnect.  A new
 // channel post moves that dialog to the top of its folder, so looking at the
 // recent page is vastly cheaper (and safer) than polling every channel.
-const CHANNEL_DIALOG_WATCH_LIMIT = 100;
+const CHANNEL_DIALOG_WATCH_LIMIT = 200;
 const CHANNEL_DIALOG_WATCH_MAIN_INTERVAL_MS = 45_000;
 // Telegram may stop pushing updates for some channels ("Subscribing to updates
 // of channels/supergroups"); in practice that is mostly Archived/“Khác”, where
@@ -3147,7 +3147,8 @@ function refreshRecentChannelDialogWatch(listener: ActiveListener): void {
         await paceCatchUp();
         if (listener.stopped || listener.client !== client || !client.connected) return;
         const channelId = getCanonicalChatId(dialog.id);
-        if (!channelId.startsWith('-100')) continue;
+        if (!channelId) continue;
+        const isChannelPeer = channelId.startsWith('-100');
         inspected++;
         if (dialog.entity) cacheTelegramPeer(accountId, channelId, dialog.entity);
         // Only "archived" is ever read from a listing. The All pass calls
@@ -3164,12 +3165,23 @@ function refreshRecentChannelDialogWatch(listener: ActiveListener): void {
         if (persistTelegramDialogState(accountId, channelId, dialog, dialog.entity, undefined, false, listedFolder)) {
           stateChanged = true;
         }
+
+        const localMessageId = getTelegramHistoryCheckpoint(db, accountId, channelId);
+        const topMessageId = Math.max(0, Number((dialog as any)?.dialog?.topMessage ?? (dialog as any)?.topMessage ?? 0));
+
+        // 1:1 personal chats & basic groups: whenever Telegram's server topMessageId is ahead of our
+        // local SQLite checkpoint (e.g. missed multi-day gap after offline/PTS skip), repair immediately!
+        if (!isChannelPeer) {
+          if (topMessageId > localMessageId) {
+            if (scheduleChannelHistoryRepair(listener, client, dialog, channelId, topMessageId)) repairs++;
+          }
+          continue;
+        }
+
         if (!hasVerifiedTelegramChannelMembership(accountId, channelId)) continue;
 
         const localPts = Math.max(0, Number(db.getTelegramChannelPts(accountId, channelId) || 0));
         const serverPts = Math.max(0, Number((dialog as any)?.dialog?.pts ?? (dialog as any)?.pts ?? 0));
-        const localMessageId = getTelegramHistoryCheckpoint(db, accountId, channelId);
-        const topMessageId = Math.max(0, Number((dialog as any)?.dialog?.topMessage ?? (dialog as any)?.topMessage ?? 0));
         // The dialog PTS is authoritative when present; the top message is
         // only the fallback for a dialog shape without it. Comparing the top
         // message as well queued a channel on every pass forever whenever
@@ -3252,8 +3264,8 @@ function scheduleChannelHistoryRepair(
     if (listener.stopped || listener.client !== client || !client.connected || retiredClients.has(client)) return;
     const db = DatabaseService.getInstance();
     if (!db) return;
-    // A queued difference owns this channel and may still deliver the rows.
-    if (db.queryOne(
+    // A queued difference owns this channel and may still deliver the rows (channels only).
+    if (channelId.startsWith('-100') && db.queryOne(
       `SELECT 1 AS open FROM telegram_channel_recovery_queue
        WHERE owner_zalo_id = ? AND channel_id = ? AND status IN ('pending', 'draining')`,
       [accountId, channelId],
@@ -3262,12 +3274,30 @@ function scheduleChannelHistoryRepair(
       return;
     }
     const localMessageId = getTelegramHistoryCheckpoint(db, accountId, channelId);
-    // Newest rows after the local checkpoint (or the bounded first load).
-    const messages: any[] = [...await client.getMessages(dialog.inputEntity ?? dialog.entity ?? dialog.id, {
+    const peer = dialog.inputEntity ?? dialog.entity ?? dialog.id;
+    // Fetch up to 200 missing newest messages (2 batches of 100) so multi-day gaps (e.g. 12 days) catch up cleanly.
+    const messages: any[] = [...await client.getMessages(peer, {
       limit: INITIAL_MESSAGES_PER_DIALOG,
       ...(localMessageId > 0 ? { minId: localMessageId } : {}),
     })];
+    if (localMessageId > 0 && messages.length === INITIAL_MESSAGES_PER_DIALOG) {
+      const oldestFetchedId = Math.min(...messages.map((m: any) => Number(m?.id || 0)).filter((n: number) => n > 0));
+      if (Number.isFinite(oldestFetchedId) && oldestFetchedId > localMessageId + 1) {
+        try {
+          const olderBatch: any[] = [...await client.getMessages(peer, {
+            limit: INITIAL_MESSAGES_PER_DIALOG,
+            minId: localMessageId,
+            maxId: oldestFetchedId,
+          })];
+          if (olderBatch.length > 0) messages.push(...olderBatch);
+        } catch {}
+      }
+    }
     const inserted = await persistTelegramHistoryMessages(accountId, client, channelId, dialog, messages);
+    if (inserted > 0) {
+      EventBroadcaster.emit('db:messagesUpdated', { zaloId: accountId, threadId: channelId, source: 'telegram_history_repair' });
+      EventBroadcaster.emit('db:unreadChanged', { zaloId: accountId, source: 'telegram_history_repair' });
+    }
     Logger.log(
       `[TelegramUserListener] History repair for ${channelId}: fetched ${messages.length}, stored ${inserted} `
       + `(local ${localMessageId}, top ${topMessageId})`,

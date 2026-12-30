@@ -79,14 +79,20 @@ class AIStaffQAService {
       let politeHits = 0;
       let replySamples: number[] = [];
 
+      let threadIdx = 0;
       for (const t of threads) {
+        threadIdx++;
+        if (threadIdx % 5 === 0) {
+          await new Promise((r) => setImmediate(r));
+        }
         const msgs = db.query<{ is_sent: number; content: string; timestamp: number }>(
           `SELECT is_sent, content, timestamp FROM messages
            WHERE owner_zalo_id = ? AND thread_id = ? AND timestamp >= ?
-           ORDER BY timestamp ASC LIMIT 30`,
+           ORDER BY timestamp DESC, msg_id DESC LIMIT 30`,
           [ownerId, t.contact_id, sinceTs],
         );
         if (!msgs || msgs.length === 0) continue;
+        msgs.reverse();
         threadsAudited++;
 
         let lastCustomerTs = 0;

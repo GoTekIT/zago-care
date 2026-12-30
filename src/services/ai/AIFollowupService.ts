@@ -320,7 +320,7 @@ class AIFollowupService {
             const rows = (db as any).query(
                 `SELECT is_sent, content, timestamp FROM messages
                  WHERE owner_zalo_id = ? AND thread_id = ?
-                 ORDER BY timestamp DESC, id DESC LIMIT 18`,
+                 ORDER BY timestamp DESC, msg_id DESC LIMIT 18`,
                 [params.ownerZaloId, String(params.contactId)],
             ) as any[];
             recentMsgs = (rows || [])

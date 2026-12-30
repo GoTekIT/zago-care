@@ -1503,7 +1503,7 @@ VÍ DỤ ĐẦU RA ĐÚNG:
     let rows = db.query<{ is_sent: number; content: string; timestamp: number }>(
       `SELECT is_sent, content, timestamp FROM messages
        WHERE owner_zalo_id = ? AND thread_id = ?
-       ORDER BY timestamp DESC LIMIT ?`,
+       ORDER BY timestamp DESC, msg_id DESC LIMIT ?`,
       [params.zaloId, String(params.threadId), limit],
     );
     if ((!rows || rows.length === 0) && resolvedCh === 'facebook') {

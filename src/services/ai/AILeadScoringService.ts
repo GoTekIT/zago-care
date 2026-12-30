@@ -54,6 +54,8 @@ export interface LeadScoringConfig {
     hotThreshold: number;
     warmThreshold: number;
     larkHotAlertEnabled: boolean;
+    larkTargetWebhookUrl: string;
+    larkTargetName: string;
     hotAlertCooldownHours: number;
     antiDropSlaMinutes: number;
     eodSummaryEnabled: boolean;
@@ -65,10 +67,13 @@ export const DEFAULT_LEAD_SCORING_CONFIG: LeadScoringConfig = {
     enabled: true,
     hotThreshold: 70,
     warmThreshold: 40,
-    larkHotAlertEnabled: true,
+    // OFF by default so staff machines never spam the owner's Lark without explicitly picking a recipient!
+    larkHotAlertEnabled: false,
+    larkTargetWebhookUrl: '',
+    larkTargetName: '',
     hotAlertCooldownHours: 6,
     antiDropSlaMinutes: 15,
-    eodSummaryEnabled: true,
+    eodSummaryEnabled: false,
     eodSummaryHour: 18,
     useAiEnrichment: true,
 };
@@ -496,8 +501,10 @@ class AILeadScoringService {
 
         let larkAlertedAt = existing?.lark_alerted_at || 0;
         const cooldownMs = cfg.hotAlertCooldownHours * 60 * 60 * 1000;
+        const targetLarkUrl = String(cfg.larkTargetWebhookUrl || '').trim();
         const shouldAlertLark =
             cfg.larkHotAlertEnabled &&
+            Boolean(targetLarkUrl) &&
             finalTier === 'hot' &&
             now - larkAlertedAt >= cooldownMs;
 
@@ -569,11 +576,13 @@ class AILeadScoringService {
                     channel,
                 });
             }
-            if (shouldAlertLark) {
+            if (shouldAlertLark && targetLarkUrl) {
                 void LarkAlertService.getInstance().sendCustomCard({
+                    webhookUrl: targetLarkUrl,
                     title: `🔥 Khách hàng NÓNG (${finalScore}/100) — ${lead.display_name}`,
                     template: 'orange',
                     body:
+                        (cfg.larkTargetName ? `• **Người/Nhóm nhận:** ${cfg.larkTargetName}\n` : '') +
                         `• **Khách hàng:** ${lead.display_name}${lead.phone ? ` (\`${lead.phone}\`)` : ''}\n` +
                         `• **Kênh:** ${channel.toUpperCase()} · **Giai đoạn:** ${PIPELINE_STAGES.find((s) => s.id === lead.stage)?.label || lead.stage}\n` +
                         `• **Tín hiệu AI phát hiện:** ${mergedTags.length ? mergedTags.join(' · ') : 'Mức độ quan tâm rất cao'}\n` +
@@ -775,30 +784,37 @@ class AILeadScoringService {
     public async rescanRecentConversations(ownerZaloId?: string, limit = 80): Promise<{ scanned: number; hot: number; warm: number }> {
         const db = DatabaseService.getInstance();
         const cfg = this.getConfig();
-        const whereOwner = ownerZaloId ? 'AND m.owner_zalo_id = ?' : '';
-        const args: any[] = ownerZaloId ? [ownerZaloId, limit] : [limit];
+        const safeLimit = Math.min(200, Math.max(10, Number(limit) || 80));
 
-        const recentThreads = (db as any).query(
-            `SELECT m.owner_zalo_id, m.thread_id, MAX(m.timestamp) AS last_ts
-             FROM messages m
-             WHERE m.is_sent = 0
-               AND m.content IS NOT NULL AND LENGTH(TRIM(m.content)) >= 3
-               ${whereOwner}
-             GROUP BY m.owner_zalo_id, m.thread_id
-             ORDER BY last_ts DESC
-             LIMIT ?`,
-            args,
-        ) as Array<{ owner_zalo_id: string; thread_id: string; last_ts: number }>;
+        // Query `contacts` (indexed by last_message_time) instead of full-scanning millions of `messages` rows!
+        const recentThreads = (ownerZaloId
+            ? (db as any).query(
+                `SELECT owner_zalo_id, contact_id AS thread_id, last_message_time AS last_ts
+                 FROM contacts
+                 WHERE owner_zalo_id = ? AND last_message_time > 0 AND COALESCE(is_in_others, 0) = 0
+                 ORDER BY last_message_time DESC LIMIT ?`,
+                [ownerZaloId, safeLimit],
+            )
+            : (db as any).query(
+                `SELECT owner_zalo_id, contact_id AS thread_id, last_message_time AS last_ts
+                 FROM contacts
+                 WHERE last_message_time > 0 AND COALESCE(is_in_others, 0) = 0
+                 ORDER BY last_message_time DESC LIMIT ?`,
+                [safeLimit],
+            )) as Array<{ owner_zalo_id: string; thread_id: string; last_ts: number }>;
 
         let scanned = 0;
         let hot = 0;
         let warm = 0;
+        let idx = 0;
 
         for (const t of recentThreads || []) {
+            idx++;
+            if (idx % 6 === 0) await new Promise((r) => setImmediate(r));
             const msgs = (db as any).query(
                 `SELECT is_sent, content, timestamp, sender_name FROM messages
                  WHERE owner_zalo_id = ? AND thread_id = ?
-                 ORDER BY timestamp DESC LIMIT 10`,
+                 ORDER BY timestamp DESC, msg_id DESC LIMIT 10`,
                 [t.owner_zalo_id, t.thread_id],
             ) as Array<{ is_sent: number; content: string; timestamp: number; sender_name: string }>;
             const customerMsgs = (msgs || []).filter((m) => m.is_sent === 0 && m.content?.trim());
@@ -946,8 +962,22 @@ class AILeadScoringService {
         return out;
     }
 
-    /** Feature #2: Send executive End-of-Day KPI + Pipeline + Anti-Drop Forgotten Leads summary to Lark Bot. */
-    public async sendEndOfDaySummaryToLark(manual = false): Promise<{ success: boolean; error?: string; stats: any }> {
+    /** Feature #2: Send executive End-of-Day KPI + Pipeline + Anti-Drop Forgotten Leads summary to a chosen Lark recipient. */
+    public async sendEndOfDaySummaryToLark(
+        manual = false,
+        target?: { webhookUrl?: string; recipientName?: string },
+    ): Promise<{ success: boolean; error?: string; stats: any }> {
+        const cfg = this.getConfig();
+        const targetWebhookUrl = String(target?.webhookUrl || cfg.larkTargetWebhookUrl || '').trim();
+        const recipientName = String(target?.recipientName || cfg.larkTargetName || '').trim();
+        if (!targetWebhookUrl) {
+            return {
+                success: false,
+                error: 'Chưa chọn tài khoản/nhóm Lark nhận. Vui lòng chọn người nhận trước khi gửi!',
+                stats: null,
+            };
+        }
+
         const kpi = LarkAlertService.getInstance().collectDailyKpiSnapshot();
         const pipeline = this.listPipelineLeads({ limit: 300 });
         const antiDrop = this.getAntiDropLeads({ limit: 8 });
@@ -962,6 +992,7 @@ class AILeadScoringService {
             : '✅ Tuyệt vời! Không có khách hàng nào bị bỏ quên hôm nay.';
 
         const body =
+            (recipientName ? `**👤 Người / Nhóm nhận:** ${recipientName}\n\n` : '') +
             `**📈 Hoạt động tin nhắn hôm nay (${kpi.dateLabel}):**\n` +
             `• Tin khách đến: **${kpi.incomingMessages}** · Nhân sự trả lời: **${kpi.outgoingMessages}**\n` +
             `• Chiến dịch CRM: **${kpi.campaignSent}** thành công / ${kpi.campaignFailed} lỗi\n\n` +
@@ -972,7 +1003,8 @@ class AILeadScoringService {
             antiDropLines;
 
         const res = await LarkAlertService.getInstance().sendCustomCard({
-            title: `📋 Tổng kết AI Cuối Ngày & Khách bị sót — ${kpi.dateLabel}${manual ? ' (Gửi ngay)' : ''}`,
+            webhookUrl: targetWebhookUrl,
+            title: `📋 Tổng kết Kanban & KPI — ${kpi.dateLabel}${recipientName ? ` (${recipientName})` : ''}${manual ? ' · Gửi ngay' : ''}`,
             template: antiDrop.length > 0 ? 'orange' : 'green',
             body,
         });
@@ -987,7 +1019,7 @@ class AILeadScoringService {
     private async runScheduledWatchdog(): Promise<void> {
         try {
             const cfg = this.getConfig();
-            if (!cfg.enabled || !cfg.eodSummaryEnabled) return;
+            if (!cfg.enabled || !cfg.eodSummaryEnabled || !String(cfg.larkTargetWebhookUrl || '').trim()) return;
             const now = new Date();
             if (now.getHours() < cfg.eodSummaryHour) return;
             const today = localDateKey(now);

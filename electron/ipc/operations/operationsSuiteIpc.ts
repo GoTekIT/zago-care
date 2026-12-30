@@ -174,7 +174,7 @@ export function registerOperationsSuiteIpc(): void {
   // ── 6. Storage Optimizer (DB + WAL + Media Cache) ──────────────────────
   ipcMain.handle('ops:storageAnalyze', async () => {
     try {
-      return { success: true, analysis: StorageOptimizerService.getInstance().analyzeStorage() };
+      return { success: true, analysis: await StorageOptimizerService.getInstance().analyzeStorage() };
     } catch (err: any) {
       return { success: false, error: err?.message || String(err) };
     }
@@ -182,7 +182,7 @@ export function registerOperationsSuiteIpc(): void {
 
   ipcMain.handle('ops:storageCleanMedia', async (_e, opts: { olderThanDays?: number; othersAndMutedOnly?: boolean }) => {
     try {
-      return StorageOptimizerService.getInstance().cleanMediaCache(opts || {});
+      return await StorageOptimizerService.getInstance().cleanMediaCache(opts || {});
     } catch (err: any) {
       return { success: false, error: err?.message || String(err), deletedFiles: 0, freedBytes: 0 };
     }

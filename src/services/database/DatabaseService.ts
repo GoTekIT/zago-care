@@ -2582,6 +2582,8 @@ class DatabaseService {
             conn().exec(`CREATE INDEX IF NOT EXISTS idx_messages_thread_cursor ON messages(owner_zalo_id, thread_id, timestamp DESC, msg_id DESC)`);
             conn().exec(`CREATE INDEX IF NOT EXISTS idx_contacts_others ON contacts(owner_zalo_id, is_in_others)`);
             conn().exec(`CREATE INDEX IF NOT EXISTS idx_contacts_owner_others_time ON contacts(owner_zalo_id, is_in_others, last_message_time DESC)`);
+            conn().exec(`CREATE INDEX IF NOT EXISTS idx_contacts_owner_time ON contacts(owner_zalo_id, last_message_time DESC)`);
+            conn().exec(`CREATE INDEX IF NOT EXISTS idx_contacts_phone ON contacts(phone) WHERE phone IS NOT NULL AND phone != ''`);
         } catch (err: any) {
             Logger.warn(`[DatabaseService] Migration channel indexes: ${err.message}`);
         }
@@ -6363,11 +6365,11 @@ class DatabaseService {
         let phone = normalizePhone(current?.phone) || normalizePhone(leadSelf?.phone);
         const displayName = String(current?.alias || current?.display_name || leadSelf?.display_name || contactId);
 
-        // If contact doesn't have phone saved yet, scan recent 15 customer messages for a Vietnamese phone number
+        // If contact doesn't have phone saved yet, scan recent 15 customer messages using indexed cursor
         if (!phone) {
             try {
                 const recent = this.query<{ content: string }>(
-                    `SELECT content FROM messages WHERE owner_zalo_id = ? AND thread_id = ? ORDER BY timestamp DESC LIMIT 15`,
+                    `SELECT content FROM messages WHERE owner_zalo_id = ? AND thread_id = ? ORDER BY timestamp DESC, msg_id DESC LIMIT 15`,
                     [ownerZaloId, contactId],
                 );
                 for (const r of recent || []) {
@@ -6391,7 +6393,8 @@ class DatabaseService {
             matchedContacts = this.query<any>(
                 `SELECT owner_zalo_id, contact_id, display_name, alias, avatar_url, phone, channel, last_message, last_message_time, unread_count
                  FROM contacts
-                 WHERE REPLACE(REPLACE(REPLACE(COALESCE(phone, ''), ' ', ''), '-', ''), '+', '') LIKE ?
+                 WHERE phone IS NOT NULL AND phone != ''
+                   AND REPLACE(REPLACE(REPLACE(phone, ' ', ''), '-', ''), '+', '') LIKE ?
                  ORDER BY last_message_time DESC
                  LIMIT 20`,
                 [`%${tail9}`],
@@ -6439,7 +6442,7 @@ class DatabaseService {
             if (!(link.ownerZaloId === ownerZaloId && link.contactId === contactId)) {
                 try {
                     const mRows = this.query<any>(
-                        `SELECT owner_zalo_id, thread_id, is_sent, content, timestamp FROM messages WHERE owner_zalo_id = ? AND thread_id = ? ORDER BY timestamp DESC LIMIT 4`,
+                        `SELECT owner_zalo_id, thread_id, is_sent, content, timestamp FROM messages WHERE owner_zalo_id = ? AND thread_id = ? ORDER BY timestamp DESC, msg_id DESC LIMIT 4`,
                         [link.ownerZaloId, link.contactId],
                     );
                     for (const m of mRows || []) {

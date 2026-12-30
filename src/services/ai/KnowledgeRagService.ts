@@ -538,7 +538,7 @@ class KnowledgeRagService {
             const rows = (db as any).query(
                 `SELECT is_sent, content, sender_id FROM messages
                  WHERE owner_zalo_id = ? AND thread_id = ?
-                 ORDER BY timestamp DESC, id DESC LIMIT 15`,
+                 ORDER BY timestamp DESC, msg_id DESC LIMIT 15`,
                 [zaloId, String(threadId)],
             ) as any[];
             recentMsgs = (rows || [])
@@ -704,7 +704,7 @@ class KnowledgeRagService {
             const rows = (db as any).query(
                 `SELECT is_sent, content, sender_id, timestamp FROM messages
                  WHERE owner_zalo_id = ? AND thread_id = ?
-                 ORDER BY timestamp DESC, id DESC LIMIT 20`,
+                 ORDER BY timestamp DESC, msg_id DESC LIMIT 20`,
                 [zaloId, String(threadId)],
             ) as any[];
             recentMsgs = (rows || [])
