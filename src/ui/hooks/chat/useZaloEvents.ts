@@ -1536,11 +1536,15 @@ export function useZaloEvents() {
         const appState = useAppStore.getState();
         const { isMuted, isInOthers, isZaloHidden, getNotifSettingsForAccount } = appState;
         const notifSettings = getNotifSettingsForAccount(zaloId);
+        // Belt-and-suspenders mute check against contact store row (covers Telegram/Zalo muted threads even before loadFlags completes)
+        const storedContactForMute = (useChatStore.getState().contacts[zaloId] || []).find(c => c.contact_id === threadId);
+        const contactRowMuted = Number((storedContactForMute as any)?.is_muted) === 1
+          || (Number((storedContactForMute as any)?.mute_until) > Date.now());
         // Notification.permission is kept in sync with the macOS system notification authorization (Electron 20+)
         // When the user turns notifications off on macOS → permission = 'denied' → no sound / popup
         const notifAllowed = !('Notification' in window) || Notification.permission === 'granted';
         if (!suppressNotification && !quietReadingOlder && isFreshForNotify(timestamp)
-          && !isMuted(zaloId, threadId) && !isInOthers(zaloId, threadId) && !isZaloHidden(zaloId, threadId)) {
+          && !isMuted(zaloId, threadId) && !contactRowMuted && !isInOthers(zaloId, threadId) && !isZaloHidden(zaloId, threadId)) {
           if (notifSettings.soundEnabled && notifAllowed) {
             playNotificationSound(notifSettings.volume);
           }

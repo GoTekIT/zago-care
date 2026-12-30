@@ -95,7 +95,7 @@ function isPhoneNumber(s: string): boolean {
   return /^(\+84|0)\d{9,10}$/.test(s.trim().replace(/\s/g, ''));
 }
 
-type FilterType = 'all' | 'personal' | 'groups' | 'unread' | 'unreplied' | 'others' | 'label';
+type FilterType = 'all' | 'personal' | 'groups' | 'channels' | 'bots' | 'unread' | 'unreplied' | 'others' | 'label';
 
 const MUTE_OPTIONS = [
   { label: tr('Trong 1 giờ'),              until: () => Date.now() + 60 * 60 * 1000 },
@@ -371,7 +371,7 @@ export default function ConversationList() {
   const othersSnapshotKey = mergedInboxMode ? allOthers : allOthers[activeAccountId || ''];
   useEffect(() => {
     const hasFilter = channelFilter !== 'all' || !!search || filter === 'unread' || filter === 'others'
-      || filter === 'unreplied' || filter === 'personal' || filter === 'groups' || !!dateRange;
+      || filter === 'unreplied' || filter === 'personal' || filter === 'groups' || filter === 'channels' || filter === 'bots' || !!dateRange;
     if (!hasFilter) { setDbFilteredContacts(null); return; }
 
     let cancelled = false;
@@ -381,7 +381,7 @@ export default function ConversationList() {
       unreadOnly: filter === 'unread' ? true : undefined,
       othersOnly: filter === 'others' ? true : undefined,
       excludeOthers: filter !== 'others' ? true : undefined,
-      contactType: filter === 'personal' ? ('user' as const) : filter === 'groups' ? ('group' as const) : undefined,
+      contactType: filter === 'personal' ? ('user' as const) : filter === 'groups' ? ('group' as const) : filter === 'channels' ? ('channel' as const) : filter === 'bots' ? ('bot' as const) : undefined,
       // Unreplied: a 1:1 conversation whose latest real message is from the other person (shared/chat/replyState, computed in the DB)
       unrepliedOnly: filter === 'unreplied' ? true : undefined,
       fromTs: dateRange?.fromTs,
@@ -1201,15 +1201,17 @@ export default function ConversationList() {
     // Prefer the DB-filtered result (fast, already filtered by channel / search / unread / others at the DB level). When there is no DB filter → the list
     // is in memory right away (the snapshot from the old filter still arrives until the effect runs → the list flashes empty)
     const hasDbFilter = channelFilter !== 'all' || !!search || filter === 'unread' || filter === 'others'
-      || filter === 'unreplied' || filter === 'personal' || filter === 'groups' || !!dateRange;
+      || filter === 'unreplied' || filter === 'personal' || filter === 'groups' || filter === 'channels' || filter === 'bots' || !!dateRange;
     const rawSource = (hasDbFilter ? dbFilteredContactsWithLiveState : null) ?? accountContactsWithPinned;
-    // Safety: always remove conversations in "Khác" when not on the "Khác" tab, and apply personal/groups filter
+    // Safety: always remove conversations in "Khác" when not on the "Khác" tab, and apply personal/groups/channels/bots filter
     const source = (filter === 'others'
       ? rawSource.filter(c => othersConversations.has(c.contact_id))
       : rawSource.filter(c => !othersConversations.has(c.contact_id)))
       .filter(c => {
-        if (filter === 'personal') return c.contact_type !== 'group';
-        if (filter === 'groups') return c.contact_type === 'group';
+        if (filter === 'personal') return c.contact_type !== 'group' && Number((c as any).is_cov_bot) !== 1;
+        if (filter === 'groups') return c.contact_type === 'group' && String((c as any).telegram_peer_type || '') !== 'channel';
+        if (filter === 'channels') return String((c as any).telegram_peer_type || '') === 'channel';
+        if (filter === 'bots') return Number((c as any).is_cov_bot) === 1;
         return true;
       })
       .filter(c => !hiddenLocked(c.owner_zalo_id || activeAccountId, c.contact_id))
@@ -2832,7 +2834,29 @@ export default function ConversationList() {
                 setFilterDropdownOpen(false);
                 setMoreMenuOpen(false);
               }}
-              title={tr('Chỉ hiển thị tin nhắn nhóm & kênh Telegram')}
+              title={tr('Chỉ hiển thị tin nhắn nhóm Telegram')}
+            />
+            <TabBtn
+              label={tr('Kênh')}
+              active={filter === 'channels'}
+              onClick={() => {
+                setFilter('channels');
+                setFilterLabelIds([]);
+                setFilterDropdownOpen(false);
+                setMoreMenuOpen(false);
+              }}
+              title={tr('Chỉ hiển thị các Kênh (Channels) Telegram')}
+            />
+            <TabBtn
+              label={tr('Bot')}
+              active={filter === 'bots'}
+              onClick={() => {
+                setFilter('bots');
+                setFilterLabelIds([]);
+                setFilterDropdownOpen(false);
+                setMoreMenuOpen(false);
+              }}
+              title={tr('Chỉ hiển thị hội thoại với Bot Telegram')}
             />
           </>
         )}

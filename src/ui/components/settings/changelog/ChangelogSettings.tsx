@@ -20,6 +20,36 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.2.3',
+    date: '12/2026',
+    type: 'minor',
+    highlights: [
+      tr('**Sửa mã OTP Telegram 6 số & Mặc định tắt thông báo mọi hội thoại đã tắt (Zalo / Telegram / Facebook)**: Cho phép nhập đầy đủ mã OTP Telegram 5–8 chữ số; đồng bộ đầy đủ cờ tắt thông báo (`silent` / `muteUntil` trên Telegram & `getMute` trên Zalo) để hội thoại đã tắt thông báo luôn im lặng mặc định.'),
+      tr('**Nhóm 1 — Đa kênh chuyên sâu**: **Facebook Fanpage Auto-Comment** (tự bắt SĐT/từ khóa → ẩn bình luận chống cướp khách + tự nhắn Messenger + đẩy Pipeline Nóng), **Hồ sơ Khách hàng 360° xuyên kênh** (tự liên kết Zalo ↔ Facebook ↔ Telegram theo SĐT ngay bên cạnh khung chat), và **Telegram nâng cao** (tách riêng `Cá nhân` / `Nhóm` / `Kênh` / `Bot`).'),
+      tr('**Nhóm 2 — AI Vận hành Thực chiến**: **AI Trực ca 3 chế độ** (Copilot trong giờ · Chống bỏ sót SLA sau X phút · Trực ca Ngoài giờ 21h–08h), **AI Tóm tắt Hội thoại dài 1 chạm & Tự bóc tách Đơn hàng** (tạo Task ERP & Pipeline Nóng trong 1 giây), và **AI Chấm điểm Chất lượng CSKH Nhân sự (Auto QA + Lark Bot)**.'),
+      tr('**Nhóm 3 — Hệ thống Nặng & Quản trị Đa tài khoản**: **Bộ Dọn dẹp & Nén DB Thông minh (Storage Optimizer)** giải phóng hàng GB media cache mục Khác/cũ >30 ngày mà giữ nguyên 100% lịch sử chữ, **Team Routing Round-Robin & SLA tự chuyển khách**, và **Radar Sức khỏe Toàn bộ Tài khoản**.'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('**CRM → Vận hành Pro**: Trung tâm điều phối gồm Fanpage Auto-Comment (ẩn comment + auto-inbox + Pipeline Nóng), Team Routing Round-Robin & SLA chống rớt khách, Storage Optimizer và Radar Sức khỏe Toàn bộ Tài khoản.'),
+          tr('**Khung chat → Thông tin hội thoại**: Bổ sung thẻ **AI Tóm tắt & Bóc tách Đơn hàng (1 chạm)** (tự trích xuất Tên · SĐT · Địa chỉ · Sản phẩm · Tổng tiền → tạo Task ERP & Pipeline Nóng) và thẻ **Khách hàng 360° xuyên kênh** (tự liên kết Zalo ↔ Facebook ↔ Telegram trùng SĐT).'),
+          tr('**Zago AI Hub → Trực ca & Auto QA**: Bổ sung **AI Trực ca 3 chế độ** (Trong giờ / Chống bỏ sót X phút / Ngoài giờ) áp dụng cho Zalo, Facebook & Telegram, cùng **AI Auto QA Nhân sự** chấm điểm 0–100 và gửi báo cáo về Lark Bot.'),
+          tr('**Telegram nâng cao**: Tách riêng đầy đủ 4 tab **Cá nhân**, **Nhóm**, **Kênh (Channel)** và **Bot** ngay trên thanh lọc hội thoại Telegram.'),
+          tr('**Cài đặt → Lưu trữ**: Tích hợp trực tiếp **Storage Optimizer** (phân tích dung lượng DB/WAL/Media cache, dọn cache mục Khác & media cũ >30/60/90 ngày giữ nguyên 100% lịch sử chữ) và **Radar Sức khỏe Tài khoản**.'),
+        ],
+      },
+      {
+        category: 'fixed',
+        items: [
+          tr('Sửa lỗi ô nhập mã OTP đăng nhập Telegram bị giới hạn 5 chữ số — mở lên 5–8 chữ số để đăng nhập mượt các tài khoản nhận mã OTP 6 số.'),
+          tr('Sửa lỗi hội thoại đã tắt thông báo trên Telegram (`silent` / `muteUntil`) hoặc Zalo (`getMute`) vẫn phát chuông/thông báo; đảm bảo tất cả hội thoại đã tắt thông báo luôn im lặng mặc định ở mọi kênh.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.2.2',
     date: '12/2026',
     type: 'patch',

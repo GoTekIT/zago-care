@@ -1793,6 +1793,25 @@ export const ipc = {
     gotekTestLead: (lead: any) => Promise<any>;
     gotekSyncPipeline: () => Promise<any>;
   } | undefined,
+  ops: (window.electronAPI as any)?.ops as {
+    customer360:        (params: { ownerZaloId: string; contactId: string }) => Promise<any>;
+    summarizeOrder:     (params: { zaloId: string; threadId: string; channel?: string; limit?: number }) => Promise<any>;
+    createOrderErpTask: (params: { ownerZaloId: string; contactId: string; title: string; description: string; phone?: string; dealValue?: number }) => Promise<any>;
+    fanpageRulesList:   () => Promise<any>;
+    fanpageRuleSave:    (rule: any) => Promise<any>;
+    fanpageRuleDelete:  (params: { id: number }) => Promise<any>;
+    fanpagePollNow:     () => Promise<any>;
+    autoReplyGet:       () => Promise<any>;
+    autoReplySave:      (patch: any) => Promise<any>;
+    staffQaList:        () => Promise<any>;
+    staffQaRun:         (opts?: { days?: number; sendToLark?: boolean }) => Promise<any>;
+    storageAnalyze:     () => Promise<any>;
+    storageCleanMedia:  (opts: { olderThanDays?: number; othersAndMutedOnly?: boolean }) => Promise<any>;
+    storageOptimizeDb:  (opts?: { vacuum?: boolean }) => Promise<any>;
+    routingGet:         () => Promise<any>;
+    routingSave:        (patch: any) => Promise<any>;
+    healthSnapshot:     () => Promise<any>;
+  } | undefined,
   lark: window.electronAPI?.lark,
   arch: window.electronAPI?.arch,
   on: window.electronAPI?.on,

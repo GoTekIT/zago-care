@@ -585,6 +585,42 @@ class ZaloLoginHelper {
                 EventBroadcaster.emit('event:contactFlagsChanged', { zaloId, changedIds });
                 Logger.log(`[ZaloLoginHelper] ✅ Synced Zalo Ưu tiên/Khác for ${zaloId}: archived=${archivedCount}, strangers=${strangerCount}, changed=${changedIds.length}`);
             }
+
+            // Also sync Zalo's muted conversations (api.getMute) so muted chats/groups stay silent by default
+            if (typeof api.getMute === 'function') {
+                try {
+                    const muteRes = await api.getMute();
+                    const entries: any[] = [
+                        ...(Array.isArray(muteRes?.chatEntries) ? muteRes.chatEntries : []),
+                        ...(Array.isArray(muteRes?.groupChatEntries) ? muteRes.groupChatEntries : []),
+                    ];
+                    const muteChanged: string[] = [];
+                    const nowMs = Date.now();
+                    EventBroadcaster.runOnBossDb((bossDb) => {
+                        for (const entry of entries) {
+                            const cid = String(entry?.id || '').trim().replace(/^[ug]/i, '');
+                            if (!cid) continue;
+                            const endTimeSec = Number(entry?.endTime || 0);
+                            const duration = Number(entry?.duration || 0);
+                            const isForever = duration === -1 || endTimeSec <= 0 || endTimeSec >= 2147483640 || endTimeSec * 1000 > nowMs + 365 * 86400_000;
+                            const untilMs = isForever ? 0 : endTimeSec * 1000;
+                            if (!isForever && untilMs <= nowMs) continue;
+                            bossDb.run(
+                                `UPDATE contacts SET is_muted = ?, mute_until = ?
+                                 WHERE owner_zalo_id = ? AND contact_id = ? AND (COALESCE(is_muted, 0) != ? OR COALESCE(mute_until, 0) != ?)`,
+                                [isForever ? 1 : 0, untilMs, zaloId, cid, isForever ? 1 : 0, untilMs],
+                            );
+                            muteChanged.push(cid);
+                        }
+                    });
+                    if (muteChanged.length > 0) {
+                        EventBroadcaster.emit('event:contactFlagsChanged', { zaloId, changedIds: muteChanged });
+                        Logger.log(`[ZaloLoginHelper] Synced ${muteChanged.length} muted Zalo conversations for ${zaloId}`);
+                    }
+                } catch (e: any) {
+                    Logger.debug(`[ZaloLoginHelper] getMute skipped for ${zaloId}: ${e?.message || e}`);
+                }
+            }
         } catch (err: any) {
             Logger.warn(`[ZaloLoginHelper] syncArchivedChatsInBackground failed for ${zaloId}: ${err?.message || err}`);
         }

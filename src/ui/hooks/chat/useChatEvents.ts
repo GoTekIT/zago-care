@@ -394,9 +394,11 @@ export function useChatEvents(): void {
         }
         const appState = useAppStore.getState();
         const { isMuted, isInOthers, isZaloHidden, getNotifSettingsForAccount } = appState;
+        const fbContactForMute = (useChatStore.getState().contacts[fbAccountId] || []).find(c => c.contact_id === threadId);
+        const fbRowMuted = Number((fbContactForMute as any)?.is_muted) === 1 || Number((fbContactForMute as any)?.mute_until) > Date.now();
         // Only a new message rings: one re-sent by Messenger's sync after a reconnect / history load is just stored
         if ((!onScreen || !windowFocused) && isFreshForNotify(normalized.timestamp)
-          && !isMuted(fbAccountId, threadId) && !isInOthers(fbAccountId, threadId) && !isZaloHidden(fbAccountId, threadId)) {
+          && !isMuted(fbAccountId, threadId) && !fbRowMuted && !isInOthers(fbAccountId, threadId) && !isZaloHidden(fbAccountId, threadId)) {
           const fbNotifSettings = getNotifSettingsForAccount(fbAccountId);
           const notifAllowed = !('Notification' in window) || Notification.permission === 'granted';
           if (fbNotifSettings.soundEnabled && notifAllowed) {

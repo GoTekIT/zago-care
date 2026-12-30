@@ -565,14 +565,18 @@ function persistTelegramDialogState(
     ? getTelegramMembership(entity)
     : { state: (existing?.telegram_membership_state || 'member') as TelegramMembershipState, action: 'none' as const, reason: '' };
   const folderId = Number(listedFolderId ?? dialog?.folderId ?? dialog?.dialog?.folderId ?? existing?.telegram_folder_id ?? 0);
-  const rawMuteUntil = dialog?.dialog?.notifySettings?.muteUntil ?? dialog?.notifySettings?.muteUntil;
+  const notifySettings = dialog?.dialog?.notifySettings ?? dialog?.notifySettings;
+  const silentFlag = Boolean(notifySettings?.silent);
+  const rawMuteUntil = notifySettings?.muteUntil;
   const muteUntilSeconds = rawMuteUntil == null ? null : Number(rawMuteUntil || 0);
-  const foreverMuted = muteUntilSeconds == null
-    ? Number(existing?.is_muted || 0) === 1
-    : muteUntilSeconds >= 2147483647;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const foreverMuted = silentFlag
+    || (muteUntilSeconds == null
+      ? Number(existing?.is_muted || 0) === 1
+      : (muteUntilSeconds >= 2147483640 || muteUntilSeconds > nowSec + 365 * 86400));
   const muteUntilMs = muteUntilSeconds == null
     ? Number(existing?.mute_until || 0)
-    : (foreverMuted ? 0 : muteUntilSeconds * 1000);
+    : (foreverMuted ? 0 : (muteUntilSeconds > nowSec ? muteUntilSeconds * 1000 : 0));
   const membersCount = telegramParticipantsCount(fullChat, entity);
   const onlineCount = Number(fullChat?.onlineCount ?? 0);
   const displayName = entity?.title || [entity?.firstName, entity?.lastName].filter(Boolean).join(' ') || entity?.username || chatId;
@@ -4480,15 +4484,18 @@ async function connectListenerNow(listener: ActiveListener): Promise<void> {
 
         if (update instanceof Api.UpdateNotifySettings && update.peer?.className === 'NotifyPeer') {
           const notifyChatId = getCanonicalChatId(update.peer.peer);
+          const silentFlag = Boolean((update.notifySettings as any)?.silent);
           const muteUntil = Number(update.notifySettings?.muteUntil || 0);
+          const nowSec = Math.floor(Date.now() / 1000);
           if (notifyChatId) {
-            const foreverMuted = muteUntil >= 2147483647;
-            const muteUntilMs = muteUntil > 0 && !foreverMuted ? muteUntil * 1000 : 0;
+            const foreverMuted = silentFlag || muteUntil >= 2147483640 || muteUntil > nowSec + 365 * 86400;
+            const muteUntilMs = muteUntil > nowSec && !foreverMuted ? muteUntil * 1000 : 0;
             db.run(
               `UPDATE contacts SET is_muted = ?, mute_until = ?, telegram_state_updated_at = ?
                WHERE owner_zalo_id = ? AND contact_id = ? AND channel = 'telegram_user'`,
               [foreverMuted ? 1 : 0, muteUntilMs, Date.now(), account.accountId, notifyChatId],
             );
+            EventBroadcaster.emit('event:contactFlagsChanged', { zaloId: account.accountId, changedIds: [notifyChatId] });
             EventBroadcaster.emit('db:unreadChanged', { zaloId: account.accountId, source: 'telegram_notify_update' });
           }
           return;

@@ -32,6 +32,7 @@ import InAppNotifySettings from './notifications/InAppNotifySettings';
 import AutoLaunchSettings from './notifications/AutoLaunchSettings';
 import LarkAlertsSettings from './notifications/LarkAlertsSettings';
 import LogViewer from './logs/LogViewer';
+import OperationsSuitePanel from '@/components/operations/OperationsSuitePanel';
 import CloudSettings, { type CloudSection } from './cloud/CloudSettings';
 import CloudMediaSummary from './cloud/CloudMediaSummary';
 import { toCloudSection } from './cloud/cloudUi';
@@ -303,19 +304,24 @@ export default function Settings() {
         {activeTab === 'notifications' && <NotificationsPage />}
         {activeTab === 'accounts' && <AccountSettings />}
         {activeTab === 'storage' && (
-          <StoragePage
-            isEmployee={isEmployee}
-            storagePath={storagePath}
-            defaultStoragePath={defaultStoragePath}
-            actualDbPath={actualDbPath}
-            mediaCachePath={mediaCachePath}
-            mediaCacheSize={mediaCacheSize}
-            changing={changingStorage}
-            copyProgress={copyProgress}
-            copyTotal={copyTotal}
-            onChangeFolder={handleChangeStorageFolder}
-            onReset={handleResetStoragePath}
-          />
+          <div className="space-y-6">
+            <StoragePage
+              isEmployee={isEmployee}
+              storagePath={storagePath}
+              defaultStoragePath={defaultStoragePath}
+              actualDbPath={actualDbPath}
+              mediaCachePath={mediaCachePath}
+              mediaCacheSize={mediaCacheSize}
+              changing={changingStorage}
+              copyProgress={copyProgress}
+              copyTotal={copyTotal}
+              onChangeFolder={handleChangeStorageFolder}
+              onReset={handleResetStoragePath}
+            />
+            <div className="px-6 pb-8 max-w-4xl">
+              <OperationsSuitePanel defaultTab="storage" visibleTabs={['storage', 'health']} />
+            </div>
+          </div>
         )}
         {activeTab === 'chat' && <ChatSettings />}
         {activeTab === 'conversation' && <ConversationSettings />}

@@ -12,6 +12,7 @@ import { CreateGroupModal } from '../groups/GroupModals';
 import GroupInfoPanel from '../groups/GroupInfoPanel';
 import MediaSection, { MediaDetailPanel, MediaTab } from './MediaSection';
 import { UserActionSection } from './ConversationActions';
+import Customer360AndSummaryCard from './Customer360AndSummaryCard';
 import { extractUserProfile } from '../../../../utils/zalo/profileUtils';
 import { fetchAllAliases } from '@/lib/zalo/zaloAliasUtils';
 import { Spinner } from '@/components/common/PageLoading';
@@ -826,6 +827,15 @@ function UserConversationInfo() {
         <div className="border-b border-border">
           <ZaloAutoDeleteSection accountId={activeAccountId} threadId={activeThreadId} isGroup={false} bordered={false} />
         </div>
+      )}
+
+      {/* AI 1-Click Summary + Order Extractor & Customer 360° Cross-Channel Profile */}
+      {activeAccountId && activeThreadId && (
+        <Customer360AndSummaryCard
+          ownerZaloId={activeAccountId}
+          contactId={activeThreadId}
+          channel={effectiveChannel}
+        />
       )}
 
       {/* Shared media / file / link section */}

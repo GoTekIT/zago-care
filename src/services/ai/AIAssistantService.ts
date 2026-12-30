@@ -1471,6 +1471,159 @@ VÍ DỤ ĐẦU RA ĐÚNG:
     return result;
   }
 
+  /**
+   * 1-Click AI Long Conversation Summarizer & Order Extractor (Zalo / Telegram / Facebook E2EE & Fanpage):
+   * Reads up to 120 recent messages, produces 3-5 concise bullets AND extracts customer/order fields
+   * (name, phone, address, products, quantity, totalAmount, nextAction). Works even if AI is offline via local extractor.
+   */
+  public async summarizeAndExtractOrder(params: {
+    zaloId: string;
+    threadId: string;
+    channel?: string;
+    limit?: number;
+  }): Promise<{
+    success: boolean;
+    usedAi: boolean;
+    messageCount: number;
+    summaryBullets: string[];
+    order: {
+      customerName: string;
+      phone: string;
+      address: string;
+      products: string;
+      quantity: string;
+      totalAmount: string;
+      note: string;
+      intent: string;
+    };
+  }> {
+    const db = DatabaseService.getInstance();
+    const limit = Math.min(150, Math.max(20, Number(params.limit) || 100));
+    const resolvedCh = db.normalizeAIChannel(params.channel, params.zaloId);
+    let rows = db.query<{ is_sent: number; content: string; timestamp: number }>(
+      `SELECT is_sent, content, timestamp FROM messages
+       WHERE owner_zalo_id = ? AND thread_id = ?
+       ORDER BY timestamp DESC LIMIT ?`,
+      [params.zaloId, String(params.threadId), limit],
+    );
+    if ((!rows || rows.length === 0) && resolvedCh === 'facebook') {
+      try {
+        rows = db.query<{ is_sent: number; content: string; timestamp: number }>(
+          `SELECT is_self AS is_sent, body AS content, timestamp FROM fb_messages
+           WHERE (account_id = ? OR account_id IN (SELECT id FROM fb_accounts WHERE facebook_id = ?))
+             AND thread_id = ?
+           ORDER BY timestamp DESC LIMIT ?`,
+          [params.zaloId, params.zaloId, String(params.threadId), limit],
+        );
+      } catch {}
+    }
+    const contact = db.queryOne<any>(
+      `SELECT display_name, alias, phone FROM contacts WHERE owner_zalo_id=? AND contact_id=? LIMIT 1`,
+      [params.zaloId, String(params.threadId)],
+    );
+
+    const chronological = [...(rows || [])]
+      .reverse()
+      .map((r) => {
+        let text = String(r.content || '').trim();
+        if (text.startsWith('{')) {
+          try {
+            const j = JSON.parse(text);
+            text = String(j.title || j.msg || j.description || j.content || '').trim();
+          } catch {}
+        }
+        return { is_sent: Number(r.is_sent) || 0, text };
+      })
+      .filter((r) => r.text.length > 0);
+
+    const fullText = chronological.map((m) => m.text).join('\n');
+    const phoneMatch = fullText.match(/(?:\+?84|0)(?:3|5|7|8|9)[\s.\-]?\d{3}[\s.\-]?\d{3}[\s.\-]?\d{2}\b/);
+    const detectedPhone = (phoneMatch ? phoneMatch[0].replace(/\D/g, '') : '') || String(contact?.phone || '');
+    const addrMatch = fullText.match(/(?:địa chỉ|dc|đ\/c|ship về|giao về|giao tới|số\s+\d+\s+đường|phường|quận|tp\.?|tỉnh)[^\n]{5,120}/i);
+    const priceMatch = fullText.match(/(\d{1,3}(?:[.,]\d{3})+|\d+\s?(?:k|tr|triệu|nghìn|vnd|đ))/i);
+    const customerName = String(contact?.alias || contact?.display_name || params.threadId);
+
+    const fallbackOrder = {
+      customerName,
+      phone: detectedPhone,
+      address: addrMatch ? addrMatch[0].trim() : '',
+      products: '',
+      quantity: '',
+      totalAmount: priceMatch ? priceMatch[0].trim() : '',
+      note: chronological.slice(-2).map((m) => m.text).join(' | ').slice(0, 220),
+      intent: /(chốt|đặt|mua|chuyển khoản|giao|ship|stk)/i.test(fullText) ? 'Sẵn sàng chốt đơn' : 'Đang tìm hiểu tư vấn',
+    };
+
+    const fallbackBullets: string[] = [];
+    if (chronological.length === 0) {
+      fallbackBullets.push('Chưa có tin nhắn văn bản trong hội thoại này.');
+    } else {
+      const custMsgs = chronological.filter((m) => m.is_sent === 0);
+      const staffMsgs = chronological.filter((m) => m.is_sent === 1);
+      fallbackBullets.push(`Tổng cộng ${chronological.length} tin nhắn gần nhất (${custMsgs.length} khách gửi · ${staffMsgs.length} nhân sự phản hồi).`);
+      if (custMsgs.length > 0) fallbackBullets.push(`Nhu cầu gần nhất của khách: "${custMsgs[custMsgs.length - 1].text.slice(0, 140)}"`);
+      if (staffMsgs.length > 0) fallbackBullets.push(`Phản hồi gần nhất của shop: "${staffMsgs[staffMsgs.length - 1].text.slice(0, 140)}"`);
+      if (detectedPhone) fallbackBullets.push(`SĐT phát hiện trong hội thoại: ${detectedPhone}`);
+    }
+
+    if (chronological.length >= 2) {
+      try {
+        const transcript = chronological
+          .slice(-60)
+          .map((m) => `${m.is_sent ? 'Shop' : 'Khách'}: ${m.text.slice(0, 260)}`)
+          .join('\n');
+        const prompt =
+          `Hãy tóm tắt ngắn gọn đoạn hội thoại CSKH/bán hàng sau thành 3-5 gạch đầu dòng và trích xuất thông tin đơn hàng (nếu có).\n` +
+          `CHỈ trả về JSON hợp lệ theo mẫu:\n` +
+          `{"summaryBullets":["..."],"order":{"customerName":"...","phone":"...","address":"...","products":"...","quantity":"...","totalAmount":"...","note":"...","intent":"..."}}\n\n` +
+          transcript;
+        const assistant = this.getDefaultAssistant() || this.listAssistants().find((a) => a.enabled);
+        if (assistant?.enabled) {
+          const aiRes = await this.chat(
+            assistant.id,
+            [{ role: 'user', content: prompt }],
+            false,
+            900,
+            { channel: resolvedCh, accountId: params.zaloId, feature: 'summarize_order' },
+          );
+          const raw = String(aiRes?.result || '').trim();
+          const jsonMatch = raw.match(/\{[\s\S]*\}/);
+          if (jsonMatch) {
+            const parsed = JSON.parse(jsonMatch[0]);
+            const bullets = Array.isArray(parsed.summaryBullets) && parsed.summaryBullets.length > 0
+              ? parsed.summaryBullets.map((b: any) => String(b)).slice(0, 6)
+              : fallbackBullets;
+            const o = parsed.order || {};
+            return {
+              success: true,
+              usedAi: true,
+              messageCount: chronological.length,
+              summaryBullets: bullets,
+              order: {
+                customerName: String(o.customerName || fallbackOrder.customerName),
+                phone: String(o.phone || fallbackOrder.phone),
+                address: String(o.address || fallbackOrder.address),
+                products: String(o.products || fallbackOrder.products),
+                quantity: String(o.quantity || fallbackOrder.quantity),
+                totalAmount: String(o.totalAmount || fallbackOrder.totalAmount),
+                note: String(o.note || fallbackOrder.note),
+                intent: String(o.intent || fallbackOrder.intent),
+              },
+            };
+          }
+        }
+      } catch {}
+    }
+
+    return {
+      success: true,
+      usedAi: false,
+      messageCount: chronological.length,
+      summaryBullets: fallbackBullets,
+      order: fallbackOrder,
+    };
+  }
+
   // ─── Row mapper ─────────────────────────────────────────────────────────
 
   private rowToAssistant(row: any): AIAssistant {

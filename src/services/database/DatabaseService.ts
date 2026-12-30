@@ -1532,6 +1532,94 @@ class DatabaseService {
             );
             CREATE INDEX IF NOT EXISTS idx_gotek_leads_created ON gotek_inbound_leads(created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_gotek_leads_ext ON gotek_inbound_leads(external_id);
+
+            CREATE TABLE IF NOT EXISTS fb_fanpage_comment_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                page_account_id TEXT NOT NULL,
+                page_name TEXT NOT NULL DEFAULT '',
+                post_id TEXT NOT NULL DEFAULT '',
+                keywords TEXT NOT NULL DEFAULT 'giá,inbox,ib,tư vấn,đặt hàng,báo giá',
+                detect_phone INTEGER NOT NULL DEFAULT 1,
+                auto_hide_comment INTEGER NOT NULL DEFAULT 1,
+                auto_inbox_enabled INTEGER NOT NULL DEFAULT 1,
+                inbox_template TEXT NOT NULL DEFAULT 'Chào {name}, shop đã nhận được bình luận của bạn và gửi thông tin tư vấn chi tiết ngay tại đây ạ!',
+                push_hot_pipeline INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_checked_at INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_fb_comment_rules_page ON fb_fanpage_comment_rules(page_account_id, enabled);
+
+            CREATE TABLE IF NOT EXISTS fb_fanpage_comment_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                rule_id INTEGER NOT NULL DEFAULT 0,
+                page_account_id TEXT NOT NULL,
+                post_id TEXT NOT NULL DEFAULT '',
+                comment_id TEXT NOT NULL DEFAULT '',
+                commenter_id TEXT NOT NULL DEFAULT '',
+                commenter_name TEXT NOT NULL DEFAULT '',
+                comment_text TEXT NOT NULL DEFAULT '',
+                detected_phone TEXT NOT NULL DEFAULT '',
+                matched_keyword TEXT NOT NULL DEFAULT '',
+                hidden_ok INTEGER NOT NULL DEFAULT 0,
+                inbox_ok INTEGER NOT NULL DEFAULT 0,
+                pipeline_ok INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'processed',
+                error TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_fb_comment_logs_cid ON fb_fanpage_comment_logs(page_account_id, comment_id) WHERE comment_id != '';
+            CREATE INDEX IF NOT EXISTS idx_fb_comment_logs_created ON fb_fanpage_comment_logs(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS ai_auto_reply_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_zalo_id TEXT NOT NULL,
+                channel TEXT NOT NULL DEFAULT 'zalo',
+                thread_id TEXT NOT NULL,
+                customer_name TEXT NOT NULL DEFAULT '',
+                mode TEXT NOT NULL DEFAULT 'after_hours',
+                customer_message TEXT NOT NULL DEFAULT '',
+                reply_text TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'sent',
+                error TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_auto_reply_logs_created ON ai_auto_reply_logs(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS ai_staff_qa_reports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                report_date TEXT NOT NULL,
+                staff_id TEXT NOT NULL,
+                staff_name TEXT NOT NULL DEFAULT '',
+                channels TEXT NOT NULL DEFAULT 'zalo',
+                threads_audited INTEGER NOT NULL DEFAULT 0,
+                avg_reply_sec INTEGER NOT NULL DEFAULT 0,
+                unreplied_count INTEGER NOT NULL DEFAULT 0,
+                qa_score INTEGER NOT NULL DEFAULT 0,
+                strengths TEXT NOT NULL DEFAULT '',
+                improvements TEXT NOT NULL DEFAULT '',
+                summary TEXT NOT NULL DEFAULT '',
+                sent_to_lark INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_staff_qa_date ON ai_staff_qa_reports(report_date DESC, qa_score DESC);
+
+            CREATE TABLE IF NOT EXISTS team_sla_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_zalo_id TEXT NOT NULL,
+                channel TEXT NOT NULL DEFAULT 'zalo',
+                thread_id TEXT NOT NULL,
+                customer_name TEXT NOT NULL DEFAULT '',
+                from_assignee_id TEXT NOT NULL DEFAULT '',
+                from_assignee_name TEXT NOT NULL DEFAULT '',
+                to_assignee_id TEXT NOT NULL DEFAULT '',
+                to_assignee_name TEXT NOT NULL DEFAULT '',
+                wait_minutes INTEGER NOT NULL DEFAULT 0,
+                reason TEXT NOT NULL DEFAULT 'sla_timeout',
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_team_sla_events_created ON team_sla_events(created_at DESC);
         `);
 
         // Internal AI Knowledge Base documents & Learned Operational Memories (RAG Copilot + Continuous Learning, isolated by channel)
@@ -5798,8 +5886,8 @@ class DatabaseService {
         othersOnly?: boolean;
         excludeOthers?: boolean;
         unreadOnly?: boolean;
-        /** Filter by conversation type (used by Public API v1 to list groups). */
-        contactType?: 'user' | 'group';
+        /** Filter by conversation type (used by Public API v1 & Telegram Personal/Group/Channel/Bot tabs). */
+        contactType?: 'user' | 'group' | 'channel' | 'bot';
         /** Only these conversations (e.g. pinned conversations on a later page, not loaded yet), max 200. */
         contactIds?: string[];
         /** 1:1 conversations whose real newest message is from the other person (the "Chưa trả lời" (Not replied) filter). */
@@ -5844,9 +5932,13 @@ class DatabaseService {
             conditions.push('unread_count > 0');
         }
         if (opts?.contactType === 'group') {
-            conditions.push("contact_type = 'group'");
+            conditions.push("contact_type = 'group' AND COALESCE(telegram_peer_type, '') != 'channel'");
+        } else if (opts?.contactType === 'channel') {
+            conditions.push("telegram_peer_type = 'channel'");
+        } else if (opts?.contactType === 'bot') {
+            conditions.push("COALESCE(is_cov_bot, 0) = 1");
         } else if (opts?.contactType === 'user') {
-            conditions.push("(contact_type IS NULL OR contact_type != 'group')");
+            conditions.push("(contact_type IS NULL OR contact_type != 'group') AND COALESCE(is_cov_bot, 0) = 0");
         }
         if (Array.isArray(opts?.contactIds)) {
             const ids = [...new Set(opts!.contactIds.map(String).filter(Boolean))].slice(0, 200);
@@ -6224,6 +6316,156 @@ class DatabaseService {
              WHERE owner_zalo_id=? AND (is_muted=1 OR mute_until>0 OR is_in_others=1 OR telegram_archived=1${hidden ? ' OR zalo_hidden=1' : ''})`,
             [ownerZaloId]
         );
+    }
+
+    /**
+     * Customer 360° Cross-Channel Profile:
+     * Given a conversation (ownerZaloId, contactId), links all matching contacts across Zalo, Facebook (Personal/Fanpage),
+     * and Telegram sharing the same normalized phone number (or explicit CRM lead link), returning unified channels,
+     * recent cross-channel messages, CRM notes, tags, and lead pipeline stage.
+     */
+    public getCustomer360(ownerZaloId: string, contactId: string): {
+        phone: string;
+        displayName: string;
+        linkedChannels: Array<{
+            ownerZaloId: string;
+            accountName: string;
+            channel: string;
+            contactId: string;
+            displayName: string;
+            avatarUrl: string;
+            phone: string;
+            lastMessage: string;
+            lastMessageTime: number;
+            unreadCount: number;
+        }>;
+        notes: Array<{ id: number; owner_zalo_id: string; content: string; created_at: number }>;
+        leads: Array<{ id: number; owner_zalo_id: string; channel: string; tier: string; score: number; stage: string; deal_value: number; intent_summary: string }>;
+        recentCrossMessages: Array<{ channel: string; owner_zalo_id: string; thread_id: string; is_sent: number; content: string; timestamp: number }>;
+    } {
+        const empty = { phone: '', displayName: '', linkedChannels: [], notes: [], leads: [], recentCrossMessages: [] };
+        if (!this.initialized || !ownerZaloId || !contactId) return empty;
+        const normalizePhone = (raw?: string | null): string => {
+            const digits = String(raw || '').replace(/\D/g, '');
+            if (digits.length < 9 || digits.length > 13) return '';
+            if (digits.startsWith('84') && digits.length >= 10) return '0' + digits.slice(2);
+            return digits;
+        };
+
+        const current = this.queryOne<any>(
+            `SELECT * FROM contacts WHERE owner_zalo_id = ? AND contact_id = ? LIMIT 1`,
+            [ownerZaloId, contactId],
+        );
+        const leadSelf = this.queryOne<any>(
+            `SELECT phone, display_name FROM crm_lead_scores WHERE owner_zalo_id = ? AND contact_id = ? LIMIT 1`,
+            [ownerZaloId, contactId],
+        );
+        let phone = normalizePhone(current?.phone) || normalizePhone(leadSelf?.phone);
+        const displayName = String(current?.alias || current?.display_name || leadSelf?.display_name || contactId);
+
+        // If contact doesn't have phone saved yet, scan recent 15 customer messages for a Vietnamese phone number
+        if (!phone) {
+            try {
+                const recent = this.query<{ content: string }>(
+                    `SELECT content FROM messages WHERE owner_zalo_id = ? AND thread_id = ? ORDER BY timestamp DESC LIMIT 15`,
+                    [ownerZaloId, contactId],
+                );
+                for (const r of recent || []) {
+                    const m = String(r.content || '').match(/(?:\+?84|0)(?:3|5|7|8|9)\d{8}\b/);
+                    if (m) {
+                        phone = normalizePhone(m[0]);
+                        break;
+                    }
+                }
+            } catch {}
+        }
+
+        const accountMap = new Map<string, { name: string; channel: string }>();
+        for (const a of this.getAccounts()) {
+            accountMap.set(String(a.zalo_id), { name: a.full_name || a.zalo_id, channel: a.channel || 'zalo' });
+        }
+
+        let matchedContacts: any[] = [];
+        if (phone) {
+            const tail9 = phone.slice(-9);
+            matchedContacts = this.query<any>(
+                `SELECT owner_zalo_id, contact_id, display_name, alias, avatar_url, phone, channel, last_message, last_message_time, unread_count
+                 FROM contacts
+                 WHERE REPLACE(REPLACE(REPLACE(COALESCE(phone, ''), ' ', ''), '-', ''), '+', '') LIKE ?
+                 ORDER BY last_message_time DESC
+                 LIMIT 20`,
+                [`%${tail9}`],
+            );
+        }
+        if (current && !matchedContacts.some((c) => c.owner_zalo_id === ownerZaloId && c.contact_id === contactId)) {
+            matchedContacts.unshift(current);
+        }
+
+        const linkedChannels = matchedContacts.map((c) => {
+            const acc = accountMap.get(String(c.owner_zalo_id));
+            return {
+                ownerZaloId: String(c.owner_zalo_id),
+                accountName: acc?.name || String(c.owner_zalo_id),
+                channel: String(c.channel || acc?.channel || 'zalo'),
+                contactId: String(c.contact_id),
+                displayName: String(c.alias || c.display_name || c.contact_id),
+                avatarUrl: String(c.avatar_url || ''),
+                phone: String(c.phone || phone),
+                lastMessage: String(c.last_message || ''),
+                lastMessageTime: Number(c.last_message_time) || 0,
+                unreadCount: Number(c.unread_count) || 0,
+            };
+        });
+
+        const notes: Array<{ id: number; owner_zalo_id: string; content: string; created_at: number }> = [];
+        const leads: Array<{ id: number; owner_zalo_id: string; channel: string; tier: string; score: number; stage: string; deal_value: number; intent_summary: string }> = [];
+        const recentCrossMessages: Array<{ channel: string; owner_zalo_id: string; thread_id: string; is_sent: number; content: string; timestamp: number }> = [];
+
+        for (const link of linkedChannels.slice(0, 8)) {
+            try {
+                const nRows = this.query<any>(
+                    `SELECT id, owner_zalo_id, content, created_at FROM crm_notes WHERE owner_zalo_id = ? AND contact_id = ? ORDER BY created_at DESC LIMIT 5`,
+                    [link.ownerZaloId, link.contactId],
+                );
+                for (const n of nRows || []) notes.push(n);
+            } catch {}
+            try {
+                const lRow = this.queryOne<any>(
+                    `SELECT id, owner_zalo_id, channel, tier, score, stage, deal_value, intent_summary FROM crm_lead_scores WHERE owner_zalo_id = ? AND contact_id = ? LIMIT 1`,
+                    [link.ownerZaloId, link.contactId],
+                );
+                if (lRow) leads.push(lRow);
+            } catch {}
+            if (!(link.ownerZaloId === ownerZaloId && link.contactId === contactId)) {
+                try {
+                    const mRows = this.query<any>(
+                        `SELECT owner_zalo_id, thread_id, is_sent, content, timestamp FROM messages WHERE owner_zalo_id = ? AND thread_id = ? ORDER BY timestamp DESC LIMIT 4`,
+                        [link.ownerZaloId, link.contactId],
+                    );
+                    for (const m of mRows || []) {
+                        recentCrossMessages.push({
+                            channel: link.channel,
+                            owner_zalo_id: String(m.owner_zalo_id),
+                            thread_id: String(m.thread_id),
+                            is_sent: Number(m.is_sent) || 0,
+                            content: String(m.content || '').slice(0, 240),
+                            timestamp: Number(m.timestamp) || 0,
+                        });
+                    }
+                } catch {}
+            }
+        }
+        recentCrossMessages.sort((a, b) => b.timestamp - a.timestamp);
+        notes.sort((a, b) => b.created_at - a.created_at);
+
+        return {
+            phone,
+            displayName,
+            linkedChannels,
+            notes: notes.slice(0, 15),
+            leads,
+            recentCrossMessages: recentCrossMessages.slice(0, 12),
+        };
     }
 
     /**

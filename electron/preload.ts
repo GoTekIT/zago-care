@@ -1424,6 +1424,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       'plugins:changed',
       'plugins:event',
       'plugins:notify',
+      // ─── Operations Suite v2.2.3 ─────────────────────────────────
+      'ops:slaEscalation',
+      'ops:aiAutoReplySent',
+      'ops:fanpageCommentProcessed',
       // ─── Cloudflare ──────────────────────────────────────────────
       ...CLOUD_EVENT_CHANNELS,
     ];
@@ -1437,6 +1441,27 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   removeAllListeners: (channel: string) => {
     ipcRenderer.removeAllListeners(channel);
+  },
+
+  // ─── Operations Suite v2.2.3 (360°, Summarizer, Fanpage Auto-Comment, AI Auto-Reply, Auto QA, Storage, Routing, Health) ──
+  ops: {
+    customer360:         (params: { ownerZaloId: string; contactId: string }) => ipcRenderer.invoke('ops:customer360', params),
+    summarizeOrder:      (params: { zaloId: string; threadId: string; channel?: string; limit?: number }) => ipcRenderer.invoke('ops:summarizeOrder', params),
+    createOrderErpTask:  (params: { ownerZaloId: string; contactId: string; title: string; description: string; phone?: string; dealValue?: number }) => ipcRenderer.invoke('ops:createOrderErpTask', params),
+    fanpageRulesList:    () => ipcRenderer.invoke('ops:fanpageRulesList'),
+    fanpageRuleSave:     (rule: any) => ipcRenderer.invoke('ops:fanpageRuleSave', rule),
+    fanpageRuleDelete:   (params: { id: number }) => ipcRenderer.invoke('ops:fanpageRuleDelete', params),
+    fanpagePollNow:      () => ipcRenderer.invoke('ops:fanpagePollNow'),
+    autoReplyGet:        () => ipcRenderer.invoke('ops:autoReplyGet'),
+    autoReplySave:       (patch: any) => ipcRenderer.invoke('ops:autoReplySave', patch),
+    staffQaList:         () => ipcRenderer.invoke('ops:staffQaList'),
+    staffQaRun:          (opts?: { days?: number; sendToLark?: boolean }) => ipcRenderer.invoke('ops:staffQaRun', opts),
+    storageAnalyze:      () => ipcRenderer.invoke('ops:storageAnalyze'),
+    storageCleanMedia:   (opts: { olderThanDays?: number; othersAndMutedOnly?: boolean }) => ipcRenderer.invoke('ops:storageCleanMedia', opts),
+    storageOptimizeDb:   (opts?: { vacuum?: boolean }) => ipcRenderer.invoke('ops:storageOptimizeDb', opts),
+    routingGet:          () => ipcRenderer.invoke('ops:routingGet'),
+    routingSave:         (patch: any) => ipcRenderer.invoke('ops:routingSave', patch),
+    healthSnapshot:      () => ipcRenderer.invoke('ops:healthSnapshot'),
   },
 
   // ─── Proxy ───────────────────────────────────────────────────────────────

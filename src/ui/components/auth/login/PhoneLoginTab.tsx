@@ -8,6 +8,7 @@
  */
 
 import React, { useState } from 'react';
+import { Lock, Mail, Smartphone } from 'lucide-react';
 import ipc from '@/lib/ipc';
 import { useAccountStore } from '@/store/accounts/accountStore';
 import { useAppStore } from '@/store/app/appStore';
@@ -207,9 +208,12 @@ export default function PhoneLoginTab({ onSuccess, onBack }: Props) {
       {step === 'phone' && (
         <>
           <div className="bg-blue-900/20 border border-blue-700/30 rounded-xl p-4">
-            <p className="text-blue-300 text-xs font-semibold mb-2">{tr('📱 Đăng nhập Telegram cá nhân')}</p>
+            <p className="text-blue-300 text-xs font-semibold mb-2 flex items-center gap-1.5">
+              <Smartphone className="w-3.5 h-3.5" />
+              <span>{tr('Đăng nhập Telegram cá nhân')}</span>
+            </p>
             <p className="text-blue-400 text-[11px] leading-relaxed">
-              {tr('Nhập số điện thoại đã đăng ký Telegram. Mã OTP sẽ được gửi đến ứng dụng Telegram trên điện thoại của bạn.')}
+              {tr('Nhập số điện thoại đã đăng ký Telegram. Mã OTP (5–6 chữ số) sẽ được gửi đến ứng dụng Telegram hoặc SMS/Email của bạn.')}
             </p>
           </div>
 
@@ -245,21 +249,32 @@ export default function PhoneLoginTab({ onSuccess, onBack }: Props) {
       {step === 'code' && (
         <>
           <div className="bg-green-900/20 border border-green-700/30 rounded-xl p-4">
-            <p className="text-green-300 text-xs font-semibold mb-2">{tr('✉️ Kiểm tra Telegram')}</p>
+            <p className="text-green-300 text-xs font-semibold mb-2 flex items-center gap-1.5">
+              <Mail className="w-3.5 h-3.5" />
+              <span>{tr('Kiểm tra Telegram / SMS')}</span>
+            </p>
             <p className="text-green-400 text-[11px] leading-relaxed">
-              {tr('Mã OTP đã được gửi đến ứng dụng Telegram của bạn. Nhập mã gồm 5 chữ số bên dưới.')}
+              {tr('Mã OTP đã được gửi đến ứng dụng Telegram (hoặc SMS/Email) của bạn. Nhập đầy đủ mã gồm 5–6 chữ số bên dưới.')}
             </p>
           </div>
 
           <div>
-            <label className="text-foreground/80 text-xs font-medium mb-1.5 block">{tr('Mã OTP')}</label>
+            <label className="text-foreground/80 text-xs font-medium mb-1.5 block">{tr('Mã OTP (5–6 chữ số)')}</label>
             <input
               type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
               value={code}
-              onChange={e => setCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 5))}
-              placeholder="12345"
-              maxLength={5}
-              className="w-full bg-muted border border-input rounded-lg px-3 py-2.5 text-sm text-foreground placeholder-subtle-foreground focus:outline-none focus:border-blue-500 transition-colors text-center text-lg tracking-widest"
+              onChange={e => {
+                setCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 8));
+                if (error) setError('');
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && code.length >= 5 && !loading) void handleSignIn();
+              }}
+              placeholder="123456"
+              maxLength={8}
+              className="w-full bg-muted border border-input rounded-lg px-3 py-2.5 text-sm text-foreground placeholder-subtle-foreground focus:outline-none focus:border-blue-500 transition-colors text-center text-lg tracking-widest font-mono"
               disabled={loading}
               autoFocus
             />
@@ -271,7 +286,10 @@ export default function PhoneLoginTab({ onSuccess, onBack }: Props) {
       {step === 'password' && (
         <>
           <div className="bg-yellow-900/20 border border-yellow-700/30 rounded-xl p-4">
-            <p className="text-yellow-300 text-xs font-semibold mb-2">{tr('🔒 Xác thực 2 lớp')}</p>
+            <p className="text-yellow-300 text-xs font-semibold mb-2 flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5" />
+              <span>{tr('Xác thực 2 lớp')}</span>
+            </p>
             <p className="text-yellow-400 text-[11px] leading-relaxed">
               {tr('Tài khoản Telegram của bạn có bật xác thực 2 lớp. Nhập mật khẩu cloud password.')}
             </p>

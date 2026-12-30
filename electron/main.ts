@@ -42,6 +42,10 @@ import { registerCollaborationIpc } from './ipc/collaboration/collabIpc';
 import TeamCollaborationService from '../src/services/collaboration/TeamCollaborationService';
 import LarkAlertService from '../src/services/notifications/LarkAlertService';
 import AILearningService from '../src/services/ai/AILearningService';
+import AIAutoReplyService from '../src/services/ai/AIAutoReplyService';
+import TeamRoutingService from '../src/services/team/TeamRoutingService';
+import FanpageAutoCommentService from '../src/services/facebook/FanpageAutoCommentService';
+import { registerOperationsSuiteIpc } from './ipc/operations/operationsSuiteIpc';
 import AIFollowupService from '../src/services/ai/AIFollowupService';
 import AILeadScoringService from '../src/services/ai/AILeadScoringService';
 import GotekLeadWebhookService from '../src/services/crm/GotekLeadWebhookService';
@@ -1779,6 +1783,7 @@ app.whenReady().then(async () => {
   ApiPlatform.getInstance().startEvents();
   // Plugins: IPC + protocol deplao-plugin://; enabled plugins start after the window is shown.
   registerPluginIpc();
+  registerOperationsSuiteIpc();
   // UI language: language picker IPC. A change rebuilds the tray menu (its labels are translated).
   registerI18nIpc({ onLanguageChanged: () => { if (tray) tray.setContextMenu(buildTrayMenu()); } });
   try {
@@ -1860,6 +1865,9 @@ app.whenReady().then(async () => {
     TeamCollaborationService.getInstance().start();
     LarkAlertService.getInstance().start();
     AILearningService.getInstance().start();
+    AIAutoReplyService.getInstance().start();
+    TeamRoutingService.getInstance().start();
+    FanpageAutoCommentService.getInstance().start();
     AIFollowupService.getInstance().start();
     AILeadScoringService.getInstance().start();
     GotekLeadWebhookService.getInstance().start();

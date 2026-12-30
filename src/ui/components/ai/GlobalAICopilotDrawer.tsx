@@ -3,6 +3,7 @@ import ipc from '@/lib/ipc';
 import { useAppStore } from '@/store/app/appStore';
 import { useAccountStore } from '@/store/accounts/accountStore';
 import AIWebLoginPanel from '@/components/integration/ai/AIWebLoginPanel';
+import OperationsSuitePanel from '@/components/operations/OperationsSuitePanel';
 import KnowledgeBaseModal from '@/components/chat/composer/KnowledgeBaseModal';
 import {
     ActivityIcon,
@@ -58,7 +59,7 @@ const QUICK_PROMPTS = [
 export default function GlobalAICopilotDrawer({ open = true, embedded = true, onClose }: { open?: boolean; embedded?: boolean; onClose?: () => void }) {
     const activeView = useAppStore((s) => s.view);
     const activeAccountId = useAccountStore((s) => s.activeAccountId);
-    const [tab, setTab] = useState<'chat' | 'coaching' | 'followups' | 'usage' | 'monitor' | 'accounts'>('chat');
+    const [tab, setTab] = useState<'chat' | 'coaching' | 'followups' | 'autoreply_qa' | 'usage' | 'monitor' | 'accounts'>('chat');
     const [assistants, setAssistants] = useState<any[]>([]);
     const [selectedAssistantId, setSelectedAssistantId] = useState<string>('');
     const [channelScope, setChannelScope] = useState<ChannelScope>('all');
@@ -420,6 +421,16 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                             >
                                 <CalendarIcon className="h-3.5 w-3.5" />
                                 Follow-up 1-3-7-30
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setTab('autoreply_qa')}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                                    tab === 'autoreply_qa' ? 'bg-violet-600 text-white' : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                                }`}
+                            >
+                                <SparklesIcon className="h-3.5 w-3.5" />
+                                Trực ca & Auto QA
                             </button>
                             <button
                                 type="button"
@@ -1528,6 +1539,10 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                     </div>
                                 )}
                             </div>
+                        </div>
+                    ) : tab === 'autoreply_qa' ? (
+                        <div className="flex-1 overflow-y-auto p-4">
+                            <OperationsSuitePanel defaultTab="autoreply" visibleTabs={['autoreply', 'qa']} />
                         </div>
                     ) : (
                         <div className="flex-1 overflow-y-auto p-4">

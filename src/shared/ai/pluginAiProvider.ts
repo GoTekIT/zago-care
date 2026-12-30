@@ -26,7 +26,7 @@ export function parsePluginAiRef(value: string | null | undefined): { pluginId: 
 }
 
 /** Which Zago Care feature asked for the completion; plugins show it in their activity log. */
-export type AiOriginFeature = 'suggestions' | 'chat' | 'workflow' | 'plugin' | 'employee' | 'api' | 'test';
+export type AiOriginFeature = 'suggestions' | 'chat' | 'workflow' | 'plugin' | 'employee' | 'api' | 'test' | 'summarize_order' | 'auto_reply';
 
 export interface AiRequestOrigin {
     feature: AiOriginFeature;
