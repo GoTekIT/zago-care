@@ -284,6 +284,11 @@ class MobileSyncService {
                     deviceName: V2_DEVICE_NAME,
                     confirmTimeout: CONFIRM_TIMEOUT_MS,
                     batchTimeout: V2_BATCH_TIMEOUT_MS,
+                    getLatestApi: () => ConnectionManager.getConnection(zaloId)?.api || api,
+                    onReconnecting: (msg) => {
+                        session.status.message = msg;
+                        this.emit(session, true);
+                    },
                     shouldAbort: () => session.cancelled,
                     onProgress: (progress: SyncProgress) => this.onV2Progress(session, progress, stats),
                     onBatch: async (conversations) => {

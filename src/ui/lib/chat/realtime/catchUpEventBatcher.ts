@@ -5,8 +5,8 @@
  * (React draws once for the whole part, and between the parts the user's actions are still handled). The open conversation and normal messages are processed
  * right away, after the pending messages have been handled, so the message order does not change.
  */
-export const CATCH_UP_DELAY_MS = 100;
-export const CATCH_UP_SLICE_MS = 8;
+export const CATCH_UP_DELAY_MS = 220;
+export const CATCH_UP_SLICE_MS = 6;
 
 export type CatchUpBatcher<T> = {
   /** Puts into the queue. */
@@ -61,7 +61,7 @@ export function createCatchUpBatcher<T>(process: (item: T) => void, options: Bat
       runOne(takeNext());
       if (now() - start >= sliceMs) break;
     }
-    schedule(0);
+    schedule(16);
   }
   const flush = () => {
     if (timer !== null) {

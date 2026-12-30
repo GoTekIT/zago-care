@@ -85,6 +85,11 @@ export function isStreamingSyncV2Supported(api: any): boolean {
         && !!api?.listener;
 }
 
+function isListenerDisconnectedError(err: any): boolean {
+    const text = String(err?.message || err || '');
+    return /Listener is not connected|not started|WebSocket is not open|socket closed|ECONNRESET/i.test(text);
+}
+
 function isFatalSyncError(err: any): boolean {
     const code = Number(err?.code);
     const text = String(err?.message || err || '');
@@ -96,7 +101,7 @@ function isFatalSyncError(err: any): boolean {
     ) {
         return true;
     }
-    return /rejected on the phone|cancelled on the phone|enough storage|logged out|Listener is not connected|not started|libzproto|zstd|not compatible|sync worker/i.test(text);
+    return /rejected on the phone|cancelled on the phone|enough storage|logged out|libzproto|zstd|not compatible|sync worker/i.test(text);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -109,6 +114,8 @@ export interface StreamingSyncV2Options {
     confirmTimeout: number;
     batchTimeout: number;
     batchQueries?: number;
+    getLatestApi?: () => any;
+    onReconnecting?: (message: string) => void;
     shouldAbort: () => boolean;
     onProgress?: (progress: SyncProgress) => void;
     onBatch: (conversations: SyncedConversation[], errors: Array<{ partition: string; code: number }>) => Promise<void>;
@@ -135,20 +142,63 @@ export async function runStreamingSyncV2(api: any, opts: StreamingSyncV2Options)
         loadZProto,
     } = internals;
 
-    const ctx = api.getContext();
+    let currentApi = api;
+    let ctx = currentApi.getContext();
     const zproto = await loadZProto(ctx);
     const identityKey = zproto.generateKeyPair();
     let sessionIndex = 0;
 
-    const runSession = (request: { type: 'conversation' | 'message'; priority: number; queries: any[] }) =>
-        runSyncSession(ctx, api.listener, zproto, identityKey, {
-            ...request,
-            index: sessionIndex++,
-            deviceName: opts.deviceName,
-            confirmTimeout: opts.confirmTimeout,
-            batchTimeout: opts.batchTimeout,
-            onDeviceStatus: (status: number) => opts.onProgress?.({ type: 'device_status', status }),
-        });
+    const waitForReadyApi = async (maxWaitMs = 25_000): Promise<any> => {
+        const deadline = Date.now() + maxWaitMs;
+        while (Date.now() < deadline) {
+            if (opts.shouldAbort()) return null;
+            const latest = opts.getLatestApi?.() || currentApi;
+            const listener = latest?.listener;
+            // zca-js listener exposes connected / ws readyState === 1 when ready
+            const ws = listener?.ws || listener?._ws;
+            const isReady = Boolean(listener) && (!ws || ws.readyState === 1);
+            if (isReady && typeof latest?.getContext === 'function') {
+                currentApi = latest;
+                ctx = currentApi.getContext();
+                return currentApi;
+            }
+            await sleep(1000);
+        }
+        return null;
+    };
+
+    const runSession = async (request: { type: 'conversation' | 'message'; priority: number; queries: any[] }) => {
+        let lastErr: any = null;
+        for (let reconnectTry = 0; reconnectTry < 3; reconnectTry++) {
+            if (opts.shouldAbort()) throw new Error('Sync aborted');
+            const latest = opts.getLatestApi?.();
+            if (latest && latest !== currentApi && latest.listener) {
+                currentApi = latest;
+                ctx = currentApi.getContext();
+            }
+            try {
+                return await runSyncSession(ctx, currentApi.listener, zproto, identityKey, {
+                    ...request,
+                    index: sessionIndex++,
+                    deviceName: opts.deviceName,
+                    confirmTimeout: opts.confirmTimeout,
+                    batchTimeout: opts.batchTimeout,
+                    onDeviceStatus: (status: number) => opts.onProgress?.({ type: 'device_status', status }),
+                });
+            } catch (err: any) {
+                lastErr = err;
+                if (opts.shouldAbort() || !isListenerDisconnectedError(err) || reconnectTry >= 2) {
+                    throw err;
+                }
+                opts.log?.(`Kết nối Zalo tạm gián đoạn (${err?.message || err}) — đang tự chờ kết nối lại để tiếp tục đồng bộ (${reconnectTry + 1}/2)...`);
+                opts.onReconnecting?.('Kết nối Zalo tạm gián đoạn — đang tự động chờ kết nối lại để tiếp tục đồng bộ...');
+                const recovered = await waitForReadyApi(25_000);
+                if (!recovered) throw err;
+                await sleep(1500);
+            }
+        }
+        throw lastErr;
+    };
 
     const partitionOf = (conversation: any) =>
         `${conversation.convType == SyncConversationType.Group ? 'group' : 'oneone'}/${conversation.convId}`;
@@ -160,7 +210,7 @@ export async function runStreamingSyncV2(api: any, opts: StreamingSyncV2Options)
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
             if (opts.shouldAbort()) return false;
             try {
-                const res = await api.decryptGlobalID(chunk);
+                const res = await currentApi.decryptGlobalID(chunk);
                 const ids = res?.data ?? {};
                 for (const [noisedId, realId] of Object.entries(ids)) {
                     if (realId) idCache.set(noisedId, String(realId));

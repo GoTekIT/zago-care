@@ -234,6 +234,7 @@ function scoreMessageHeuristic(text: string, prevScore = 0): {
 class AILeadScoringService {
     private static instance: AILeadScoringService;
     private started = false;
+    private cachedConfig: LeadScoringConfig | null = null;
     private watchdogTimer: ReturnType<typeof setInterval> | null = null;
 
     public static getInstance(): AILeadScoringService {
@@ -244,11 +245,12 @@ class AILeadScoringService {
     }
 
     public getConfig(): LeadScoringConfig {
+        if (this.cachedConfig) return this.cachedConfig;
         try {
             const raw = DatabaseService.getInstance().getSetting(CONFIG_KEY);
             if (raw) {
                 const parsed = JSON.parse(raw);
-                return {
+                this.cachedConfig = {
                     ...DEFAULT_LEAD_SCORING_CONFIG,
                     ...parsed,
                     hotThreshold: Math.max(40, Math.min(95, Number(parsed.hotThreshold) || 70)),
@@ -257,13 +259,16 @@ class AILeadScoringService {
                     antiDropSlaMinutes: Math.max(5, Math.min(240, Number(parsed.antiDropSlaMinutes) || 15)),
                     eodSummaryHour: Math.max(0, Math.min(23, Number(parsed.eodSummaryHour ?? 18))),
                 };
+                return this.cachedConfig;
             }
         } catch {}
-        return { ...DEFAULT_LEAD_SCORING_CONFIG };
+        this.cachedConfig = { ...DEFAULT_LEAD_SCORING_CONFIG };
+        return this.cachedConfig;
     }
 
     public saveConfig(patch: Partial<LeadScoringConfig>): LeadScoringConfig {
         const merged: LeadScoringConfig = { ...this.getConfig(), ...patch };
+        this.cachedConfig = merged;
         const db = DatabaseService.getInstance();
         db.setSetting(CONFIG_KEY, JSON.stringify(merged));
         db.save();
@@ -277,12 +282,12 @@ class AILeadScoringService {
         // 1. Realtime Zalo & Telegram message hook
         EventBroadcaster.onBeforeSend('event:message', (payload: any) => {
             try {
+                const msg = payload?.message;
+                // Skip group chats (type === 1) immediately before touching config/DB
+                if (!msg || Number(msg.type) === 1) return;
                 if (!this.getConfig().enabled) return;
                 const ownerZaloId = String(payload?.zaloId || '');
-                const msg = payload?.message;
-                if (!ownerZaloId || !msg) return;
-                // Skip group chats (type === 1) for individual lead scoring unless explicitly 1:1
-                if (Number(msg.type) === 1) return;
+                if (!ownerZaloId) return;
                 const threadId = String(msg.threadId || msg.data?.uidFrom || msg.data?.idTo || '');
                 if (!threadId) return;
                 const content = typeof msg.data?.content === 'string'

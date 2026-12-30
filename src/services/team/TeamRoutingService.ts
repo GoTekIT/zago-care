@@ -47,6 +47,7 @@ interface ActiveSlaWatch {
 class TeamRoutingService {
   private static instance: TeamRoutingService;
   private started = false;
+  private cachedConfig: TeamRoutingConfig | null = null;
   private rrCursor = 0;
   private activeWatches = new Map<string, ActiveSlaWatch>();
 
@@ -58,11 +59,16 @@ class TeamRoutingService {
   }
 
   public getConfig(): TeamRoutingConfig {
+    if (this.cachedConfig) return this.cachedConfig;
     try {
       const raw = DatabaseService.getInstance().getSetting(ROUTING_CONFIG_KEY);
-      if (raw) return { ...DEFAULT_ROUTING_CONFIG, ...JSON.parse(raw) };
+      if (raw) {
+        this.cachedConfig = { ...DEFAULT_ROUTING_CONFIG, ...JSON.parse(raw) };
+        return this.cachedConfig;
+      }
     } catch {}
-    return { ...DEFAULT_ROUTING_CONFIG };
+    this.cachedConfig = { ...DEFAULT_ROUTING_CONFIG };
+    return this.cachedConfig;
   }
 
   public saveConfig(partial: Partial<TeamRoutingConfig>): TeamRoutingConfig {
@@ -72,6 +78,7 @@ class TeamRoutingService {
       ...partial,
       slaMinutes: Math.min(120, Math.max(1, Number(partial.slaMinutes ?? cur.slaMinutes) || 5)),
     };
+    this.cachedConfig = next;
     DatabaseService.getInstance().setSetting(ROUTING_CONFIG_KEY, JSON.stringify(next));
     return next;
   }
@@ -186,9 +193,13 @@ class TeamRoutingService {
 
     EventBroadcaster.onBeforeSend('event:message', (payload: any) => {
       try {
+        const cfg = this.getConfig();
+        if (!cfg.enabled) return;
         const ownerId = String(payload?.zaloId || '');
         const msg = payload?.message;
         if (!ownerId || !msg) return;
+        const isGroup = Number(msg.type) === 1;
+        if (cfg.skipGroups && isGroup) return;
         const threadId = String(msg.threadId || msg.data?.idTo || msg.data?.uidFrom || '');
         if (!threadId) return;
         const db = DatabaseService.getInstance();
@@ -196,7 +207,7 @@ class TeamRoutingService {
           ownerId,
           channel: db.normalizeAIChannel(payload?.channel || msg.channel, ownerId),
           threadId,
-          isGroup: Number(msg.type) === 1,
+          isGroup,
           isSelf: Boolean(msg.isSelf),
           customerName: String(msg.data?.dName || msg.senderName || threadId),
         });
@@ -205,16 +216,20 @@ class TeamRoutingService {
 
     EventBroadcaster.onBeforeSend('fb:onMessage', (payload: any) => {
       try {
+        const cfg = this.getConfig();
+        if (!cfg.enabled) return;
         const ownerId = String(payload?.fbAccountId || payload?.facebookId || payload?.accountId || '');
         const msg = payload?.message || payload;
         if (!ownerId || !msg) return;
+        const isGroup = msg.type === 'group' || msg.isGroup === true;
+        if (cfg.skipGroups && isGroup) return;
         const threadId = String(msg.threadId || msg.thread_id || '');
         if (!threadId) return;
         handleIncoming({
           ownerId,
           channel: 'facebook',
           threadId,
-          isGroup: msg.type === 'group' || msg.isGroup === true,
+          isGroup,
           isSelf: Boolean(msg.isSelf || msg.is_sent || msg.is_self),
           customerName: String(msg.senderName || payload?.contactName || threadId),
         });

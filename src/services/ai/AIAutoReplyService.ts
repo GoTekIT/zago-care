@@ -60,6 +60,7 @@ interface PendingSlaJob {
 class AIAutoReplyService {
   private static instance: AIAutoReplyService;
   private started = false;
+  private cachedConfig: AIAutoReplyConfig | null = null;
   private pendingSla = new Map<string, PendingSlaJob>();
   private lastRepliedAt = new Map<string, number>();
 
@@ -71,18 +72,21 @@ class AIAutoReplyService {
   }
 
   public getConfig(): AIAutoReplyConfig {
+    if (this.cachedConfig) return this.cachedConfig;
     try {
       const raw = DatabaseService.getInstance().getSetting(CONFIG_KEY);
       if (raw) {
         const p = JSON.parse(raw);
-        return {
+        this.cachedConfig = {
           ...DEFAULT_CONFIG,
           ...p,
           channels: { ...DEFAULT_CONFIG.channels, ...(p.channels || {}) },
         };
+        return this.cachedConfig;
       }
     } catch {}
-    return { ...DEFAULT_CONFIG, channels: { ...DEFAULT_CONFIG.channels } };
+    this.cachedConfig = { ...DEFAULT_CONFIG, channels: { ...DEFAULT_CONFIG.channels } };
+    return this.cachedConfig;
   }
 
   public saveConfig(partial: Partial<AIAutoReplyConfig>): AIAutoReplyConfig {
@@ -96,6 +100,7 @@ class AIAutoReplyService {
       cooldownMinutes: Math.min(240, Math.max(2, Number(partial.cooldownMinutes ?? cur.cooldownMinutes) || 15)),
       channels: { ...cur.channels, ...(partial.channels || {}) },
     };
+    this.cachedConfig = next;
     DatabaseService.getInstance().setSetting(CONFIG_KEY, JSON.stringify(next));
     return next;
   }
@@ -121,12 +126,15 @@ class AIAutoReplyService {
 
     EventBroadcaster.onBeforeSend('event:message', (payload: any) => {
       try {
+        const cfg = this.getConfig();
+        if (!cfg.enabled) return;
         const ownerId = String(payload?.zaloId || '');
         const msg = payload?.message;
         if (!ownerId || !msg) return;
+        const isGroup = Number(msg.type) === 1;
+        if (cfg.skipGroups && isGroup) return;
         const threadId = String(msg.threadId || msg.data?.idTo || msg.data?.uidFrom || '');
         if (!threadId) return;
-        const isGroup = Number(msg.type) === 1;
         const isSelf = Boolean(msg.isSelf);
         const key = `${ownerId}::${threadId}`;
         if (isSelf) {
@@ -136,6 +144,7 @@ class AIAutoReplyService {
         const text = typeof msg.data?.content === 'string'
           ? msg.data.content
           : (typeof msg.content === 'string' ? msg.content : '');
+        if (!text || text.trim().length < 2) return;
         const db = DatabaseService.getInstance();
         const ch = db.normalizeAIChannel(payload?.channel || msg.channel, ownerId);
         const customerName = String(msg.data?.dName || msg.senderName || threadId);
@@ -145,12 +154,15 @@ class AIAutoReplyService {
 
     EventBroadcaster.onBeforeSend('fb:onMessage', (payload: any) => {
       try {
+        const cfg = this.getConfig();
+        if (!cfg.enabled) return;
         const ownerId = String(payload?.fbAccountId || payload?.facebookId || payload?.accountId || '');
         const msg = payload?.message || payload;
         if (!ownerId || !msg) return;
+        const isGroup = msg.type === 'group' || msg.isGroup === true;
+        if (cfg.skipGroups && isGroup) return;
         const threadId = String(msg.threadId || msg.thread_id || '');
         if (!threadId) return;
-        const isGroup = msg.type === 'group' || msg.isGroup === true;
         const isSelf = Boolean(msg.isSelf || msg.is_sent || msg.is_self);
         const key = `${ownerId}::${threadId}`;
         if (isSelf) {
@@ -158,6 +170,7 @@ class AIAutoReplyService {
           return;
         }
         const text = String(msg.content || msg.body || msg.text || '').trim();
+        if (text.length < 2) return;
         const customerName = String(msg.senderName || payload?.contactName || threadId);
         this.onCustomerMessage({ ownerId, channel: 'facebook', threadId, isGroup, customerName, text });
       } catch {}

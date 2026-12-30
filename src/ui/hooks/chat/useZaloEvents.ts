@@ -1433,7 +1433,6 @@ export function useZaloEvents() {
       const msgAccount = useAccountStore.getState().accounts.find(a => a.zalo_id === zaloId);
       const msgChannel = (msgAccount?.channel || CHANNEL.ZALO) as string;
       const existingContact = (useChatStore.getState().contacts[zaloId] || []).find(c => c.contact_id === threadId);
-      if (!catchUp) console.log(`[useZaloEvents] event:message zaloId=${zaloId} threadId=${threadId} isSelf=${isSelf} msgType=${rawMsgType} channel=${msgChannel} lastMsg="${lastMsgPreview}" contactExists=${!!existingContact} currentLastMsg="${existingContact?.last_message || ''}"`);
       // Replied / not replied: real, latest messages only (shared/chat/replyState). Catch-up of old messages, system notices do not change it
       const replyState = replyStateForIncoming(
         { msgType: rawMsgType, timestamp, isSelf, silent: isSilent },
@@ -1452,11 +1451,6 @@ export function useZaloEvents() {
         last_message: lastMsgPreview,
         last_message_time: timestamp,
       });
-      // Verify update
-      if (!catchUp) {
-        const updatedContact = (useChatStore.getState().contacts[zaloId] || []).find(c => c.contact_id === threadId);
-        console.log(`[useZaloEvents] event:message AFTER update: last_message="${updatedContact?.last_message || ''}" last_message_time=${updatedContact?.last_message_time}`);
-      }
 
       if (isSelf) {
         // A message sent by myself (synced over from another platform)

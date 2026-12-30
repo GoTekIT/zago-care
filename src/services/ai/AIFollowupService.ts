@@ -149,12 +149,29 @@ class AIFollowupService {
     private static instance: AIFollowupService;
     private timer: ReturnType<typeof setInterval> | null = null;
     private running = false;
+    private pendingKeys: Set<string> | null = null;
 
     public static getInstance(): AIFollowupService {
         if (!AIFollowupService.instance) {
             AIFollowupService.instance = new AIFollowupService();
         }
         return AIFollowupService.instance;
+    }
+
+    private ensurePendingKeys(): Set<string> {
+        if (this.pendingKeys) return this.pendingKeys;
+        const set = new Set<string>();
+        try {
+            const rows = (DatabaseService.getInstance() as any).query(
+                `SELECT DISTINCT owner_zalo_id, contact_id FROM ai_followup_sequences WHERE status = 'pending' AND stop_on_reply = 1`,
+                [],
+            ) as Array<{ owner_zalo_id: string; contact_id: string }>;
+            for (const r of rows || []) {
+                if (r?.owner_zalo_id && r?.contact_id) set.add(`${r.owner_zalo_id}::${r.contact_id}`);
+            }
+        } catch {}
+        this.pendingKeys = set;
+        return set;
     }
 
     private started = false;
@@ -172,8 +189,12 @@ class AIFollowupService {
         }
 
         // Real-time incoming message sync: immediately stop pending follow-ups when customer replies
-        const handleIncomingReply = (ownerId: string, threadId: string, isSelf: boolean) => {
-            if (!ownerId || !threadId || isSelf) return;
+        // Uses O(1) in-memory Set check so high-volume multi-account / supergroup traffic does ZERO SQLite queries!
+        const handleIncomingReply = (ownerId: string, threadId: string, isSelf: boolean, isGroup = false) => {
+            if (!ownerId || !threadId || isSelf || isGroup) return;
+            const key = `${ownerId}::${threadId}`;
+            const pendingSet = this.ensurePendingKeys();
+            if (!pendingSet.has(key)) return;
             try {
                 const db = DatabaseService.getInstance();
                 const pending = db.listAIFollowupSteps({ ownerZaloId: ownerId, contactId: threadId, status: 'pending', limit: 20 });
@@ -186,6 +207,7 @@ class AIFollowupService {
                         changed = true;
                     }
                 }
+                pendingSet.delete(key);
                 if (changed) {
                     db.save();
                     EventBroadcaster.emit('ai:followupUpdated', {
@@ -205,17 +227,19 @@ class AIFollowupService {
         };
 
         EventBroadcaster.onBeforeSend('event:message', (payload: any) => {
-            const ownerId = String(payload?.zaloId || '');
             const msg = payload?.message;
+            if (!msg || msg.isSelf || Number(msg.type) === 1) return;
+            const ownerId = String(payload?.zaloId || '');
             const threadId = String(msg?.threadId || msg?.data?.uidFrom || msg?.data?.idTo || '');
-            handleIncomingReply(ownerId, threadId, Boolean(msg?.isSelf));
+            handleIncomingReply(ownerId, threadId, false, false);
         });
 
         EventBroadcaster.onBeforeSend('fb:onMessage', (payload: any) => {
-            const ownerId = String(payload?.fbAccountId || payload?.accountId || payload?.zaloId || '');
             const msg = payload?.message || payload;
+            if (!msg || msg.isSelf || msg.is_sent || msg.isGroup === true || msg.type === 'group') return;
+            const ownerId = String(payload?.fbAccountId || payload?.accountId || payload?.zaloId || '');
             const threadId = String(msg?.threadId || msg?.thread_id || '');
-            handleIncomingReply(ownerId, threadId, Boolean(msg?.isSelf || msg?.is_sent));
+            handleIncomingReply(ownerId, threadId, false, false);
         });
 
         Logger.log('[AIFollowup] Started realtime contextual 1-3-7-30 day AI follow-up engine (30s scheduler + live reply sync)');
@@ -283,6 +307,9 @@ class AIFollowupService {
             });
         }
         db.save();
+        if (stopOnReply && params.ownerZaloId && params.contactId) {
+            this.ensurePendingKeys().add(`${params.ownerZaloId}::${String(params.contactId)}`);
+        }
         EventBroadcaster.emit('ai:followupUpdated', {
             ownerZaloId: params.ownerZaloId,
             contactId: String(params.contactId),

@@ -192,11 +192,10 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
     }, [loadActivityMonitor, loadAssistants]);
 
     useEffect(() => {
-        if (open || embedded) {
-            void loadAssistants();
-            void loadLearningStats();
-            void loadUsageDashboard();
-        }
+        if (!open && !embedded) return;
+        void loadAssistants();
+        void loadLearningStats();
+        void loadUsageDashboard();
         if (!ipc.on) return;
         const offLearn = ipc.on('ai:learningUpdated', (data: any) => {
             if (data?.stats) setLearningStats(data.stats);
