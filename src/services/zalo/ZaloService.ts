@@ -81,6 +81,8 @@ import {GetGroupLinkDetailResponse} from "zca-js/dist/apis/getGroupLinkDetail";
 import {imageSize} from "image-size";
 import {convertThreadType, isImageFile} from "../../utils/zalo/Utils";
 import Logger from "../../utils/Logger";
+import DatabaseService from "../database/DatabaseService";
+import EventBroadcaster from "../event/EventBroadcaster";
 import { getZaloFriendOnlines, getZaloPresence } from "./zaloPresenceCache";
 import { applyZaloAutoDeleteList, applyZaloAutoDeleteOne } from "./zaloAutoDeleteSync";
 import type { ZaloPresence } from "../../shared/zalo/zaloPresence";
@@ -1711,26 +1713,70 @@ export default class ZaloService {
         }
     }
 
-    public async updateArchivedChatList(isArchived: any, conversationsData: string): Promise<UpdateArchivedChatListResponse> {
+    public async updateArchivedChatList(isArchived: any, conversationsData: string | any[]): Promise<UpdateArchivedChatListResponse> {
          if (!this.api) {
             throw new Error("API not initialized. Please ensure you've called initialize() first.");
         }
 
-        let dataUpdate: UpdateArchivedChatListTarget[] = [],
-            conversationArray = JSON.parse(conversationsData);
+        const dataUpdate: UpdateArchivedChatListTarget[] = [];
+        const conversationArray = Array.isArray(conversationsData)
+            ? conversationsData
+            : JSON.parse(String(conversationsData || '[]'));
 
         conversationArray.forEach((item: any) => {
+            const rawId = typeof item === 'string' ? item : String(item?.id || item?.threadId || '');
+            if (!rawId) return;
+            const isGroup = item?.thread == 1 || item?.type == 1 || item?.threadType == 1;
             dataUpdate.push({
-                id: item.id,
-                type: item.thread == 1 ? ThreadType.Group : ThreadType.User,
+                id: rawId,
+                type: isGroup ? ThreadType.Group : ThreadType.User,
             });
         });
 
         try {
-            return await this.api.updateArchivedChatList(isArchived == 1, dataUpdate);
+            return await this.api.updateArchivedChatList(Boolean(isArchived == 1 || isArchived === true), dataUpdate);
         } catch (error) {
             throw error;
         }
+    }
+
+    /** Extract normalized conversation IDs from Zalo's getArchivedChatList() response. */
+    public static parseArchivedChatIds(res: any): Set<string> {
+        const ids = new Set<string>();
+        const rawItems = Array.isArray(res?.items) ? res.items : (Array.isArray(res) ? res : []);
+        for (const item of rawItems) {
+            if (typeof item === 'string' || typeof item === 'number') {
+                const clean = String(item).trim().replace(/^[ug]/i, '');
+                if (clean) ids.add(clean);
+            } else if (item && typeof item === 'object') {
+                const raw = item.id ?? item.chatId ?? item.threadId ?? item.uid ?? item.groupId ?? '';
+                const clean = String(raw).trim().replace(/^[ug]/i, '');
+                if (clean) ids.add(clean);
+            }
+        }
+        return ids;
+    }
+
+    /** Sync Zalo's official "Khác" (Archived) folder + auto-detect stranger DMs into local SQLite. */
+    public async syncArchivedChats(): Promise<{ archivedIds: string[]; changedIds: string[]; archivedCount: number; strangerCount: number }> {
+        const zaloId = String(this.api?.getOwnId?.() || this.zaloId || '');
+        if (!zaloId) return { archivedIds: [], changedIds: [], archivedCount: 0, strangerCount: 0 };
+        let archivedSet = new Set<string>();
+        try {
+            const res = await this.getArchivedChatList();
+            archivedSet = ZaloService.parseArchivedChatIds(res);
+        } catch (err: any) {
+            Logger.warn(`[ZaloService] getArchivedChatList failed for ${zaloId}: ${err?.message || err}`);
+        }
+        const db = DatabaseService.getInstance();
+        const acc = db.getAccounts().find((a: any) => a.zalo_id === zaloId);
+        const myDocsId = (acc as any)?.send2me_id || null;
+        const result = db.syncZaloOthersClassification(zaloId, archivedSet, myDocsId);
+        if (result.changedIds.length > 0) {
+            EventBroadcaster.emit('event:contactFlagsChanged', { zaloId, changedIds: result.changedIds });
+            Logger.log(`[ZaloService] Synced Zalo Ưu tiên/Khác for ${zaloId}: archived=${result.archivedCount}, strangers=${result.strangerCount}, changed=${result.changedIds.length}`);
+        }
+        return { archivedIds: [...archivedSet], ...result };
     }
 
     public async sendBankCard(payload: string | Object, threadId: string, type: any = ThreadType.User): Promise<SendBankCardResponse> {        if (!this.api) {

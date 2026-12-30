@@ -77,7 +77,9 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
     const [usageDashboard, setUsageDashboard] = useState<any>(null);
     const [usageChannel, setUsageChannel] = useState<'all' | 'zalo' | 'facebook' | 'telegram' | 'system'>('all');
     const [quotaForm, setQuotaForm] = useState({
+        hourlyTokenLimit: 0,
         dailyTokenLimit: 0,
+        weeklyTokenLimit: 0,
         monthlyTokenLimit: 0,
         dailyRequestLimit: 0,
         perAssistantDailyTokenLimit: 0,
@@ -120,7 +122,9 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                 setUsageDashboard(res);
                 if (res.quota) {
                     setQuotaForm({
+                        hourlyTokenLimit: Number(res.quota.hourlyTokenLimit) || 0,
                         dailyTokenLimit: Number(res.quota.dailyTokenLimit) || 0,
+                        weeklyTokenLimit: Number(res.quota.weeklyTokenLimit) || 0,
                         monthlyTokenLimit: Number(res.quota.monthlyTokenLimit) || 0,
                         dailyRequestLimit: Number(res.quota.dailyRequestLimit) || 0,
                         perAssistantDailyTokenLimit: Number(res.quota.perAssistantDailyTokenLimit) || 0,
@@ -881,25 +885,67 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                             )}
 
                             {(() => {
-                                const today = usageDashboard?.today || { totalTokens: 0, promptTokens: 0, completionTokens: 0, requests: 0 };
-                                const month = usageDashboard?.month || { totalTokens: 0, promptTokens: 0, completionTokens: 0, requests: 0 };
+                                const hour = usageDashboard?.hour || { totalTokens: 0, promptTokens: 0, completionTokens: 0, requests: 0, resetAt: 0 };
+                                const today = usageDashboard?.today || { totalTokens: 0, promptTokens: 0, completionTokens: 0, requests: 0, resetAt: 0 };
+                                const week = usageDashboard?.week || { totalTokens: 0, promptTokens: 0, completionTokens: 0, requests: 0, resetAt: 0 };
+                                const month = usageDashboard?.month || { totalTokens: 0, promptTokens: 0, completionTokens: 0, requests: 0, resetAt: 0 };
                                 const q = usageDashboard?.quota || quotaForm;
+                                const rem = usageDashboard?.remaining;
+                                const hourPct = q.hourlyTokenLimit > 0 ? Math.min(100, Math.round((hour.totalTokens / q.hourlyTokenLimit) * 100)) : 0;
                                 const dayPct = q.dailyTokenLimit > 0 ? Math.min(100, Math.round((today.totalTokens / q.dailyTokenLimit) * 100)) : 0;
+                                const weekPct = q.weeklyTokenLimit > 0 ? Math.min(100, Math.round((week.totalTokens / q.weeklyTokenLimit) * 100)) : 0;
                                 const monthPct = q.monthlyTokenLimit > 0 ? Math.min(100, Math.round((month.totalTokens / q.monthlyTokenLimit) * 100)) : 0;
                                 const reqPct = q.dailyRequestLimit > 0 ? Math.min(100, Math.round((today.requests / q.dailyRequestLimit) * 100)) : 0;
+                                const hourRem = rem?.hourly?.remaining ?? (q.hourlyTokenLimit > 0 ? Math.max(0, q.hourlyTokenLimit - hour.totalTokens) : null);
+                                const dayRem = rem?.daily?.remaining ?? (q.dailyTokenLimit > 0 ? Math.max(0, q.dailyTokenLimit - today.totalTokens) : null);
+                                const weekRem = rem?.weekly?.remaining ?? (q.weeklyTokenLimit > 0 ? Math.max(0, q.weeklyTokenLimit - week.totalTokens) : null);
+                                const monthRem = rem?.monthly?.remaining ?? (q.monthlyTokenLimit > 0 ? Math.max(0, q.monthlyTokenLimit - month.totalTokens) : null);
                                 const barColor = (pct: number) => pct >= 100 ? 'bg-red-500' : pct >= (q.warnAtPercent || 80) ? 'bg-amber-500' : 'bg-emerald-500';
+                                const fmtReset = (ts?: number) => {
+                                    if (!ts) return '';
+                                    const d = new Date(ts);
+                                    return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
+                                };
+                                const maxPct = Math.max(hourPct, dayPct, weekPct, monthPct, reqPct);
                                 return (
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                                        {/* Quota 1 Giờ */}
                                         <div className="rounded-xl border border-border bg-background/60 p-3 space-y-1.5">
-                                            <p className="text-[10px] text-muted-foreground uppercase font-semibold">Token hôm nay</p>
-                                            <p className="text-base font-bold text-foreground">{Number(today.totalTokens).toLocaleString()}</p>
-                                            <p className="text-[10px] text-muted-foreground">
-                                                In: {Number(today.promptTokens).toLocaleString()} · Out: {Number(today.completionTokens).toLocaleString()}
+                                            <div className="flex items-center justify-between gap-1">
+                                                <p className="text-[10px] text-muted-foreground uppercase font-semibold">Quota Theo Giờ (1H)</p>
+                                                {hour.resetAt > 0 && <span className="text-[9px] text-muted-foreground">Reset: {fmtReset(hour.resetAt)}</span>}
+                                            </div>
+                                            <p className="text-base font-bold text-foreground">{Number(hour.totalTokens).toLocaleString()} <span className="text-[10px] font-normal text-muted-foreground">tokens đã dùng</span></p>
+                                            <p className="text-[10px] font-medium text-emerald-400">
+                                                {hourRem !== null ? `Còn lại: ${Number(hourRem).toLocaleString()} / ${Number(q.hourlyTokenLimit).toLocaleString()} tokens` : `Không giới hạn/giờ · ${hour.requests} lượt gọi`}
+                                            </p>
+                                            {q.hourlyTokenLimit > 0 && (
+                                                <div className="space-y-0.5 pt-0.5">
+                                                    <div className="flex justify-between text-[10px]">
+                                                        <span>Đã dùng</span>
+                                                        <span className="font-semibold">{hourPct}%</span>
+                                                    </div>
+                                                    <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                                                        <div className={`h-full rounded-full ${barColor(hourPct)}`} style={{ width: `${hourPct}%` }} />
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        {/* Quota Hôm nay (24h) */}
+                                        <div className="rounded-xl border border-border bg-background/60 p-3 space-y-1.5">
+                                            <div className="flex items-center justify-between gap-1">
+                                                <p className="text-[10px] text-muted-foreground uppercase font-semibold">Quota Hôm Nay (24H)</p>
+                                                <span className="text-[9px] text-muted-foreground">{today.requests} lượt</span>
+                                            </div>
+                                            <p className="text-base font-bold text-foreground">{Number(today.totalTokens).toLocaleString()} <span className="text-[10px] font-normal text-muted-foreground">tokens</span></p>
+                                            <p className="text-[10px] font-medium text-emerald-400">
+                                                {dayRem !== null ? `Còn lại: ${Number(dayRem).toLocaleString()} / ${Number(q.dailyTokenLimit).toLocaleString()} tokens` : `In: ${Number(today.promptTokens).toLocaleString()} · Out: ${Number(today.completionTokens).toLocaleString()}`}
                                             </p>
                                             {q.dailyTokenLimit > 0 && (
                                                 <div className="space-y-0.5 pt-0.5">
                                                     <div className="flex justify-between text-[10px]">
-                                                        <span>Hạn mức ngày: {Number(q.dailyTokenLimit).toLocaleString()}</span>
+                                                        <span>Hạn mức ngày</span>
                                                         <span className="font-semibold">{dayPct}%</span>
                                                     </div>
                                                     <div className="h-1.5 rounded-full bg-muted overflow-hidden">
@@ -909,16 +955,40 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                             )}
                                         </div>
 
+                                        {/* Quota Tuần (7 ngày) */}
                                         <div className="rounded-xl border border-border bg-background/60 p-3 space-y-1.5">
-                                            <p className="text-[10px] text-muted-foreground uppercase font-semibold">Token tháng này</p>
-                                            <p className="text-base font-bold text-foreground">{Number(month.totalTokens).toLocaleString()}</p>
-                                            <p className="text-[10px] text-muted-foreground">
-                                                In: {Number(month.promptTokens).toLocaleString()} · Out: {Number(month.completionTokens).toLocaleString()}
+                                            <div className="flex items-center justify-between gap-1">
+                                                <p className="text-[10px] text-muted-foreground uppercase font-semibold">Quota Tuần Này (7 Ngày)</p>
+                                                {week.resetAt > 0 && <span className="text-[9px] text-muted-foreground">Reset: {fmtReset(week.resetAt)}</span>}
+                                            </div>
+                                            <p className="text-base font-bold text-foreground">{Number(week.totalTokens).toLocaleString()} <span className="text-[10px] font-normal text-muted-foreground">tokens</span></p>
+                                            <p className="text-[10px] font-medium text-emerald-400">
+                                                {weekRem !== null ? `Còn lại: ${Number(weekRem).toLocaleString()} / ${Number(q.weeklyTokenLimit).toLocaleString()} tokens` : `Không giới hạn/tuần · ${week.requests} lượt gọi`}
+                                            </p>
+                                            {q.weeklyTokenLimit > 0 && (
+                                                <div className="space-y-0.5 pt-0.5">
+                                                    <div className="flex justify-between text-[10px]">
+                                                        <span>Hạn mức tuần</span>
+                                                        <span className="font-semibold">{weekPct}%</span>
+                                                    </div>
+                                                    <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                                                        <div className={`h-full rounded-full ${barColor(weekPct)}`} style={{ width: `${weekPct}%` }} />
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        {/* Quota Tháng */}
+                                        <div className="rounded-xl border border-border bg-background/60 p-3 space-y-1.5">
+                                            <p className="text-[10px] text-muted-foreground uppercase font-semibold">Quota Tháng Này</p>
+                                            <p className="text-base font-bold text-foreground">{Number(month.totalTokens).toLocaleString()} <span className="text-[10px] font-normal text-muted-foreground">tokens</span></p>
+                                            <p className="text-[10px] font-medium text-emerald-400">
+                                                {monthRem !== null ? `Còn lại: ${Number(monthRem).toLocaleString()} / ${Number(q.monthlyTokenLimit).toLocaleString()} tokens` : `In: ${Number(month.promptTokens).toLocaleString()} · Out: ${Number(month.completionTokens).toLocaleString()}`}
                                             </p>
                                             {q.monthlyTokenLimit > 0 && (
                                                 <div className="space-y-0.5 pt-0.5">
                                                     <div className="flex justify-between text-[10px]">
-                                                        <span>Hạn mức tháng: {Number(q.monthlyTokenLimit).toLocaleString()}</span>
+                                                        <span>Hạn mức tháng</span>
                                                         <span className="font-semibold">{monthPct}%</span>
                                                     </div>
                                                     <div className="h-1.5 rounded-full bg-muted overflow-hidden">
@@ -928,13 +998,14 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                             )}
                                         </div>
 
+                                        {/* Lượt gọi AI */}
                                         <div className="rounded-xl border border-border bg-background/60 p-3 space-y-1.5">
                                             <p className="text-[10px] text-muted-foreground uppercase font-semibold">Lượt gọi AI</p>
-                                            <p className="text-base font-bold text-foreground">{today.requests} hôm nay · {month.requests} tháng</p>
+                                            <p className="text-base font-bold text-foreground">{today.requests} hôm nay · {week.requests} tuần · {month.requests} tháng</p>
                                             {q.dailyRequestLimit > 0 ? (
                                                 <div className="space-y-0.5 pt-0.5">
                                                     <div className="flex justify-between text-[10px]">
-                                                        <span>Giới hạn: {q.dailyRequestLimit}/ngày</span>
+                                                        <span>Còn lại: {Math.max(0, q.dailyRequestLimit - today.requests)}/{q.dailyRequestLimit} lượt/ngày</span>
                                                         <span className="font-semibold">{reqPct}%</span>
                                                     </div>
                                                     <div className="h-1.5 rounded-full bg-muted overflow-hidden">
@@ -946,18 +1017,19 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                             )}
                                         </div>
 
+                                        {/* Chính sách Hạn mức */}
                                         <div className="rounded-xl border border-border bg-background/60 p-3 space-y-1.5">
-                                            <p className="text-[10px] text-muted-foreground uppercase font-semibold">Chính sách Hạn mức</p>
+                                            <p className="text-[10px] text-muted-foreground uppercase font-semibold">Trạng thái Quota & Failover</p>
                                             <p className={`text-sm font-bold flex items-center gap-1.5 ${
-                                                dayPct >= 100 || monthPct >= 100 || reqPct >= 100 ? 'text-red-400'
-                                                    : dayPct >= (q.warnAtPercent || 80) || monthPct >= (q.warnAtPercent || 80) ? 'text-amber-400'
+                                                maxPct >= 100 ? 'text-red-400'
+                                                    : maxPct >= (q.warnAtPercent || 80) ? 'text-amber-400'
                                                         : 'text-emerald-400'
                                             }`}>
                                                 <ShieldIcon className="h-4 w-4" />
-                                                {dayPct >= 100 || monthPct >= 100 ? 'Đã chạm hạn mức' : dayPct >= (q.warnAtPercent || 80) ? 'Gần chạm ngưỡng' : 'Trong ngưỡng an toàn'}
+                                                {maxPct >= 100 ? 'Đã chạm hạn mức' : maxPct >= (q.warnAtPercent || 80) ? 'Gần chạm ngưỡng' : 'Trong ngưỡng an toàn'}
                                             </p>
                                             <p className="text-[10px] text-muted-foreground">
-                                                {q.blockWhenExceeded ? 'Tự động dừng gọi AI khi vượt hạn mức' : 'Chỉ cảnh báo, không chặn tác vụ'}
+                                                {q.autoFailoverOnQuota ? 'Tự đổi Model Backup khi hết hạn mức' : 'Chưa bật tự đổi Backup'}
                                             </p>
                                         </div>
                                     </div>
@@ -1003,9 +1075,20 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                     </p>
                                     {quotaNotice && <span className="text-[11px] text-emerald-400 font-medium">{quotaNotice}</span>}
                                 </div>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                                     <div>
-                                        <label className="text-[10px] text-muted-foreground block mb-1">Giới hạn Token / ngày (0 = không giới hạn)</label>
+                                        <label className="text-[10px] text-muted-foreground block mb-1">Giới hạn Token / giờ (1H · 0 = không giới hạn)</label>
+                                        <input
+                                            type="number"
+                                            min={0}
+                                            step={1000}
+                                            value={quotaForm.hourlyTokenLimit}
+                                            onChange={(e) => setQuotaForm((p) => ({ ...p, hourlyTokenLimit: Math.max(0, Number(e.target.value) || 0) }))}
+                                            className="w-full bg-card border border-input rounded-lg px-2.5 py-1.5 text-xs text-foreground outline-none"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="text-[10px] text-muted-foreground block mb-1">Giới hạn Token / ngày (24H)</label>
                                         <input
                                             type="number"
                                             min={0}
@@ -1016,7 +1099,18 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                         />
                                     </div>
                                     <div>
-                                        <label className="text-[10px] text-muted-foreground block mb-1">Giới hạn Token / tháng (0 = không giới hạn)</label>
+                                        <label className="text-[10px] text-muted-foreground block mb-1">Giới hạn Token / tuần (7 ngày)</label>
+                                        <input
+                                            type="number"
+                                            min={0}
+                                            step={5000}
+                                            value={quotaForm.weeklyTokenLimit}
+                                            onChange={(e) => setQuotaForm((p) => ({ ...p, weeklyTokenLimit: Math.max(0, Number(e.target.value) || 0) }))}
+                                            className="w-full bg-card border border-input rounded-lg px-2.5 py-1.5 text-xs text-foreground outline-none"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="text-[10px] text-muted-foreground block mb-1">Giới hạn Token / tháng</label>
                                         <input
                                             type="number"
                                             min={0}
@@ -1038,7 +1132,7 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                         />
                                     </div>
                                     <div>
-                                        <label className="text-[10px] text-muted-foreground block mb-1">Giới hạn Token/ngày mỗi Model (đạt ngưỡng tự đổi Backup)</label>
+                                        <label className="text-[10px] text-muted-foreground block mb-1">Token/ngày mỗi Model (tự đổi Backup)</label>
                                         <input
                                             type="number"
                                             min={0}

@@ -157,6 +157,8 @@ interface AppStore {
   notifSettingsOverrides: Record<string, NotifSettingsOverride>;
   /** In-memory others cache: zaloId -> Set<contactId> */
   othersConversations: Record<string, Set<string>>;
+  /** Count of unread conversations in the "Khác" folder per account (from DB flags, works even when Ưu tiên excludes Khác). */
+  othersUnreadCounts: Record<string, number>;
   /** Zalo conversations hidden with a PIN (ZL-03): zaloId → contact_id (contacts.zalo_hidden) */
   hiddenConversations: Record<string, Set<string>>;
   /** Accounts that have unlocked hidden conversations (correct PIN entered): zaloId → unlock time (ms), this machine only */
@@ -521,6 +523,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   fontSizeScale: loadFontSizeScale(),
   groupInfoCache: {},
   othersConversations: {},
+  othersUnreadCounts: {},
   hiddenConversations: {},
   hiddenUnlocked: {},
   mergedInboxMode: false,
@@ -757,6 +760,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const newMuted: Record<string, number> = {};
       const othersSet = new Set<string>();
       const hiddenSet = new Set<string>();
+      let othersUnread = 0;
 
       for (const row of (res.rows || [])) {
         // Mute: is_muted=1 (indefinite) OR mute_until > now (timed)
@@ -768,6 +772,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
         // "Khác" folder: is_in_others=1 or telegram_archived=1
         if (row.is_in_others === 1 || row.telegram_archived === 1) {
           othersSet.add(row.contact_id);
+          if (Number((row as any).unread_count) > 0 && Number(row.zalo_hidden) !== 1) {
+            othersUnread += 1;
+          }
         }
         // Zalo conversations hidden with a PIN (ZL-03)
         if (Number(row.zalo_hidden) === 1) hiddenSet.add(row.contact_id);
@@ -776,6 +783,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       set((s) => ({
         mutedThreads: { ...s.mutedThreads, [zaloId]: newMuted },
         othersConversations: { ...s.othersConversations, [zaloId]: othersSet },
+        othersUnreadCounts: { ...s.othersUnreadCounts, [zaloId]: othersUnread },
         hiddenConversations: { ...s.hiddenConversations, [zaloId]: hiddenSet },
       }));
     } catch {}

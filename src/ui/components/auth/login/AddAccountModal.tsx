@@ -9,6 +9,7 @@ import { getChannelLabel } from '../../../../configs/channels/channelConfig';
 import { CHANNEL, isFacebook, isTelegramBot, isTelegramUser } from '@/lib/channels/channelHelper';
 import cookieGuideImg from '../../../../assets/login/hd_login_fb_cookie.png';
 import { Spinner } from '@/components/common/PageLoading';
+import { ArrowLeft, CheckCircle2, Cookie, Lock, Plus, RefreshCw, ShieldCheck, Store, User, X } from 'lucide-react';
 import { AlertIcon, BookIcon, CheckIcon, ClockIcon, CloseIcon, EyeIcon, EyeOffIcon, KeyIcon, LockIcon, PinIcon, PluginIcon, RefreshIcon, SmartphoneIcon, StarIcon, SunIcon, WrenchIcon } from '@/components/common/icons';
 import TelegramBotLoginStep from './TelegramBotLoginStep';
 import PhoneLoginTab from './PhoneLoginTab';
@@ -63,7 +64,7 @@ export default function AddAccountModal({ onClose }: AddAccountModalProps) {
     void import('../../settings/cloud/restore/RestoreWizard').then(m => { m.openRestoreWizard({ mode: 'new' }); });
   };
   const [tab, setTab] = useState<'qr' | 'cookie'>('qr');
-  const [fbTab, setFbTab] = useState<'messenger_lite' | 'cookie'>('messenger_lite');
+  const [fbTab, setFbTab] = useState<'messenger_lite' | 'cookie' | 'fanpage'>('messenger_lite');
   // Re-login: preselect the account's current proxy (it can still be changed at the proxy step)
   const [selectedProxyId, setSelectedProxyId] = useState<number | null>(addAccountInitialProxyId);
   const [proxies, setProxies] = useState<any[]>([]);
@@ -107,7 +108,7 @@ export default function AddAccountModal({ onClose }: AddAccountModalProps) {
     : step === 'telegram' ? tr('Kết nối Telegram Bot')
     : step === 'telegram_user' ? tr('Đăng nhập Telegram cá nhân')
     : channel === CHANNEL.ZALO ? tr('Đăng nhập {{v1}} cá nhân', { v1: getChannelLabel('zalo') })
-    : tr('Đăng nhập {{v1}} cá nhân', { v1: getChannelLabel('facebook') });
+    : tr('Kết nối Facebook (Cá nhân / Fanpage · E2EE)');
 
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50">
@@ -121,17 +122,13 @@ export default function AddAccountModal({ onClose }: AddAccountModalProps) {
                 className="text-muted-foreground hover:text-foreground transition-colors"
                 title={tr('Quay lại')}
               >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                  <polyline points="15 18 9 12 15 6" />
-                </svg>
+                <ArrowLeft className="w-4 h-4" />
               </button>
             )}
             <h2 className="text-foreground font-semibold">{headerTitle}</h2>
           </div>
-          <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
-            <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
-              <path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" />
-            </svg>
+          <button onClick={onClose} className="text-muted-foreground hover:text-foreground transition-colors">
+            <X className="w-5 h-5" />
           </button>
         </div>
 
@@ -163,8 +160,8 @@ export default function AddAccountModal({ onClose }: AddAccountModalProps) {
                   <MessengerLogo size={32} />
                 </div>
                 <div className="text-center">
-                  <p className="text-foreground font-semibold text-sm">Facebook Messenger</p>
-                  <p className="text-muted-foreground text-xs mt-0.5">{tr('Tài khoản hoặc Cookie')}</p>
+                  <p className="text-foreground font-semibold text-sm">{tr('Facebook Cá nhân / Fanpage')}</p>
+                  <p className="text-muted-foreground text-xs mt-0.5">{tr('Hỗ trợ E2EE, Tài khoản & Cookie')}</p>
                 </div>
               </button>
               {/* Telegram User */}
@@ -283,25 +280,35 @@ export default function AddAccountModal({ onClose }: AddAccountModalProps) {
             )}
             {/* Facebook sub-tabs */}
             <div className="flex border-b border-border">
-              {(['messenger_lite', 'cookie'] as const).map((t) => (
-                <button
-                  key={t}
-                  onClick={() => setFbTab(t)}
-                  className={`flex-1 py-3 text-sm font-medium transition-colors ${
-                    fbTab === t
-                      ? 'text-blue-400 border-b-2 border-blue-400'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {t === 'messenger_lite' ? tr('Đăng nhập tài khoản') : tr('Cookie')}
-                </button>
-              ))}
+              {([
+                { id: 'messenger_lite' as const, label: tr('Cá nhân (E2EE)'), icon: ShieldCheck },
+                { id: 'cookie' as const, label: tr('Cookie'), icon: Cookie },
+                { id: 'fanpage' as const, label: tr('Fanpage'), icon: Store },
+              ]).map((t) => {
+                const Icon = t.icon;
+                return (
+                  <button
+                    key={t.id}
+                    onClick={() => setFbTab(t.id)}
+                    className={`flex-1 py-3 px-2 text-xs font-medium transition-colors flex items-center justify-center gap-1.5 ${
+                      fbTab === t.id
+                        ? 'text-blue-400 border-b-2 border-blue-400'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{t.label}</span>
+                  </button>
+                );
+              })}
             </div>
             <div className="p-6">
               {fbTab === 'messenger_lite' ? (
                 <FacebookMessengerLiteLoginTab onSuccess={onClose} proxyId={selectedProxyId} />
-              ) : (
+              ) : fbTab === 'cookie' ? (
                 <FacebookCookieLoginTab onSuccess={onClose} proxyId={selectedProxyId} />
+              ) : (
+                <FacebookFanpageLoginTab onSuccess={onClose} proxyId={selectedProxyId} />
               )}
             </div>
           </>
@@ -1253,13 +1260,13 @@ function FacebookCookieLoginTab({ onSuccess, proxyId }: { onSuccess: () => void;
     try {
       const result = await ipc.fb?.addAccount({ cookie: cookie.trim(), proxyId });
       if (result?.success) {
-        showNotification(tr('Đăng nhập Facebook thành công! 🎉 Đang hoàn tất thiết lập tài khoản...'), 'success');
+        showNotification(tr('Đăng nhập Facebook thành công! Đang hoàn tất thiết lập tài khoản & E2EE...'), 'success');
 
         // Reload accounts - FB account is now in unified accounts table
         const res = await ipc.login?.getAccounts();
         if (res?.accounts) setAccounts(res.accounts);
 
-        showNotification(tr('✅ Tài khoản Facebook đã được thêm vào ứng dụng!'), 'success');
+        showNotification(tr('Tài khoản Facebook (hỗ trợ E2EE) đã được thêm vào ứng dụng!'), 'success');
 
         onSuccess();
       } else {
@@ -1318,16 +1325,225 @@ function FacebookCookieLoginTab({ onSuccess, proxyId }: { onSuccess: () => void;
       <button
         onClick={handleLogin}
         disabled={loading || !cookie.trim()}
-        className="btn-primary w-full"
+        className="btn-primary w-full flex items-center justify-center gap-2"
       >
         {loading ? (
           <span className="flex items-center justify-center gap-2">
             {trx('<0/>Đang đăng nhập...', { 0: <Spinner size={4} /> })}
           </span>
-        ) : tr('💙 Đăng nhập Facebook')}
+        ) : (
+          <>
+            <ShieldCheck className="w-4 h-4" />
+            <span>{tr('Đăng nhập Facebook (Cá nhân / Fanpage · E2EE)')}</span>
+          </>
+        )}
       </button>
 
       {showGuide && <CookieGuidePopup onClose={() => setShowGuide(false)} />}
+    </div>
+  );
+}
+
+// ─── Facebook Fanpage Login Tab (Personal account selector or Cookie + Page ID, full E2EE/Messenger) ──
+function FacebookFanpageLoginTab({ onSuccess, proxyId }: { onSuccess: () => void; proxyId?: number | null }) {
+  const { accounts, setAccounts } = useAccountStore();
+  const { showNotification } = useAppStore();
+  const fbAccounts = accounts.filter((a) => isFacebook(a.channel));
+  const [selectedPersonalId, setSelectedPersonalId] = useState<string>(fbAccounts[0]?.zalo_id || '');
+  const [cookieInput, setCookieInput] = useState('');
+  const [manualPageId, setManualPageId] = useState('');
+  const [manualPageName, setManualPageName] = useState('');
+  const [pages, setPages] = useState<Array<{ pageId: string; name: string; avatarUrl: string }>>([]);
+  const [loadingPages, setLoadingPages] = useState(false);
+  const [connectingPageId, setConnectingPageId] = useState<string | null>(null);
+  const [error, setError] = useState('');
+
+  const handleLoadPages = async () => {
+    setError('');
+    setLoadingPages(true);
+    try {
+      const res = await ipc.fb?.listManagedFanpages({
+        accountId: !cookieInput.trim() ? selectedPersonalId || undefined : undefined,
+        cookie: cookieInput.trim() || undefined,
+        proxyId,
+      });
+      if (res?.success) {
+        setPages(res.pages || []);
+        if (!res.pages?.length) {
+          setError(tr('Chưa tự quét được Fanpage từ tài khoản này. Bạn có thể nhập trực tiếp Page ID ở ô bên dưới để kết nối ngay.'));
+        }
+      } else {
+        setError(res?.error || tr('Không tải được danh sách Fanpage.'));
+      }
+    } catch (err: any) {
+      setError(err?.message || tr('Lỗi tải danh sách Fanpage.'));
+    } finally {
+      setLoadingPages(false);
+    }
+  };
+
+  const handleConnect = async (pageId: string, pageName?: string, pageAvatar?: string) => {
+    const cleanId = pageId.trim();
+    if (!/^\d+$/.test(cleanId)) {
+      setError(tr('Vui lòng nhập Page ID hợp lệ (chỉ gồm chữ số).'));
+      return;
+    }
+    setError('');
+    setConnectingPageId(cleanId);
+    try {
+      const res = await ipc.fb?.connectFanpage({
+        personalAccountId: !cookieInput.trim() ? selectedPersonalId || undefined : undefined,
+        cookie: cookieInput.trim() || undefined,
+        pageId: cleanId,
+        pageName: pageName?.trim() || undefined,
+        pageAvatar: pageAvatar || undefined,
+        proxyId,
+      });
+      if (res?.success) {
+        const refreshed = await ipc.login?.getAccounts();
+        if (refreshed?.accounts) setAccounts(refreshed.accounts);
+        showNotification(tr('Đã kết nối Fanpage Facebook (hỗ trợ Messenger & E2EE) thành công!'), 'success');
+        onSuccess();
+      } else {
+        setError(res?.error || tr('Kết nối Fanpage thất bại.'));
+      }
+    } catch (err: any) {
+      setError(err?.message || tr('Lỗi kết nối Fanpage.'));
+    } finally {
+      setConnectingPageId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="rounded-xl border border-blue-500/25 bg-blue-500/5 p-3 flex items-start gap-2.5">
+        <ShieldCheck className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
+        <p className="text-[11px] text-foreground/85 leading-relaxed">
+          {tr('Kết nối Fanpage Messenger trực tiếp từ tài khoản Facebook cá nhân đã đăng nhập (hoặc Cookie quản trị viên) — hỗ trợ đồng bộ hội thoại, tin nhắn mã hoá E2EE và AI tự học realtime.')}
+        </p>
+      </div>
+
+      {fbAccounts.length > 0 && (
+        <div>
+          <label className="text-xs text-muted-foreground mb-1 block font-medium">
+            {tr('Chọn tài khoản Facebook quản trị Fanpage')}
+          </label>
+          <div className="flex gap-2">
+            <select
+              value={selectedPersonalId}
+              onChange={(e) => setSelectedPersonalId(e.target.value)}
+              className="input-field text-xs flex-1"
+            >
+              {fbAccounts.map((a) => (
+                <option key={a.zalo_id} value={a.zalo_id}>
+                  {a.full_name || a.zalo_id}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={handleLoadPages}
+              disabled={loadingPages}
+              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingPages ? 'animate-spin' : ''}`} />
+              <span>{loadingPages ? tr('Đang quét...') : tr('Tải Fanpage')}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {fbAccounts.length === 0 && (
+        <div>
+          <label className="text-xs text-muted-foreground mb-1 block font-medium">
+            {tr('Cookie tài khoản Facebook quản trị Fanpage')}
+          </label>
+          <textarea
+            value={cookieInput}
+            onChange={(e) => setCookieInput(e.target.value)}
+            placeholder="c_user=...; xs=...; datr=..."
+            rows={3}
+            className="input-field text-xs resize-none font-mono"
+            spellCheck={false}
+          />
+          <button
+            type="button"
+            onClick={handleLoadPages}
+            disabled={loadingPages || !cookieInput.trim()}
+            className="mt-1.5 px-3 py-1.5 rounded-lg border border-border hover:bg-muted text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingPages ? 'animate-spin' : ''}`} />
+            <span>{loadingPages ? tr('Đang quét Fanpage...') : tr('Quét danh sách Fanpage từ Cookie')}</span>
+          </button>
+        </div>
+      )}
+
+      {pages.length > 0 && (
+        <div className="max-h-40 overflow-y-auto rounded-xl border border-border divide-y divide-border/60">
+          {pages.map((p) => (
+            <div key={p.pageId} className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-muted/30">
+              <div className="flex items-center gap-2 min-w-0">
+                {p.avatarUrl ? (
+                  <img src={p.avatarUrl} alt="" className="w-7 h-7 rounded-full object-cover shrink-0" />
+                ) : (
+                  <div className="w-7 h-7 rounded-full bg-blue-500/15 text-blue-400 flex items-center justify-center shrink-0">
+                    <Store className="w-3.5 h-3.5" />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-foreground truncate">{p.name}</p>
+                  <p className="text-[10px] text-muted-foreground font-mono">ID: {p.pageId}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={connectingPageId !== null}
+                onClick={() => handleConnect(p.pageId, p.name, p.avatarUrl)}
+                className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+              >
+                {connectingPageId === p.pageId ? <Spinner size={3} /> : <Plus className="w-3 h-3" />}
+                <span>{tr('Kết nối')}</span>
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Manual Page ID connect fallback */}
+      <div className="pt-1 border-t border-border/70 space-y-2">
+        <p className="text-[11px] font-medium text-muted-foreground">{tr('Hoặc nhập trực tiếp Page ID (Fanpage Profile ID):')}</p>
+        <div className="grid grid-cols-2 gap-2">
+          <input
+            type="text"
+            value={manualPageId}
+            onChange={(e) => { setManualPageId(e.target.value); setError(''); }}
+            placeholder="Page ID (VD: 6155...)"
+            className="input-field text-xs font-mono"
+          />
+          <input
+            type="text"
+            value={manualPageName}
+            onChange={(e) => setManualPageName(e.target.value)}
+            placeholder={tr('Tên Fanpage (tuỳ chọn)')}
+            className="input-field text-xs"
+          />
+        </div>
+        <button
+          type="button"
+          disabled={connectingPageId !== null || !manualPageId.trim() || (!selectedPersonalId && !cookieInput.trim())}
+          onClick={() => handleConnect(manualPageId, manualPageName)}
+          className="btn-primary w-full flex items-center justify-center gap-2 text-xs"
+        >
+          {connectingPageId ? <Spinner size={4} /> : <Store className="w-4 h-4" />}
+          <span>{connectingPageId ? tr('Đang kết nối Fanpage...') : tr('Kết nối Fanpage bằng Page ID')}</span>
+        </button>
+      </div>
+
+      {error && (
+        <div className="bg-red-900/30 border border-red-700 rounded-lg p-2 text-red-400 text-xs">
+          {error}
+        </div>
+      )}
     </div>
   );
 }
@@ -1350,7 +1566,7 @@ function CookieGuidePopup({ onClose }: { onClose: () => void }) {
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-border shrink-0">
           <div className="flex items-center gap-2.5">
-            <span className="text-blue-400 text-xl">🍪</span>
+            <Cookie className="w-5 h-5 text-blue-400" />
             <h3 className="text-foreground font-semibold">{tr('Hướng dẫn lấy Cookie Facebook')}</h3>
           </div>
           <button
@@ -1358,9 +1574,7 @@ function CookieGuidePopup({ onClose }: { onClose: () => void }) {
             onClick={onClose}
             className="text-muted-foreground hover:text-foreground transition-colors"
           >
-            <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor">
-              <path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" />
-            </svg>
+            <X className="w-5 h-5" />
           </button>
         </div>
 

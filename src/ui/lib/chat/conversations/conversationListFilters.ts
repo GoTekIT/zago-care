@@ -6,7 +6,7 @@
  * ⋮ menu that is on now shows as a label with ✕ under the tab bar (the channel filter used to show nothing).
  */
 
-export type ConversationListTab = 'all' | 'unread' | 'unreplied' | 'others' | 'label';
+export type ConversationListTab = 'all' | 'personal' | 'groups' | 'unread' | 'unreplied' | 'others' | 'label';
 
 export interface ConversationListFilterState {
   filter: ConversationListTab;
@@ -27,7 +27,7 @@ export function isConversationListFiltered(state: ConversationListFilterState): 
 /** The ⋮ menu filters that are on, in menu order: each one a label with ✕. */
 export function activeMenuFilters(state: ConversationListFilterState): ConversationMenuFilter[] {
   const active: ConversationMenuFilter[] = [];
-  if (state.filter === 'others') active.push('others');
+  // 'others' (Khác) is now a first-class tab beside Ưu tiên, so it does not show as a ⋮ menu pill
   if (state.filter === 'unreplied') active.push('unreplied');
   if (state.dateRange) active.push('dateRange');
   if ((state.channel || 'all') !== 'all') active.push('channel');

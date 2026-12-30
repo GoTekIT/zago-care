@@ -477,3 +477,73 @@ async function tryFetchMbasic(cookie: string, userId: string, httpsAgent?: any):
   }
   return null;
 }
+
+export interface ManagedFanpage {
+  pageId: string;
+  name: string;
+  avatarUrl: string;
+  category?: string;
+}
+
+/**
+ * Discover Facebook Fanpages (New Pages Experience / managed profiles) accessible from a personal Facebook cookie.
+ * Extracts profile switcher / `additional_profiles` metadata directly from Facebook pages HTML (no Meta Developer App needed).
+ */
+export async function fetchManagedFanpages(cookie: string, httpsAgent?: any): Promise<ManagedFanpage[]> {
+  const found = new Map<string, ManagedFanpage>();
+  const personalId = (cookie.match(/(?:^|;\s*)c_user=(\d+)/)?.[1]) || '';
+  const urls = [
+    'https://www.facebook.com/pages/?category=your_pages&ref=bookmarks',
+    'https://www.facebook.com/',
+  ];
+
+  const cleanJsonStr = (s: string): string => {
+    try {
+      return JSON.parse(`"${s.replace(/"/g, '\\"')}"`);
+    } catch {
+      return s.replace(/\\\//g, '/');
+    }
+  };
+
+  for (const url of urls) {
+    try {
+      const response = await axios.get(url, {
+        headers: fbHeaders(cookie),
+        withCredentials: false,
+        timeout: 30000,
+        ...(httpsAgent ? { httpsAgent } : {}),
+      });
+      const html = String(response.data || '');
+      if (!html) continue;
+
+      // Pattern 1: New Pages Experience profile switcher objects ("profile_id":"...","name":"...","profile_picture":{"uri":"..."})
+      const patterns = [
+        /"(?:profile_id|delegate_page_id|page_id)":"(\d{6,25})"[^\{\}]{0,320}?"name":"([^"]{1,160})"(?:[^\{\}]{0,400}?"uri":"(https:\\\/\\\/[^"]+)")?/g,
+        /"id":"(\d{6,25})","name":"([^"]{1,160})"[^\{\}]{0,260}?"(?:is_profile_plus|delegate_page|additional_profile_plus)"/g,
+        /"id":"(\d{6,25})"[^\{\}]{0,200}?"__typename":"(?:Page|User)"[^\{\}]{0,240}?"name":"([^"]{1,160})"(?:[^\{\}]{0,400}?"uri":"(https:\\\/\\\/[^"]+)")?/g,
+      ];
+
+      for (const re of patterns) {
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(html)) !== null) {
+          const pageId = String(m[1] || '').trim();
+          const rawName = String(m[2] || '').trim();
+          const rawAvatar = String(m[3] || '').trim();
+          if (!pageId || pageId === personalId || !rawName) continue;
+          if (/^https?:\/\//i.test(rawName)) continue;
+          const name = cleanJsonStr(rawName).trim();
+          const avatarUrl = rawAvatar ? cleanJsonStr(rawAvatar) : '';
+          if (!name || name.length < 2) continue;
+          const prev = found.get(pageId);
+          if (!prev || (!prev.avatarUrl && avatarUrl)) {
+            found.set(pageId, { pageId, name, avatarUrl });
+          }
+        }
+      }
+    } catch (err: any) {
+      Logger.debug(`[FacebookSession] fetchManagedFanpages (${url}) warning: ${err?.message || err}`);
+    }
+  }
+
+  return Array.from(found.values());
+}

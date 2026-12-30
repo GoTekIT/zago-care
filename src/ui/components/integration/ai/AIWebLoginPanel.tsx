@@ -38,9 +38,9 @@ import { AIModelLogo, ChannelPlatformLogo } from '@/components/common/icons';
 
 type AIChannelKey = 'zalo' | 'facebook' | 'telegram';
 const CHANNEL_META: Record<AIChannelKey, { label: string; pill: string; bar: string; border: string }> = {
-    zalo:     { label: 'Zalo',     pill: 'bg-blue-500/15 text-blue-400 border-blue-500/30',       bar: 'bg-blue-500',   border: 'border-blue-500/25' },
-    facebook: { label: 'Facebook', pill: 'bg-indigo-500/15 text-indigo-400 border-indigo-500/30', bar: 'bg-indigo-500', border: 'border-indigo-500/25' },
-    telegram: { label: 'Telegram', pill: 'bg-sky-500/15 text-sky-400 border-sky-500/30',          bar: 'bg-sky-500',    border: 'border-sky-500/25' },
+    zalo:     { label: 'Zalo',                         pill: 'bg-blue-500/15 text-blue-400 border-blue-500/30',       bar: 'bg-blue-500',   border: 'border-blue-500/25' },
+    facebook: { label: 'Facebook (Cá nhân / Fanpage)', pill: 'bg-indigo-500/15 text-indigo-400 border-indigo-500/30', bar: 'bg-indigo-500', border: 'border-indigo-500/25' },
+    telegram: { label: 'Telegram',                     pill: 'bg-sky-500/15 text-sky-400 border-sky-500/30',          bar: 'bg-sky-500',    border: 'border-sky-500/25' },
 };
 
 interface QuickProvider {

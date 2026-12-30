@@ -585,6 +585,11 @@ export function registerZaloIpc() {
 
     // ─── Conversations ────────────────────────────────────────────────────
     wrap('zalo:getPinConversations', (s) => s.getPinConversations());
+    wrap('zalo:getArchivedChatList', (s) => s.getArchivedChatList());
+    wrap('zalo:updateArchivedChatList', (s, p) =>
+        s.updateArchivedChatList(p.isArchived, p.conversations ?? p.conversationsData ?? '[]')
+    );
+    wrap('zalo:syncArchivedChats', (s) => s.syncArchivedChats());
 
     // ─── Access status (ZL-01) / self-deleting messages (ZL-05): Zago Care SRS ───
     wrap('zalo:getPresence', (s, p) => s.getPresence(String(p.userId || ''), !!p.force));

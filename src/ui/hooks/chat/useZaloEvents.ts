@@ -1694,9 +1694,6 @@ export function useZaloEvents() {
       const { zaloId, reaction } = data;
       if (!reaction) return;
 
-      // Deep log to debug the reaction structure
-      console.log('[useZaloEvents] 🎭 reaction raw:', JSON.stringify(reaction, null, 2));
-
       // Structure from the log: reaction.data holds all the info
       const rData = reaction.data || {};
       const threadId = reaction.threadId || rData.idTo || rData.threadId || '';
@@ -1712,8 +1709,6 @@ export function useZaloEvents() {
       const rawIcon = rData.content?.rIcon || reaction.content?.rIcon || reaction.rIcon || rData.rIcon || '';
       // Same table as when sending (shared/zalo/zaloReactions): the echo of a reaction just sent matches the saved copy and is not counted twice
       const emoji = zaloReactionIconToEmoji(rawIcon);
-
-      console.log(`[useZaloEvents] 🎭 reaction: thread=${threadId} targetMsg=${targetMsgId} user=${userId} icon=${rawIcon} → ${emoji}`);
 
       if (threadId && targetMsgId) {
         // Echo of a reaction just clicked in the app: handleReact() already updated the UI + saved to the DB → skip both

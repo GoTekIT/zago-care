@@ -54,6 +54,8 @@ const proxy = (modules: readonly string[] = CHAT, extra: Omit<EmployeeChannelSpe
 export const FACEBOOK_CHANNEL_ROUTES: Readonly<Record<string, EmployeeChannelSpec>> = Object.freeze({
   // ── Accounts / login / session: Boss only ─────────────────────────────
   'fb:addAccount': BOSS_ONLY,
+  'fb:listManagedFanpages': BOSS_ONLY,
+  'fb:connectFanpage': BOSS_ONLY,
   'fb:addAccountWithCredentials': BOSS_ONLY,
   'fb:loginWithCredentials': BOSS_ONLY,
   'fb:startMessengerLiteLogin': BOSS_ONLY,

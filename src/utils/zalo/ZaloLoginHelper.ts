@@ -536,8 +536,57 @@ class ZaloLoginHelper {
                 db.saveContactsBatch(contactBatch);
                 Logger.log(`[ZaloLoginHelper] ✅ [FirstLogin] Batch saved ${contactBatch.length} friends to contacts table for ${zaloId}`);
             }
+            // Now that friends are loaded, classify Zalo archived & stranger conversations into Ưu tiên / Khác
+            void ZaloLoginHelper.syncArchivedChatsInBackground(zaloId, api);
         } catch (err: any) {
             Logger.warn(`[ZaloLoginHelper] fetchAllFriendsInBackground failed: ${err.message}`);
+        }
+    }
+
+    /**
+     * Sync Zalo's official "Khác" (Archived) chat list + auto-detect stranger DMs
+     * into contacts.is_in_others, mirroring Zalo PC's Ưu tiên / Khác split.
+     */
+    public static async syncArchivedChatsInBackground(zaloId: string, api: any): Promise<void> {
+        if (!zaloId || !api) return;
+        try {
+            let archivedIds = new Set<string>();
+            if (typeof api.getArchivedChatList === 'function') {
+                try {
+                    const res = await api.getArchivedChatList();
+                    const rawItems = Array.isArray(res?.items) ? res.items : (Array.isArray(res) ? res : []);
+                    for (const item of rawItems) {
+                        if (typeof item === 'string' || typeof item === 'number') {
+                            const clean = String(item).trim().replace(/^[ug]/i, '');
+                            if (clean) archivedIds.add(clean);
+                        } else if (item && typeof item === 'object') {
+                            const raw = item.id ?? item.chatId ?? item.threadId ?? item.uid ?? item.groupId ?? '';
+                            const clean = String(raw).trim().replace(/^[ug]/i, '');
+                            if (clean) archivedIds.add(clean);
+                        }
+                    }
+                    Logger.log(`[ZaloLoginHelper] getArchivedChatList(${zaloId}): total=${archivedIds.size}, sample=${JSON.stringify(rawItems.slice(0, 3))}`);
+                } catch (e: any) {
+                    Logger.warn(`[ZaloLoginHelper] getArchivedChatList warning for ${zaloId}: ${e?.message || e}`);
+                }
+            }
+            let changedIds: string[] = [];
+            let archivedCount = 0;
+            let strangerCount = 0;
+            EventBroadcaster.runOnBossDb((bossDb) => {
+                const acc = bossDb.getAccounts().find((a: any) => a.zalo_id === zaloId);
+                const myDocsId = (acc as any)?.send2me_id || null;
+                const r = bossDb.syncZaloOthersClassification(zaloId, archivedIds, myDocsId);
+                changedIds = r.changedIds;
+                archivedCount = r.archivedCount;
+                strangerCount = r.strangerCount;
+            });
+            if (changedIds.length > 0) {
+                EventBroadcaster.emit('event:contactFlagsChanged', { zaloId, changedIds });
+                Logger.log(`[ZaloLoginHelper] ✅ Synced Zalo Ưu tiên/Khác for ${zaloId}: archived=${archivedCount}, strangers=${strangerCount}, changed=${changedIds.length}`);
+            }
+        } catch (err: any) {
+            Logger.warn(`[ZaloLoginHelper] syncArchivedChatsInBackground failed for ${zaloId}: ${err?.message || err}`);
         }
     }
 
@@ -618,6 +667,7 @@ class ZaloLoginHelper {
                 if (!api) void refreshZaloBusinessFlag(zaloId, syncApi);
                 void refreshZaloAutoDelete(zaloId, syncApi);
                 void refreshZaloHidden(zaloId, zaloHiddenApiOf(syncApi));
+                void ZaloLoginHelper.syncArchivedChatsInBackground(zaloId, syncApi);
                 // Expired profile pictures (Zalo links last ~2 months) / missing names of contacts and group members
                 refreshZaloProfiles(zaloId, syncApi, () => ConnectionManager.getConnection(zaloId) === connection);
             });
@@ -746,23 +796,6 @@ class ZaloLoginHelper {
 
         listener.on("message", async (message: any) => {
             try {
-                // DEBUG LOG: see the real message structure from zca-js (main process)
-                Logger.log(`[ZaloLoginHelper] 📩 RAW message event: ${JSON.stringify({
-                    type: message.type,
-                    threadId: message.threadId,
-                    isSelf: message.isSelf,
-                    'data.uidFrom': message.data?.uidFrom,
-                    'data.idTo': message.data?.idTo,
-                    'data.msgId': message.data?.msgId,
-                    'data.msgType': message.data?.msgType,
-                    'data.ts': message.data?.ts,
-                    'data.content_type': typeof message.data?.content,
-                    'data.content': message.data?.content,
-                    'data.message': (message.data as any)?.message,
-                    'top_level_keys': Object.keys(message),
-                    'full_message': message,
-                })}`);
-
                 // ─── Handle chat.delete (delete a message on my side) ─────────────────
                 const msgType = message.data?.msgType as string;
                 if (msgType === 'chat.delete') {

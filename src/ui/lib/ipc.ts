@@ -535,6 +535,9 @@ declare global {
         getMessageHistory: (params: any) => Promise<any>;
         getGroupChatHistory: (params: any) => Promise<any>;
         getPinConversations: (auth: any) => Promise<any>;
+        getArchivedChatList: (auth: any) => Promise<any>;
+        updateArchivedChatList: (params: any) => Promise<any>;
+        syncArchivedChats: (auth: any) => Promise<any>;
         setPinConversation: (params: any) => Promise<any>;
         setMute: (params: any) => Promise<any>;
         keepAlive: (auth: any) => Promise<any>;
@@ -722,7 +725,7 @@ declare global {
         setLocalQMActive: (params: { id: number; isActive: number }) => Promise<{ success: boolean; error?: string }>;
         setLocalQMOrder: (params: { id: number; order: number }) => Promise<{ success: boolean; error?: string }>;
         setContactFlags: (params: { zaloId: string; contactId: string; flags: { is_muted?: number; mute_until?: number; is_in_others?: number } }) => Promise<{ success: boolean }>;
-        getContactsWithFlags: (params: { zaloId: string }) => Promise<{ success: boolean; rows: Array<{ contact_id: string; is_muted: number; mute_until: number; is_in_others: number; telegram_archived: number }> }>;
+        getContactsWithFlags: (params: { zaloId: string }) => Promise<{ success: boolean; rows: Array<{ contact_id: string; is_muted: number; mute_until: number; is_in_others: number; telegram_archived: number; unread_count?: number; zalo_hidden?: number }> }>;
         setContactAlias: (params: { zaloId: string; contactId: string; alias: string }) => Promise<{ success: boolean }>;
         // Message Drafts
         upsertDraft: (params: { zaloId: string; threadId: string; content: string }) => Promise<{ success: boolean }>;
@@ -1097,7 +1100,7 @@ declare global {
         learningSetAutoLearn:    (enabled: boolean) => Promise<{ success: boolean; enabled?: boolean; error?: string }>;
         learningTrainNow:        (params?: { channel?: 'all' | 'zalo' | 'facebook' | 'telegram' }) => Promise<{ success: boolean; scannedThreads: number; learnedCount: number; state?: any; error?: string }>;
         learningResetTraining:   (params?: { channel?: string }) => Promise<{ success: boolean; stats?: any; error?: string }>;
-        getUsageDashboard:       (opts?: { days?: number; channel?: string }) => Promise<{ success: boolean; quota?: any; today?: any; month?: any; byChannel?: any[]; byAssistant?: any[]; byFeature?: any[]; dailySeries?: any[]; recentLogs?: any[]; failover?: any; error?: string }>;
+        getUsageDashboard:       (opts?: { days?: number; channel?: string }) => Promise<{ success: boolean; quota?: any; hour?: any; today?: any; week?: any; month?: any; remaining?: any; byChannel?: any[]; byAssistant?: any[]; byFeature?: any[]; dailySeries?: any[]; recentLogs?: any[]; failover?: any; error?: string }>;
         getUsageQuota:           () => Promise<{ success: boolean; quota?: any; error?: string }>;
         saveUsageQuota:          (cfg: { dailyTokenLimit?: number; monthlyTokenLimit?: number; dailyRequestLimit?: number; perAssistantDailyTokenLimit?: number; warnAtPercent?: number; blockWhenExceeded?: boolean; autoFailoverOnQuota?: boolean }) => Promise<{ success: boolean; quota?: any; error?: string }>;
         clearUsageCooldown:      (params?: { assistantId?: string }) => Promise<{ success: boolean; error?: string }>;
@@ -1236,7 +1239,9 @@ declare global {
       };
       // ─── Facebook ─────────────────────────────────────────────────────
       fb: {
-        addAccount:           (params: { cookie: string; proxyId?: number | null }) => Promise<{ success: boolean; account?: any; facebookId?: string; name?: string; error?: string }>;
+        addAccount:           (params: { cookie: string; proxyId?: number | null }) => Promise<{ success: boolean; account?: any; facebookId?: string; name?: string; accountType?: 'personal' | 'fanpage'; error?: string }>;
+        listManagedFanpages:  (params: { accountId?: string; cookie?: string; proxyId?: number | null }) => Promise<{ success: boolean; pages: Array<{ pageId: string; name: string; avatarUrl: string; category?: string }>; error?: string }>;
+        connectFanpage:       (params: { personalAccountId?: string; cookie?: string; pageId: string; pageName?: string; pageAvatar?: string; proxyId?: number | null }) => Promise<{ success: boolean; account?: any; facebookId?: string; name?: string; accountType?: 'personal' | 'fanpage'; error?: string }>;
         addAccountWithCredentials: (params: { username: string; password: string; twoFASecret?: string; proxyId?: number | null }) => Promise<{ success: boolean; need2FA?: boolean; account?: any; facebookId?: string; name?: string; error?: string; errorTitle?: string }>;
         startMessengerLiteLogin: (params: { proxyId?: number | null }) => Promise<NativeLoginIpcResult>;
         submitMessengerLiteLogin: (params: { sessionId: string; input: Record<string, string>; proxyId?: number | null }) => Promise<NativeLoginIpcResult>;

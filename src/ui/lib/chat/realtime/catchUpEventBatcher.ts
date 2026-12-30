@@ -5,7 +5,7 @@
  * (React draws once for the whole part, and between the parts the user's actions are still handled). The open conversation and normal messages are processed
  * right away, after the pending messages have been handled, so the message order does not change.
  */
-export const CATCH_UP_DELAY_MS = 250;
+export const CATCH_UP_DELAY_MS = 100;
 export const CATCH_UP_SLICE_MS = 8;
 
 export type CatchUpBatcher<T> = {
@@ -89,14 +89,17 @@ export function createCatchUpBatcher<T>(process: (item: T) => void, options: Bat
   };
 }
 
-/** An event:message that can be batched: a silent message (catch-up after offline / old message), not my own, not in the open conversation. */
+/**
+ * An event:message that can be micro-batched (100ms): ANY non-self incoming message for a thread that is NOT currently open
+ * (both catch-up AND live background group floods). Keeps the active open chat 0ms instant while coalescing 20+ msg/sec
+ * MMO/community group floods into smooth frames without freezing scrolling or blanking the chat window.
+ */
 export function isDeferrableCatchUpMessage(
   data: any,
   active: { accountId?: string | null; threadId?: string | null },
 ): boolean {
   const message = data?.message;
   if (!message || message.isSelf === true) return false;
-  if (message._silentNotification !== true && message._silent !== true) return false;
   const threadId = String(message.threadId || '');
   if (!threadId) return false;
   return !(threadId === String(active.threadId || '') && String(data?.zaloId || '') === String(active.accountId || ''));

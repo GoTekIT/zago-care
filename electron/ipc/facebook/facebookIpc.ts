@@ -8,7 +8,8 @@ import { BrowserWindow, ipcMain as electronIpcMain, type IpcMainInvokeEvent } fr
 import { v4 as uuid } from 'uuid';
 import DatabaseService from '../../../src/services/database/DatabaseService';
 import FacebookConnectionManager from '../../../src/utils/connection/FacebookConnectionManager';
-import { initSession, fetchBasicProfileFromHome, fetchFBHomepage, augmentWebCookies } from '../../../src/services/facebook/FacebookSession';
+import { initSession, fetchBasicProfileFromHome, fetchFBHomepage, augmentWebCookies, fetchManagedFanpages } from '../../../src/services/facebook/FacebookSession';
+import { getFanpageIDFromCookie, withFanpageCookie } from '../../../src/services/facebook/FacebookUtils';
 import { loginWithCredentials } from '../../../src/services/facebook/FacebookLoginHelper';
 import { secureGet, secureSet, secureDelete } from '../../../src/services/secure/SecureSettingsService';
 import FacebookE2EEBridge, {
@@ -446,7 +447,7 @@ export function registerFacebookIpc(): void {
    * Shared by cookie-based and credentials-based login.
    */
   async function _addFBAccountCommon(cookie: string, proxyId: number | null | undefined): Promise<{
-    success: boolean; account?: any; facebookId?: string; name?: string; error?: string;
+    success: boolean; account?: any; facebookId?: string; name?: string; accountType?: 'personal' | 'fanpage'; error?: string;
   }> {
     // Resolve the proxy agent to use for initSession
     let httpsAgent: any = undefined;
@@ -495,42 +496,139 @@ export function registerFacebookIpc(): void {
     const accountId = existing?.id || uuid();
     secureSet(fbCookieKey(accountId), storedCookie);
 
+    const isFanpage = Boolean(getFanpageIDFromCookie(cookie));
+    const displayLabel = isFanpage && !name.startsWith('[Fanpage]') ? name : name;
+
     DatabaseService.getInstance().saveFBAccount({
       id: accountId,
       facebook_id: fbId,
-      name,
+      name: displayLabel,
       avatar_url: avatarUrl,
       // Cookies live only in secure storage (encrypted); there is no longer a raw backup copy in fb_accounts
       cookie_encrypted: '',
       session_data: JSON.stringify(sessionData),
       status: 'disconnected',
+      account_type: isFanpage ? 'fanpage' : 'personal',
     });
 
     // Also sync to unified accounts table - use fbId as zalo_id (for license matching)
     DatabaseService.getInstance()['run'](
       `INSERT INTO accounts (zalo_id, full_name, avatar_url, phone, is_business, imei, user_agent, cookies, is_active, channel, proxy_id, created_at)
-       VALUES (?, ?, ?, '', 0, '', '', '', 1, 'facebook', ?, datetime('now'))
+       VALUES (?, ?, ?, '', ?, '', '', '', 1, 'facebook', ?, datetime('now'))
        ON CONFLICT(zalo_id) DO UPDATE SET
          full_name = excluded.full_name, avatar_url = excluded.avatar_url,
+         is_business = excluded.is_business,
          channel = 'facebook', is_active = 1, proxy_id = excluded.proxy_id`,
-      [fbId, name, avatarUrl, proxyId ?? null]
+      [fbId, displayLabel, avatarUrl, isFanpage ? 1 : 0, proxyId ?? null]
     );
 
     // 5. Connect (with proxy) - getOrCreate already connects automatically
     await FacebookConnectionManager.getOrCreate(accountId, storedCookie, proxyId);
 
     const account = DatabaseService.getInstance().getFBAccount(accountId);
-    return { success: true, account, facebookId: fbId, name };
+    return { success: true, account, facebookId: fbId, name: displayLabel, accountType: isFanpage ? 'fanpage' : 'personal' };
   }
 
   /**
-   * Add a Facebook account using cookies
+   * Add a Facebook account using cookies (supports both Personal E2EE and Fanpage `i_user` cookies)
    */
   ipcMain.handle('fb:addAccount', async (_event, { cookie, proxyId }: { cookie: string; proxyId?: number | null }) => {
     try {
       return await _addFBAccountCommon(cookie, proxyId);
     } catch (err: any) {
       Logger.error(`[facebookIpc] fb:addAccount error: ${err.message}`);
+      return { success: false, error: err.message };
+    }
+  });
+
+  /**
+   * List Facebook Fanpages managed by an already-connected personal Facebook account (or raw cookie).
+   */
+  ipcMain.handle('fb:listManagedFanpages', async (_event, params: { accountId?: string; cookie?: string; proxyId?: number | null }) => {
+    try {
+      let cookie = String(params?.cookie || '').trim();
+      let proxyId = params?.proxyId ?? null;
+      if (!cookie && params?.accountId) {
+        const internalId = resolveInternalId(params.accountId);
+        cookie = secureGet(fbCookieKey(internalId)) || '';
+        const acc = DatabaseService.getInstance().getFBAccount(internalId);
+        if (!proxyId && acc?.facebook_id) {
+          const unified = DatabaseService.getInstance().getAccounts().find((a: any) => a.zalo_id === acc.facebook_id);
+          proxyId = (unified as any)?.proxy_id ?? null;
+        }
+      }
+      if (!cookie) {
+        return { success: false, error: tr('Chưa có cookie tài khoản Facebook cá nhân. Hãy đăng nhập Facebook cá nhân trước hoặc dán Cookie.'), pages: [] };
+      }
+      let httpsAgent: any = undefined;
+      if (proxyId) {
+        try {
+          const proxy = DatabaseService.getInstance().getProxyById(proxyId);
+          if (proxy) {
+            const { createProxyAgent } = require('../../../src/utils/connection/ProxyHelper');
+            httpsAgent = createProxyAgent(proxy);
+          }
+        } catch {}
+      }
+      const pages = await fetchManagedFanpages(cookie, httpsAgent);
+      return { success: true, pages };
+    } catch (err: any) {
+      Logger.error(`[facebookIpc] fb:listManagedFanpages error: ${err.message}`);
+      return { success: false, error: err.message, pages: [] };
+    }
+  });
+
+  /**
+   * Connect a Facebook Fanpage using either an existing personal Facebook account's session + pageId,
+   * or a raw cookie + pageId (sets `i_user=<pageId>` so Messenger + E2EE bridge run under the Fanpage profile).
+   */
+  ipcMain.handle('fb:connectFanpage', async (_event, params: {
+    personalAccountId?: string;
+    cookie?: string;
+    pageId: string;
+    pageName?: string;
+    pageAvatar?: string;
+    proxyId?: number | null;
+  }) => {
+    try {
+      const cleanPageId = String(params?.pageId || '').trim();
+      if (!/^\d+$/.test(cleanPageId)) {
+        return { success: false, error: tr('Page ID không hợp lệ (chỉ gồm chữ số).') };
+      }
+      let baseCookie = String(params?.cookie || '').trim();
+      let parentInternalId: string | null = null;
+      let proxyId = params?.proxyId ?? null;
+      if (!baseCookie && params?.personalAccountId) {
+        parentInternalId = resolveInternalId(params.personalAccountId);
+        baseCookie = secureGet(fbCookieKey(parentInternalId)) || '';
+      }
+      if (!baseCookie) {
+        return { success: false, error: tr('Không tìm thấy phiên đăng nhập Facebook cá nhân. Hãy chọn tài khoản hoặc dán Cookie.') };
+      }
+      const pageCookie = withFanpageCookie(baseCookie, cleanPageId);
+      const res: any = await _addFBAccountCommon(pageCookie, proxyId);
+      if (res?.success && res.account?.id) {
+        const finalName = (params.pageName && (res.name === cleanPageId || !res.name)) ? params.pageName : res.name;
+        const finalAvatar = (params.pageAvatar && !res.account.avatar_url) ? params.pageAvatar : (res.account.avatar_url || '');
+        DatabaseService.getInstance().saveFBAccount({
+          id: res.account.id,
+          facebook_id: res.facebookId || cleanPageId,
+          name: finalName || cleanPageId,
+          avatar_url: finalAvatar,
+          cookie_encrypted: '',
+          session_data: res.account.session_data || '{}',
+          status: res.account.status || 'connected',
+          account_type: 'fanpage',
+          parent_account_id: parentInternalId,
+        });
+        DatabaseService.getInstance()['run'](
+          `UPDATE accounts SET full_name = ?, avatar_url = ?, is_business = 1 WHERE zalo_id = ?`,
+          [finalName || cleanPageId, finalAvatar, res.facebookId || cleanPageId],
+        );
+      }
+      return res;
+    } catch (err: any) {
+      Logger.error(`[facebookIpc] fb:connectFanpage error: ${err.message}`);
       return { success: false, error: err.message };
     }
   });

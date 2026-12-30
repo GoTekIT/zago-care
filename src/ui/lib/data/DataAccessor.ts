@@ -473,6 +473,7 @@ export class DataAccessor {
     const pageSize = Math.min(Math.max(Math.floor(Number(limit) || 50), 1), 500);
     const ipcRes = await window.electronAPI.db.getContactsFiltered({
       zaloId,
+      excludeOthers: true,
       limit: pageSize + 1,
       offset: Math.max(Math.floor(Number(offset) || 0), 0),
     });

@@ -44,11 +44,31 @@ export function parseCookieString(cookieString: string): Record<string, string> 
 }
 
 /**
- * Get c_user (Facebook ID) from the cookie string
+ * Get Facebook account/page ID from cookie string.
+ * For New Pages Experience (Fanpage), `i_user` holds the active Page Profile ID.
  */
 export function getFacebookIDFromCookie(cookie: string): string | null {
   const parsed = parseCookieString(cookie);
-  return parsed['c_user'] || null;
+  return parsed['i_user'] || parsed['c_user'] || null;
+}
+
+/** Get Fanpage profile ID (`i_user`) from cookie string if present. */
+export function getFanpageIDFromCookie(cookie: string): string | null {
+  const parsed = parseCookieString(cookie);
+  const id = String(parsed['i_user'] || '').trim();
+  return /^\d+$/.test(id) ? id : null;
+}
+
+/** Return a copy of a Facebook cookie string switched to a specific Fanpage (`i_user=<pageId>`). */
+export function withFanpageCookie(cookie: string, pageId: string): string {
+  const cleanPageId = String(pageId || '').trim();
+  if (!/^\d+$/.test(cleanPageId)) return cookie;
+  const parsed = parseCookieString(cookie);
+  parsed['i_user'] = cleanPageId;
+  return Object.entries(parsed)
+    .filter(([k, v]) => k && v !== undefined && v !== '')
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
 }
 
 // ─── Random / ID Generation ───────────────────────────────────────────────────
@@ -232,9 +252,9 @@ export function rateLimitDelay(): Promise<void> {
 /** Default E2EE Messenger server suffix */
 const E2EE_MESSENGER_SERVER = 'msgr';
 
-/** Cookies recommended by the E2EE bridge for pairing. Only c_user + xs are truly required. */
+/** Cookies recommended by the E2EE bridge for pairing. Only c_user + xs are truly required. i_user switches to Fanpage profile. */
 export const E2EE_REQUIRED_COOKIES = ['c_user', 'xs'];
-export const E2EE_OPTIONAL_COOKIES = ['datr', 'fr', 'sb'];
+export const E2EE_OPTIONAL_COOKIES = ['datr', 'fr', 'sb', 'i_user'];
 
 /**
  * Normalize a target into a full JID for E2EE.

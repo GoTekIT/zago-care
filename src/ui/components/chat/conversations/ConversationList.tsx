@@ -34,6 +34,7 @@ import TelegramAvatarSlot from './TelegramAvatarSlot';
 import PeerInitials from '@/components/common/avatars/PeerInitials';
 import { requestGroupAvatar } from '@/lib/chat/conversations/groupAvatarLoader';
 import { requestTelegramUserAvatar } from '@/lib/chat/telegram/telegramAvatarLoader';
+import { MoreVertical, RefreshCw, User, Users, X } from 'lucide-react';
 import { BellIcon, BellOffIcon, BookmarkIcon, BoxIcon, EyeIcon, EyeOffIcon, CalendarIcon, ChatIcon, CheckCircleIcon, CheckIcon, CircleIcon, ClipboardListIcon, CloseIcon, CloudIcon, FolderIcon, GlobeIcon, HardDriveIcon, ImageIcon, InboxIcon, LinkIcon, MapPinIcon, MessageCircleIcon, PaperclipIcon, PinIcon, PluginIcon, StarIcon, TargetIcon, TrashIcon, UsersIcon } from '@/components/common/icons';
 import { toLocalMediaUrl } from '@/lib/media/localMedia';
 import GlobalSearchPanel from './GlobalSearchPanel';
@@ -94,7 +95,7 @@ function isPhoneNumber(s: string): boolean {
   return /^(\+84|0)\d{9,10}$/.test(s.trim().replace(/\s/g, ''));
 }
 
-type FilterType = 'all' | 'unread' | 'unreplied' | 'others' | 'label';
+type FilterType = 'all' | 'personal' | 'groups' | 'unread' | 'unreplied' | 'others' | 'label';
 
 const MUTE_OPTIONS = [
   { label: tr('Trong 1 giờ'),              until: () => Date.now() + 60 * 60 * 1000 },
@@ -205,12 +206,12 @@ export default function ConversationList() {
   // groupInfoCache is NOT read here: each group avatar reads its own part (ConversationGroupAvatar); previously every time
   // a group finished loading its avatar / members, the whole list was rebuilt.
   const { labels: allLabels, setLabels, showNotification, setMuted, clearMuted, isMuted: isMutedFn, setGroupInfo,
-    othersConversations: allOthers, loadFlags, addToOthers, removeFromOthers,
+    othersConversations: allOthers, othersUnreadCounts, loadFlags, addToOthers, removeFromOthers,
     mergedInboxMode, mergedInboxAccounts, mergedInboxFilterAccount, setMobileShowChat,
     hiddenConversations: hiddenAccounts, hiddenUnlocked } = useAppStore(useShallow(s => ({
     labels: s.labels, setLabels: s.setLabels, showNotification: s.showNotification, setMuted: s.setMuted,
     clearMuted: s.clearMuted, isMuted: s.isMuted, setGroupInfo: s.setGroupInfo,
-    othersConversations: s.othersConversations, loadFlags: s.loadFlags, addToOthers: s.addToOthers,
+    othersConversations: s.othersConversations, othersUnreadCounts: s.othersUnreadCounts, loadFlags: s.loadFlags, addToOthers: s.addToOthers,
     removeFromOthers: s.removeFromOthers, mergedInboxMode: s.mergedInboxMode, mergedInboxAccounts: s.mergedInboxAccounts,
     mergedInboxFilterAccount: s.mergedInboxFilterAccount, setMobileShowChat: s.setMobileShowChat,
     // isMuted() reads mutedThreads → the mute icon must update when it changes
@@ -370,7 +371,7 @@ export default function ConversationList() {
   const othersSnapshotKey = mergedInboxMode ? allOthers : allOthers[activeAccountId || ''];
   useEffect(() => {
     const hasFilter = channelFilter !== 'all' || !!search || filter === 'unread' || filter === 'others'
-      || filter === 'unreplied' || !!dateRange;
+      || filter === 'unreplied' || filter === 'personal' || filter === 'groups' || !!dateRange;
     if (!hasFilter) { setDbFilteredContacts(null); return; }
 
     let cancelled = false;
@@ -380,6 +381,7 @@ export default function ConversationList() {
       unreadOnly: filter === 'unread' ? true : undefined,
       othersOnly: filter === 'others' ? true : undefined,
       excludeOthers: filter !== 'others' ? true : undefined,
+      contactType: filter === 'personal' ? ('user' as const) : filter === 'groups' ? ('group' as const) : undefined,
       // Unreplied: a 1:1 conversation whose latest real message is from the other person (shared/chat/replyState, computed in the DB)
       unrepliedOnly: filter === 'unreplied' ? true : undefined,
       fromTs: dateRange?.fromTs,
@@ -724,6 +726,27 @@ export default function ConversationList() {
     }).catch(() => {});
   };
 
+  /** Sync Zalo's official "Khác" (Archived) folder + auto-detect stranger DMs into DB flags & store. */
+  const [syncingOthers, setSyncingOthers] = useState(false);
+  const reloadZaloArchivedOthers = useCallback((zaloId: string, auth: any, showToast = false) => {
+    if (!zaloId || isEmp) return;
+    if (showToast) setSyncingOthers(true);
+    zaloApi('syncArchivedChats', { auth }).then(async (res: any) => {
+      await loadFlags(zaloId);
+      if (showToast) {
+        const archived = res?.response?.archivedCount ?? 0;
+        showNotification(
+          tr('Đã đồng bộ chính xác mục Khác từ Zalo ({{a}} hội thoại)', { a: archived }),
+          'success',
+        );
+      }
+    }).catch(() => {
+      if (showToast) showNotification(tr('Không thể đồng bộ mục Khác từ Zalo lúc này'), 'error');
+    }).finally(() => {
+      if (showToast) setSyncingOthers(false);
+    });
+  }, [isEmp, loadFlags, showNotification]);
+
   /** Telegram pinned chats (main list, Telegram's order) of the account: an error keeps the current pin set. */
   const reloadTelegramPins = (zaloId: string) => {
     ipc.telegramUser?.getPinnedDialogs({ accountId: zaloId }).then((res) => {
@@ -755,7 +778,10 @@ export default function ConversationList() {
     const loadedAt = sideDataLoadedAtRef.current.get(activeAccountId) || 0;
     if (Date.now() - loadedAt < ACCOUNT_SIDE_DATA_TTL_MS) return;
     sideDataLoadedAtRef.current.set(activeAccountId, Date.now());
-    if (isZaloChannel) reloadZaloPins(activeAccountId, auth);
+    if (isZaloChannel) {
+      reloadZaloPins(activeAccountId, auth);
+      reloadZaloArchivedOthers(activeAccountId, auth, false);
+    }
     else if (isTelegramUser(acc.channel)) reloadTelegramPins(activeAccountId);
 
     // Load local pinned conversations from DB
@@ -814,6 +840,18 @@ export default function ConversationList() {
       setInitialLoading(false);
     }
   }, [activeAccountId, contacts, initialLoading]);
+
+  // Refresh Ưu tiên / Khác flags immediately when backend auto-classifies an incoming stranger or finishes Zalo archive sync
+  useEffect(() => {
+    const unsub = ipc.on?.('event:contactFlagsChanged', (payload: any) => {
+      const zId = payload?.zaloId;
+      if (!zId) return;
+      if (zId === activeAccountId || (mergedInboxMode && mergedInboxAccounts.includes(zId))) {
+        loadFlags(zId).catch(() => {});
+      }
+    });
+    return () => { unsub?.(); };
+  }, [activeAccountId, mergedInboxMode, mergedInboxAccounts.join(','), loadFlags]);
 
   // Reload local labels when toggled from MessageInput, ChatHeader, CRM, etc., and when Boss / another employee changes them
   // (relay db:localLabelChanged / db:localLabelThreadChanged → useZaloEvents re-emits them as window events)
@@ -1023,11 +1061,16 @@ export default function ConversationList() {
     if (hiddenAccounts[activeAccountId || '']?.has(c.contact_id)) return s; // hidden conversations: not counted as unread
     return s + (c.unread_count > 0 ? 1 : 0);
   }, 0);
-  // Separate unread for the "Khác" folder: only used to show the red dot
-  const othersUnreadCount = accountContacts.reduce((s, c) => {
-    if (!othersConversations.has(c.contact_id) || isTelegramNonMember(c)) return s;
-    return s + (c.unread_count > 0 ? 1 : 0);
-  }, 0);
+  // Separate unread for the "Khác" folder: combine live loaded state with DB-level unread count from loadFlags
+  const othersUnreadCount = Math.max(
+    mergedInboxMode
+      ? (mergedInboxFilterAccount ? [mergedInboxFilterAccount] : mergedInboxAccounts).reduce((sum, id) => sum + (othersUnreadCounts[id] || 0), 0)
+      : (activeAccountId ? (othersUnreadCounts[activeAccountId] || 0) : 0),
+    accountContacts.reduce((s, c) => {
+      if (!othersConversations.has(c.contact_id) || isTelegramNonMember(c)) return s;
+      return s + (c.unread_count > 0 ? 1 : 0);
+    }, 0),
+  );
   // Number of conversations in "Khác (lưu trữ)" (Other (archived)): by the flag in the DB (including pages not loaded yet). Previously it only counted the loaded part (menu 172,
   // label when the folder is opened 183)
   const othersCount = useMemo(() => othersFolderCount(
@@ -1158,12 +1201,17 @@ export default function ConversationList() {
     // Prefer the DB-filtered result (fast, already filtered by channel / search / unread / others at the DB level). When there is no DB filter → the list
     // is in memory right away (the snapshot from the old filter still arrives until the effect runs → the list flashes empty)
     const hasDbFilter = channelFilter !== 'all' || !!search || filter === 'unread' || filter === 'others'
-      || filter === 'unreplied' || !!dateRange;
+      || filter === 'unreplied' || filter === 'personal' || filter === 'groups' || !!dateRange;
     const rawSource = (hasDbFilter ? dbFilteredContactsWithLiveState : null) ?? accountContactsWithPinned;
-    // Safety: always remove conversations in "Khác" when not on the "Khác" tab
+    // Safety: always remove conversations in "Khác" when not on the "Khác" tab, and apply personal/groups filter
     const source = (filter === 'others'
       ? rawSource.filter(c => othersConversations.has(c.contact_id))
       : rawSource.filter(c => !othersConversations.has(c.contact_id)))
+      .filter(c => {
+        if (filter === 'personal') return c.contact_type !== 'group';
+        if (filter === 'groups') return c.contact_type === 'group';
+        return true;
+      })
       .filter(c => !hiddenLocked(c.owner_zalo_id || activeAccountId, c.contact_id))
       // Telegram people saved only for their name / avatar are not conversations (Telegram does not list them); a search still finds them
       .filter(c => !!search || (!isTelegramProfileOnlyRow(c) && !isFacebookProfileOnlyRow(c))
@@ -2201,7 +2249,7 @@ export default function ConversationList() {
     if (!zId) return;
     addToOthers(zId, contactId);
     setMuted(zId, contactId, 0);
-    showNotification(tr('Đã chuyển vào Khác (lưu trữ) — không phát âm thanh, không hiện thông báo'), 'success');
+    showNotification(tr('Đã chuyển sang mục Khác (đồng bộ Zalo — không phát âm thanh, không báo)'), 'success');
     setCtxMenu(null);
     // Update the taskbar badge: the conversation is now in "Khác" (Other), so it is no longer counted
     ipc.app?.setBadge(getFilteredUnreadCount());
@@ -2224,6 +2272,7 @@ export default function ConversationList() {
     const auth = buildZaloAuth(accObj);
     const contact = (useChatStore.getState().contacts[zId] || []).find(c => c.contact_id === contactId);
     const threadType = contact?.contact_type === 'group' ? 1 : 0;
+    zaloApi('updateArchivedChatList', { auth, isArchived: 1, conversations: [{ id: contactId, thread: threadType }] }).catch(() => {});
     zaloApi('setMute', { auth, threadId: contactId, threadType, duration: -1, action: 1 }).catch(() => {});
   };
 
@@ -2232,7 +2281,7 @@ export default function ConversationList() {
     if (!zId) return;
     removeFromOthers(zId, contactId);
     clearMuted(zId, contactId);
-    showNotification(tr('Đã chuyển về danh sách chính và bật thông báo'), 'success');
+    showNotification(tr('Đã chuyển sang mục Ưu tiên và bật thông báo'), 'success');
     // Update the taskbar badge: the conversation is back in the main list
     ipc.app?.setBadge(getFilteredUnreadCount());
     setCtxMenu(null);
@@ -2251,9 +2300,10 @@ export default function ConversationList() {
       return;
     }
     if (!channelSupports(ch2, 'supportsMuteSync')) return;
-    const auth2 = { cookies: accObj2.cookies, imei: accObj2.imei, userAgent: accObj2.user_agent };
+    const auth2 = buildZaloAuth(accObj2);
     const contact = (useChatStore.getState().contacts[zId] || []).find(c => c.contact_id === contactId);
     const threadType = contact?.contact_type === 'group' ? 1 : 0;
+    zaloApi('updateArchivedChatList', { auth: auth2, isArchived: 0, conversations: [{ id: contactId, thread: threadType }] }).catch(() => {});
     zaloApi('setMute', { auth: auth2, threadId: contactId, threadType, action: 3 }).catch(() => {});
   };
 
@@ -2490,7 +2540,7 @@ export default function ConversationList() {
           <CtxItem icon={<EyeOffIcon className="w-4 h-4" />} label={tr('Ẩn hội thoại (mã PIN)')} onClick={() => void handleSetHidden(contact.contact_id, ctxZaloId, contact.contact_type === 'group', true)} />
         ))}
         {ctxIsMyDocs ? null : ctxOthers.has(contact.contact_id) ? (
-          <CtxItem icon={<InboxIcon className="w-4 h-4" />} label={tr('Đưa về danh sách chính')} onClick={() => handleRemoveFromOthers(contact.contact_id, ctxZaloId)} />
+          <CtxItem icon={<InboxIcon className="w-4 h-4" />} label={tr('Chuyển sang mục Ưu tiên')} onClick={() => handleRemoveFromOthers(contact.contact_id, ctxZaloId)} />
         ) : (
           <div className="flex items-center">
             <button
@@ -2498,7 +2548,7 @@ export default function ConversationList() {
               className="flex-1 flex items-center gap-2 px-3 py-1.5 text-sm text-foreground/80 hover:bg-muted hover:text-foreground text-left transition-colors"
             >
               <span><BoxIcon className="w-4 h-4" /></span>
-              <span>{tr('Chuyển vào Khác (lưu trữ)')}</span>
+              <span>{tr('Chuyển sang mục Khác')}</span>
             </button>
             <div className="relative group pr-2">
               <span className="w-4 h-4 rounded-full border border-border-strong text-muted-foreground hover:border-gray-300 hover:text-foreground/80 flex items-center justify-center text-xs cursor-default select-none transition-colors">
@@ -2631,9 +2681,7 @@ export default function ConversationList() {
               onClick={() => { setSearch(''); clearPhoneSearch(); setSearchPanelOpen(false); searchInputRef.current?.blur(); }}
               className="w-4 h-4 rounded-full bg-accent hover:bg-gray-400 flex items-center justify-center text-gray-900 flex-shrink-0 transition-colors"
             >
-              <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
-                <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-              </svg>
+              <X className="w-2.5 h-2.5" strokeWidth={3} />
             </button>
           )}
         </div>
@@ -2757,8 +2805,49 @@ export default function ConversationList() {
 
       {/* Filter tabs + contact list: hidden when global search / Marked messages is open */}
       {!searchPanelOpen && !starredPanelOpen && (<>
+      {(() => {
+        const isTelegramView = !mergedInboxMode && isTelegram(activeAccountObj?.channel);
+        return (
       <div className="flex border-b border-border relative">
-        <TabBtn label={tr('Tất cả')} active={!listFiltered} onClick={showAllConversations} />
+        <TabBtn label={isTelegramView ? tr('Tất cả') : tr('Ưu tiên')} active={!listFiltered} onClick={showAllConversations} />
+        {isTelegramView && (
+          <>
+            <TabBtn
+              label={tr('Cá nhân')}
+              active={filter === 'personal'}
+              onClick={() => {
+                setFilter('personal');
+                setFilterLabelIds([]);
+                setFilterDropdownOpen(false);
+                setMoreMenuOpen(false);
+              }}
+              title={tr('Chỉ hiển thị tin nhắn cá nhân (1:1) Telegram')}
+            />
+            <TabBtn
+              label={tr('Nhóm')}
+              active={filter === 'groups'}
+              onClick={() => {
+                setFilter('groups');
+                setFilterLabelIds([]);
+                setFilterDropdownOpen(false);
+                setMoreMenuOpen(false);
+              }}
+              title={tr('Chỉ hiển thị tin nhắn nhóm & kênh Telegram')}
+            />
+          </>
+        )}
+        <TabBtn
+          label={tr('Khác')}
+          active={filter === 'others'}
+          onClick={() => {
+            setFilter('others');
+            setFilterLabelIds([]);
+            setFilterDropdownOpen(false);
+            setMoreMenuOpen(false);
+          }}
+          dot={(mergedInboxMode ? mergedOthersUnreadCount : othersUnreadCount) > 0}
+          title={othersCount > 0 ? tr('Mục Khác: {{count}} hội thoại bạn đã ẩn vào Khác (tin người lạ vẫn ở Ưu tiên)', { count: othersCount }) : tr('Mục Khác (các hội thoại bạn đã ẩn vào Khác)')}
+        />
         <TabBtn label={tr('Chưa đọc')} active={filter === 'unread'} onClick={() => { setFilter('unread'); setFilterLabelIds([]); setFilterDropdownOpen(false); setMoreMenuOpen(false); }} badge={mergedInboxMode ? mergedUnreadCount : unreadCount} />
 
         {/* Labels tab (Local + Zalo) */}
@@ -2878,10 +2967,7 @@ export default function ConversationList() {
                       disabled={syncingLabels}
                       className="flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300 transition-colors disabled:opacity-50"
                     >
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={syncingLabels ? 'animate-spin' : ''}>
-                        <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>
-                        <path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/>
-                      </svg>
+                      <RefreshCw className={`w-3 h-3 ${syncingLabels ? 'animate-spin' : ''}`} />
                       <span>{tr('Cập nhật')}</span>
                     </button>
                   </div>
@@ -2943,14 +3029,7 @@ export default function ConversationList() {
             title={tr('Bộ lọc khác')}
           >
             <div className="relative">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-                <circle cx="12" cy="5" r="2"/>
-                <circle cx="12" cy="12" r="2"/>
-                <circle cx="12" cy="19" r="2"/>
-              </svg>
-              {(mergedInboxMode ? mergedOthersUnreadCount : othersUnreadCount) > 0 && filter !== 'others' && (
-                <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-red-500 flex-shrink-0" />
-              )}
+              <MoreVertical className="w-4 h-4" />
             </div>
           </button>
 
@@ -2979,6 +3058,32 @@ export default function ConversationList() {
                       <p>{trx('Nơi <0>lưu trữ</0> hội thoại không quan trọng: có tin mới vẫn nhận nhưng <1>không phát âm thanh</1>, <2>không hiện thông báo</2> và không tính vào số chưa đọc. Hội thoại Telegram đã lưu trữ (Archived) cũng nằm ở đây.', { 0: <span className="font-medium text-foreground" />, 1: <span className="text-yellow-400 font-medium" />, 2: <span className="text-yellow-400 font-medium" /> })}</p>
                     </div>
                 </div>
+              </button>
+
+              {/* Personal / Group quick filter for all channels */}
+              <button
+                onClick={() => {
+                  setFilter(prev => prev === 'personal' ? 'all' : 'personal');
+                  setFilterLabelIds([]);
+                  setMoreMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-muted text-left ${filter === 'personal' ? 'text-foreground bg-muted/50' : 'text-foreground/80'}`}
+              >
+                <User className="w-4 h-4" />
+                <span>{tr('Tin nhắn cá nhân (1:1)')}</span>
+                {filter === 'personal' && <span className="ml-auto text-blue-400">✓</span>}
+              </button>
+              <button
+                onClick={() => {
+                  setFilter(prev => prev === 'groups' ? 'all' : 'groups');
+                  setFilterLabelIds([]);
+                  setMoreMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-muted text-left ${filter === 'groups' ? 'text-foreground bg-muted/50' : 'text-foreground/80'}`}
+              >
+                <Users className="w-4 h-4" />
+                <span>{tr('Tin nhắn nhóm / kênh')}</span>
+                {filter === 'groups' && <span className="ml-auto text-blue-400">✓</span>}
               </button>
 
               {/* Unreplied: a 1:1 conversation whose latest real message is from the other person (both read and unread count) */}
@@ -3105,7 +3210,8 @@ export default function ConversationList() {
           )}
         </div>
       </div>
-
+        );
+      })()}
       {/* Viewing hidden conversations (exact PIN typed): only hidden conversations, click ✕ to hide them again */}
       {hiddenViewContacts && (
         <div className="flex items-center gap-1.5 px-3 py-1.5 border-b border-border text-[11px]">
@@ -3119,7 +3225,30 @@ export default function ConversationList() {
         </div>
       )}
 
-      {/* Filters on from the ⋮ menu: Other / Unreplied / date range / channel; click ✕ to remove each one, "Tất cả" (All) removes all */}
+      {/* Sub-bar when viewing the "Khác" tab: shows Zalo auto-classification info + 1-click Zalo sync */}
+      {!hiddenViewContacts && filter === 'others' && (
+        <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-border bg-muted/30 text-[11px] text-muted-foreground">
+          <span className="truncate flex items-center gap-1.5">
+            <BoxIcon className="w-3.5 h-3.5 text-blue-500 flex-shrink-0" />
+            <span className="truncate">
+              {tr('Mục Khác (đã ẩn từ Zalo)')} · <strong className="text-foreground tabular-nums">{othersCount.toLocaleString(appLocale())}</strong>
+            </span>
+          </span>
+          {activeAccountObj && isZalo(activeAccountObj.channel) && !isEmp && (
+            <button
+              type="button"
+              disabled={syncingOthers}
+              onClick={() => reloadZaloArchivedOthers(activeAccountObj.zalo_id, buildZaloAuth(activeAccountObj, activeAccountObj.zalo_id), true)}
+              className="text-[11px] font-medium text-blue-500 hover:text-blue-400 disabled:opacity-50 whitespace-nowrap flex-shrink-0"
+              title={tr('Đồng bộ lại danh sách Khác từ Zalo')}
+            >
+              {syncingOthers ? tr('Đang đồng bộ...') : tr('Đồng bộ Zalo')}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Filters on from the ⋮ menu: Unreplied / date range / channel; click ✕ to remove each one, "Ưu tiên" removes all */}
       {!hiddenViewContacts && menuFilters.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 px-3 py-1.5 border-b border-border text-[11px]">
           {filter === 'others' && (
@@ -3674,10 +3803,15 @@ export default function ConversationList() {
   );
 }
 
-function TabBtn({ label, active, onClick, badge, fullWidth }: { label: string; active: boolean; onClick: () => void; badge?: number; fullWidth?: boolean }) {
+function TabBtn({ label, active, onClick, badge, dot, fullWidth, title }: { label: string; active: boolean; onClick: () => void; badge?: number; dot?: boolean; fullWidth?: boolean; title?: string }) {
   return (
-    <button onClick={onClick} className={`${fullWidth ? 'w-full' : 'flex-1'} h-10 flex items-center justify-center text-xs font-medium transition-colors whitespace-nowrap px-3 ${active ? 'text-blue-400 border-b-2 border-blue-400' : 'text-muted-foreground hover:text-foreground/80'}`}>
-      {label}
+    <button onClick={onClick} title={title} className={`${fullWidth ? 'w-full' : 'flex-1'} h-10 flex items-center justify-center text-xs font-medium transition-colors whitespace-nowrap px-2 ${active ? 'text-blue-500 font-semibold border-b-2 border-blue-500' : 'text-muted-foreground hover:text-foreground/80'}`}>
+      <span className="relative inline-flex items-center">
+        {label}
+        {dot && (
+          <span className="ml-1 -mt-2 w-2 h-2 rounded-full bg-red-500 flex-shrink-0" />
+        )}
+      </span>
       {badge !== undefined && badge > 0 && <span className="ml-1 bg-blue-600 text-white text-[9px] rounded-full px-1.5 min-w-[16px] text-center">{badge > 99 ? '99+' : badge}</span>}
     </button>
   );

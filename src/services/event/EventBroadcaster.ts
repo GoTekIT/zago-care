@@ -603,18 +603,36 @@ class EventBroadcaster {
                 await DatabaseService.getInstance().saveMessage(zaloId, message);
             }
 
+            // ── Auto-classify Zalo Ưu tiên / Khác in real time (strangers -> Khác, reply -> Ưu tiên) ──
+            if (!options?.silent && message.threadId) {
+                try {
+                    const isGroupMsg = message.type === 1;
+                    const isSelfMsg = message.isSelf === true;
+                    const classify = (targetDb: DatabaseService) => {
+                        const acc = targetDb.getAccounts().find((a: any) => a.zalo_id === zaloId);
+                        const myDocsId = (acc as any)?.send2me_id || null;
+                        return targetDb.classifyRealtimeZaloMessage(zaloId, String(message.threadId), isGroupMsg, isSelfMsg, myDocsId);
+                    };
+                    const res = bossDbPath
+                        ? DatabaseService.getInstance().withDbPath(bossDbPath, () => classify(DatabaseService.getInstance()))
+                        : classify(DatabaseService.getInstance());
+                    if (res.changed) {
+                        EventBroadcaster.send('event:contactFlagsChanged', {
+                            zaloId,
+                            contactId: String(message.threadId),
+                            isInOthers: res.isInOthers,
+                        });
+                        Logger.log(`[EventBroadcaster] Auto-classified Zalo thread ${message.threadId} → ${res.isInOthers === 1 ? 'Khác' : 'Ưu tiên'}`);
+                    }
+                } catch {}
+            }
+
             // ── Check if this message was sent by an employee (pending from relay) ──
-            // This runs right after saveMessage so the row exists in DB
-            if (message.data?.msgId) {
-                const isSelfMsg = message.isSelf === true;
-                if (!isSelfMsg) {
-                    Logger.log(`[EventBroadcaster] ⚠️ message.isSelf=${message.isSelf} for msgId="${message.data.msgId}" - checking pending map anyway`);
-                }
+            // Only self-sent messages can originate from an employee relay — skip lookup & logs on incoming floods!
+            if (message.data?.msgId && message.isSelf === true) {
                 try {
                     const HttpRelayService = require('../http/HttpRelayService').default;
-                    Logger.log(`[EventBroadcaster] 🔍 Checking pendingEmployeeMsg: msgId="${message.data.msgId}", zaloId="${zaloId}", threadId="${message.threadId || ''}", isSelf=${message.isSelf}`);
                     const pendingEmp = HttpRelayService.consumePendingEmployeeMsg(message.data.msgId, zaloId, message.threadId || '', message.data?.cliMsgId || '');
-                    Logger.log(`[EventBroadcaster] 🔍 consumePendingEmployeeMsg result: ${pendingEmp ? JSON.stringify({ employee_id: pendingEmp.employee_id, employee_name: pendingEmp.employee_name }) : 'NULL'}`);
                     if (pendingEmp) {
                         const empMsgId = String(message.data.msgId);
                         const db = DatabaseService.getInstance();
@@ -714,19 +732,42 @@ class EventBroadcaster {
             const contentRaw = message.data?.content;
             const rawMsgType = String(message.data?.msgType || '');
             const msgId = message.data?.msgId || '';
-            // Zalo CDN can require the account's authenticated session even
-            // when the copied CDN URL remains valid in a browser tab.
-            const mediaAccount = DatabaseService.getInstance().getAccounts()
-                .find(account => account.zalo_id === zaloId);
-            const mediaCookies = mediaAccount?.cookies;
-            const mediaUserAgent = mediaAccount?.user_agent;
 
-            // Skip file/image downloads only for non-media message types
-            // Do NOT skip when fromRelay: Boss needs to download media files
-            // from Zalo CDN even for relayed messages, otherwise the Boss's
-            // /api/media/ endpoint can't serve the file to employees.
+            // Skip eager background media downloads for muted / "Khác" (archived) threads so spam/MMO
+            // group photo floods never saturate network, disk I/O, or SQLite (UI still shows CDN URL on open).
+            let isMutedOrOthersThread = false;
+            if (!message.isSelf && message.threadId) {
+                try {
+                    const fl = DatabaseService.getInstance().getContactFlags(zaloId, String(message.threadId));
+                    if (fl && (fl.is_in_others === 1 || fl.is_muted === 1 || (fl.mute_until > 0 && fl.mute_until > Date.now()))) {
+                        isMutedOrOthersThread = true;
+                    }
+                } catch {}
+            }
+
+            // Cache account cookies/UA per zaloId (60s TTL) to avoid SELECT * FROM accounts on every incoming message
+            const nowMs = Date.now();
+            const cachedMediaAcc = (EventBroadcaster as any)._mediaAccCache?.get(zaloId);
+            let mediaCookies: string | undefined;
+            let mediaUserAgent: string | undefined;
+            if (cachedMediaAcc && nowMs - cachedMediaAcc.at < 60_000) {
+                mediaCookies = cachedMediaAcc.cookies;
+                mediaUserAgent = cachedMediaAcc.userAgent;
+            } else {
+                const mediaAccount = DatabaseService.getInstance().getAccounts()
+                    .find(account => account.zalo_id === zaloId);
+                mediaCookies = mediaAccount?.cookies;
+                mediaUserAgent = mediaAccount?.user_agent;
+                if (!(EventBroadcaster as any)._mediaAccCache) (EventBroadcaster as any)._mediaAccCache = new Map();
+                (EventBroadcaster as any)._mediaAccCache.set(zaloId, { cookies: mediaCookies, userAgent: mediaUserAgent, at: nowMs });
+            }
+
+            // Skip file/image downloads for non-media types or muted/Khác flood threads (still displayed via CDN)
             const SKIP_DOWNLOAD_MSG_TYPES = ['chat.ecard', 'group.poll'];
-            const shouldSkipDownload = SKIP_DOWNLOAD_MSG_TYPES.includes(rawMsgType);
+            const activeMediaDownloads = Number((EventBroadcaster as any)._activeMediaDownloads || 0);
+            const shouldSkipDownload = SKIP_DOWNLOAD_MSG_TYPES.includes(rawMsgType)
+                || (isMutedOrOthersThread && !options?.fromRelay)
+                || activeMediaDownloads >= 4;
 
             // Card message (business card): chat.recommended / action contains "recommened"
             const CARD_MSG_TYPES = ['chat.recommended', 'chat.recommend'];
@@ -833,11 +874,12 @@ class EventBroadcaster {
                      (contentRaw.href && !contentRaw.title)))
             );
 
-            // ─── Download image ─────────────────────────────────────────────
+            // ─── Download image (concurrency-capped so burst floods never choke disk/network) ──
             if (!shouldSkipDownload && isPhoto && contentRaw && typeof contentRaw === 'object' && msgId) {
                 const imgUrl = DatabaseService.extractImageUrlFromContent(contentRaw);
                 if (imgUrl) {
                     const downloadPhoto = (attempt: number): void => {
+                        (EventBroadcaster as any)._activeMediaDownloads = Number((EventBroadcaster as any)._activeMediaDownloads || 0) + 1;
                         FileStorageService.downloadImage(zaloId, imgUrl, undefined, mediaCookies, mediaUserAgent).then((localPath) => {
                             // CDN returns 401/403/409/410 → '' : do not write an empty local_paths (the UI still shows the CDN image)
                             if (!localPath) return;
@@ -852,7 +894,6 @@ class EventBroadcaster {
                             }
                             DatabaseService.getInstance().updateLocalPaths(zaloId, String(msgId), { main: localPath });
                             EventBroadcaster.send('event:localPath', { zaloId, msgId: String(msgId), threadId: message.threadId, localPaths: { main: localPath } });
-                            Logger.log(`[EventBroadcaster] Downloaded image for msg ${msgId}: ${localPath}`);
                         }).catch((err) => {
                             Logger.warn(`[EventBroadcaster] Image download failed for ${msgId}: ${err.message}`);
                             // Network flaky / timed out (not a CDN HTTP error): retry once, unless a file already exists (self-repair)
@@ -866,6 +907,8 @@ class EventBroadcaster {
                                 downloadPhoto(1);
                             }, 20_000);
                             (retry as any).unref?.();
+                        }).finally(() => {
+                            (EventBroadcaster as any)._activeMediaDownloads = Math.max(0, Number((EventBroadcaster as any)._activeMediaDownloads || 1) - 1);
                         });
                     };
                     downloadPhoto(0);
@@ -928,7 +971,6 @@ class EventBroadcaster {
                 );
             }
 
-            Logger.log(`[EventBroadcaster] broadcastMessage → event:message zaloId=${zaloId} msgId=${message.data?.msgId} isSelf=${message.isSelf} threadId=${message.threadId} fromRelay=${!!options?.fromRelay} activeIsDefault=${activeIsDefault}`);
             // fromRelay: skip onBeforeSend hooks to avoid infinite relay loop
             // (Boss relay → Employee broadcastMessage → send → hook → relay → loop)
             if (options?.fromRelay) {

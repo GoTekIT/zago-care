@@ -62,12 +62,17 @@ const CONFIRM_TIMEOUT_MS = 5 * 60 * 1000;
 const BACKUP_TIMEOUT_MS = 30 * 60 * 1000;
 /** Sync v2: longest pause between two batches from the phone (zca-js default 30 s; large accounts need up to 3 min) */
 const V2_BATCH_TIMEOUT_MS = 180 * 1000;
-/** ~500 rows per transaction ≈ 25ms blocking the main process (smooth alongside realtime/CRM/WAL checkpoint). */
+/** ~500 rows per transaction with FTS5 trigger paused ≈ 4-8ms on main thread, plus 8ms timer yield so UI stays 60 FPS even on >100K syncs. */
 const IMPORT_BATCH_SIZE = 500;
+const IMPORT_YIELD_MS = 8;
 const NOISE_BATCH_SIZE = 200;
 const PROFILE_BATCH_SIZE = 50;
 const MAX_PROFILE_LOOKUPS = 1000;
-const PROGRESS_THROTTLE_MS = 300;
+const PROGRESS_THROTTLE_MS = 400;
+
+function yieldToEventLoop(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, IMPORT_YIELD_MS));
+}
 
 const TERMINAL_STAGES: MobileSyncStage[] = ['completed', 'failed', 'cancelled'];
 const WAITING_STAGES: MobileSyncStage[] = ['requesting', 'waiting_confirm', 'waiting_backup', 'mobile_idle'];
@@ -271,6 +276,7 @@ class MobileSyncService {
             const touched = new Map<string, boolean>();
             const unknownTypes = new Set<number>();
             session.importing = true;
+            EventBroadcaster.runOnBossDb((db) => db.beginBulkHistorySync());
             try {
                 this.setStage(session, 'waiting_confirm', tr('Mở Zalo trên điện thoại và bấm "Đồng ý" để đồng bộ tin nhắn sang máy tính'));
                 const summary = await runStreamingSyncV2(api, {
@@ -334,6 +340,7 @@ class MobileSyncService {
                 else this.fail(session, `${known.message}${savedSuffix}`, stats);
                 return;
             } finally {
+                EventBroadcaster.runOnBossDb((db) => db.endBulkHistorySync());
                 session.importing = false;
             }
         }
@@ -360,6 +367,7 @@ class MobileSyncService {
         if (session.cancelled || TERMINAL_STAGES.includes(session.status.stage)) return;
 
         session.importing = true;
+        EventBroadcaster.runOnBossDb((db) => db.beginBulkHistorySync());
         try {
             await this.importV2(session, api, result, fromTs, toTs, stats);
             stats.durationMs = Date.now() - startedAt;
@@ -380,6 +388,7 @@ class MobileSyncService {
                 this.fail(session, err?.message || String(err), stats);
             }
         } finally {
+            EventBroadcaster.runOnBossDb((db) => db.endBulkHistorySync());
             session.importing = false;
         }
     }
@@ -395,6 +404,9 @@ class MobileSyncService {
         unknownTypes: Set<number>,
     ): Promise<void> {
         const zaloId = session.zaloId;
+        const flatMessages: any[] = [];
+        const threadTypes = new Map<string, boolean>();
+
         for (const conversation of conversations) {
             this.throwIfCancelled(session);
             stats.messagesRead += conversation.messages.length;
@@ -408,15 +420,20 @@ class MobileSyncService {
             converted.unknownTypes.forEach(t => unknownTypes.add(t));
             stats.messagesSkipped += converted.skipped;
             stats.messagesOutOfRange += converted.outOfRange;
-            for (let start = 0; start < converted.messages.length; start += IMPORT_BATCH_SIZE) {
-                this.throwIfCancelled(session);
-                const batch = converted.messages.slice(start, start + IMPORT_BATCH_SIZE);
-                const res = EventBroadcaster.withBossDb(db => db.saveHistoryMessagesBulk(zaloId, batch));
-                stats.messagesImported += res.inserted;
-                stats.messagesSkipped += res.ignored;
-                for (const threadId of res.threads) touched.set(threadId, Number(conversation.type) === 1);
-                await new Promise(resolve => setImmediate(resolve));
-            }
+            const isGroup = Number(conversation.type) === 1;
+            threadTypes.set(conversation.threadId, isGroup);
+            for (const m of converted.messages) flatMessages.push(m);
+        }
+
+        // Write in small 500-row chunks (~4-8ms each with FTS5 paused) with real timer yields so UI IPC never freezes
+        for (let start = 0; start < flatMessages.length; start += IMPORT_BATCH_SIZE) {
+            this.throwIfCancelled(session);
+            const chunk = flatMessages.slice(start, start + IMPORT_BATCH_SIZE);
+            const res = EventBroadcaster.withBossDb(db => db.saveHistoryMessagesBulk(zaloId, chunk));
+            stats.messagesImported += res.inserted;
+            stats.messagesSkipped += res.ignored;
+            for (const threadId of res.threads) touched.set(threadId, threadTypes.get(threadId) ?? false);
+            await yieldToEventLoop();
         }
     }
 
@@ -493,7 +510,7 @@ class MobileSyncService {
                 stats.messagesImported += res.inserted;
                 stats.messagesSkipped += res.ignored; // already there (realtime / an earlier sync)
                 for (const threadId of res.threads) touched.set(threadId, Number(conversation.type) === 1);
-                await new Promise(resolve => setImmediate(resolve));
+                await yieldToEventLoop();
             }
             this.setProgress(session, ((i + 1) / conversations.length) * 100);
         }
@@ -671,11 +688,13 @@ class MobileSyncService {
         await this.resolveNoiseIds(api, session, 'group', threads.filter(t => t.ref.isGroup).map(t => t.ref.plainId), groupMap, ownPlainId);
 
         this.setStage(session, 'importing', tr('Đang ghép tin nhắn vào các hội thoại...'));
+        EventBroadcaster.runOnBossDb((db) => db.beginBulkHistorySync());
         const touched = new Map<string, boolean>(); // noise threadId → isGroup
         const fromTs = session.status.range?.fromTs ?? 0;
         const toTs = session.status.range?.toTs ?? 0;
         const query = chatContentQueryRange(fromTs, toTs);
         const outOfRangeQuery = chatContentOutOfRangeCount(fromTs, toTs);
+        try {
         for (let i = 0; i < threads.length; i++) {
             this.throwIfCancelled(session);
             const { file, ref } = threads[i];
@@ -721,6 +740,9 @@ class MobileSyncService {
             }
             this.setProgress(session, ((i + 1) / threads.length) * 100);
         }
+        } finally {
+            EventBroadcaster.runOnBossDb((db) => db.endBulkHistorySync());
+        }
 
         await this.refreshMissingProfiles(api, zaloId, touched);
     }
@@ -747,7 +769,7 @@ class MobileSyncService {
             stats.messagesSkipped += res.ignored; // already there (realtime / previous sync)
             for (const threadId of res.threads) touched.set(threadId, base.thread.isGroup);
         }
-        await new Promise(resolve => setImmediate(resolve));
+        await yieldToEventLoop();
     }
 
     /** Convert plain → noise through the znoise API (in batches) and cache it in the DB. IDs that cannot be converted → '' (this session only). */

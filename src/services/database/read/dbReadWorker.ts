@@ -17,12 +17,31 @@ if (port) {
         const options: Record<string, unknown> = { readonly: true, fileMustExist: true, timeout: 15000 };
         if (nativeBinding) options.nativeBinding = nativeBinding;
         const db = new Database(dbPath, options);
+        // Tuned for multi-GB heavy message databases: 64 MB page cache + 512 MB mmap + in-memory temp tables
+        try {
+            db.pragma('cache_size = -65536');
+            db.pragma('mmap_size = 536870912');
+            db.pragma('temp_store = MEMORY');
+        } catch { /* ignore on older sqlite builds */ }
         // Accent-insensitive search (conversation names): the same SQL function as the main connection
         db.function('deplao_fold', { deterministic: true }, foldSqlText);
+        // Cache compiled statements per read connection (LRU capped at 100) to avoid reparsing hot queries
+        const stmtCache = new Map<string, any>();
+        const prepareCached = (sql: string) => {
+            let stmt = stmtCache.get(sql);
+            if (stmt) return stmt;
+            stmt = db.prepare(sql);
+            if (stmtCache.size >= 100) {
+                const oldest = stmtCache.keys().next().value;
+                if (oldest !== undefined) stmtCache.delete(oldest);
+            }
+            stmtCache.set(sql, stmt);
+            return stmt;
+        };
         return {
-            all: (sql, params) => db.prepare(sql).all(...params),
-            get: (sql, params) => db.prepare(sql).get(...params),
-            close: () => { try { db.close(); } catch { /* closed */ } },
+            all: (sql, params) => prepareCached(sql).all(...params),
+            get: (sql, params) => prepareCached(sql).get(...params),
+            close: () => { stmtCache.clear(); try { db.close(); } catch { /* closed */ } },
         };
     };
     const ops = createReadOps(open);

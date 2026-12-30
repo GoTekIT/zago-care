@@ -272,6 +272,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getMessageHistory: (params: any) => ipcRenderer.invoke('zalo:getMessageHistory', params),
     getGroupChatHistory: (params: any) => ipcRenderer.invoke('zalo:getGroupChatHistory', params),
     getPinConversations: (auth: any) => ipcRenderer.invoke('zalo:getPinConversations', { auth }),
+    getArchivedChatList: (auth: any) => ipcRenderer.invoke('zalo:getArchivedChatList', { auth }),
+    updateArchivedChatList: (params: any) => ipcRenderer.invoke('zalo:updateArchivedChatList', params),
+    syncArchivedChats: (auth: any) => ipcRenderer.invoke('zalo:syncArchivedChats', { auth }),
     setPinConversation: (params: any) => ipcRenderer.invoke('zalo:setPinConversation', params),
     setMute: (params: any) => ipcRenderer.invoke('zalo:setMute', params),
     keepAlive: (auth: any) => ipcRenderer.invoke('zalo:keepAlive', { auth }),
@@ -890,6 +893,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // ─── Facebook ─────────────────────────────────────────────────────
   fb: {
     addAccount:          (params: { cookie: string; proxyId?: number | null }) => ipcRenderer.invoke('fb:addAccount', params),
+    listManagedFanpages: (params: { accountId?: string; cookie?: string; proxyId?: number | null }) => ipcRenderer.invoke('fb:listManagedFanpages', params),
+    connectFanpage:      (params: { personalAccountId?: string; cookie?: string; pageId: string; pageName?: string; pageAvatar?: string; proxyId?: number | null }) => ipcRenderer.invoke('fb:connectFanpage', params),
     addAccountWithCredentials: (params: { username: string; password: string; twoFASecret?: string; proxyId?: number | null }) => ipcRenderer.invoke('fb:addAccountWithCredentials', params),
     startMessengerLiteLogin: (params: { proxyId?: number | null }) => ipcRenderer.invoke('fb:startMessengerLiteLogin', params),
     submitMessengerLiteLogin: (params: { sessionId: string; input: Record<string, string>; proxyId?: number | null }) => ipcRenderer.invoke('fb:submitMessengerLiteLogin', params),
@@ -1294,6 +1299,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       'event:localPath',
       'event:listenerDead',
       'event:pinsUpdated',
+      'event:contactFlagsChanged',
       'event:typing',
       'event:seen',
       'event:receipt',

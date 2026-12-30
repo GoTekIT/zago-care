@@ -150,7 +150,9 @@ export function shouldUseFallback(err: any): boolean {
 const USAGE_QUOTA_KEY = 'ai_usage_quota_config_v1';
 
 export interface AIUsageQuotaConfig {
+  hourlyTokenLimit: number;
   dailyTokenLimit: number;
+  weeklyTokenLimit: number;
   monthlyTokenLimit: number;
   dailyRequestLimit: number;
   perAssistantDailyTokenLimit: number;
@@ -161,7 +163,9 @@ export interface AIUsageQuotaConfig {
 }
 
 const DEFAULT_USAGE_QUOTA: AIUsageQuotaConfig = {
+  hourlyTokenLimit: 0,
   dailyTokenLimit: 0,
+  weeklyTokenLimit: 0,
   monthlyTokenLimit: 0,
   dailyRequestLimit: 0,
   perAssistantDailyTokenLimit: 0,
@@ -967,7 +971,9 @@ VÍ DỤ ĐẦU RA ĐÚNG:
       if (raw) {
         const parsed = JSON.parse(raw);
         return {
+          hourlyTokenLimit: Math.max(0, Number(parsed.hourlyTokenLimit) || 0),
           dailyTokenLimit: Math.max(0, Number(parsed.dailyTokenLimit) || 0),
+          weeklyTokenLimit: Math.max(0, Number(parsed.weeklyTokenLimit) || 0),
           monthlyTokenLimit: Math.max(0, Number(parsed.monthlyTokenLimit) || 0),
           dailyRequestLimit: Math.max(0, Number(parsed.dailyRequestLimit) || 0),
           perAssistantDailyTokenLimit: Math.max(0, Number(parsed.perAssistantDailyTokenLimit) || 0),
@@ -984,7 +990,9 @@ VÍ DỤ ĐẦU RA ĐÚNG:
   public saveUsageQuotaConfig(partial: Partial<AIUsageQuotaConfig>): AIUsageQuotaConfig {
     const current = this.getUsageQuotaConfig();
     const next: AIUsageQuotaConfig = {
+      hourlyTokenLimit: partial.hourlyTokenLimit !== undefined ? Math.max(0, Number(partial.hourlyTokenLimit) || 0) : current.hourlyTokenLimit,
       dailyTokenLimit: partial.dailyTokenLimit !== undefined ? Math.max(0, Number(partial.dailyTokenLimit) || 0) : current.dailyTokenLimit,
+      weeklyTokenLimit: partial.weeklyTokenLimit !== undefined ? Math.max(0, Number(partial.weeklyTokenLimit) || 0) : current.weeklyTokenLimit,
       monthlyTokenLimit: partial.monthlyTokenLimit !== undefined ? Math.max(0, Number(partial.monthlyTokenLimit) || 0) : current.monthlyTokenLimit,
       dailyRequestLimit: partial.dailyRequestLimit !== undefined ? Math.max(0, Number(partial.dailyRequestLimit) || 0) : current.dailyRequestLimit,
       perAssistantDailyTokenLimit: partial.perAssistantDailyTokenLimit !== undefined ? Math.max(0, Number(partial.perAssistantDailyTokenLimit) || 0) : current.perAssistantDailyTokenLimit,
@@ -1016,33 +1024,37 @@ VÍ DỤ ĐẦU RA ĐÚNG:
   private getWindowUsageSummary() {
     const db = DatabaseService.getInstance();
     const now = new Date();
+    const hourStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours()).getTime();
     const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    // Week starts Monday 00:00 local time
+    const dow = (now.getDay() + 6) % 7;
+    const weekStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dow).getTime();
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
 
-    const dayRow = db.queryOne<any>(
-      `SELECT COUNT(*) as reqs, COALESCE(SUM(prompt_tokens),0) as p_tok, COALESCE(SUM(completion_tokens),0) as c_tok, COALESCE(SUM(total_tokens),0) as t_tok
-       FROM ai_usage_logs WHERE created_at >= ?`,
-      [dayStart],
-    ) || {};
-    const monthRow = db.queryOne<any>(
-      `SELECT COUNT(*) as reqs, COALESCE(SUM(prompt_tokens),0) as p_tok, COALESCE(SUM(completion_tokens),0) as c_tok, COALESCE(SUM(total_tokens),0) as t_tok
-       FROM ai_usage_logs WHERE created_at >= ?`,
-      [monthStart],
-    ) || {};
+    const queryWindow = (sinceTs: number) => {
+      const row = db.queryOne<any>(
+        `SELECT COUNT(*) as reqs, COALESCE(SUM(prompt_tokens),0) as p_tok, COALESCE(SUM(completion_tokens),0) as c_tok, COALESCE(SUM(total_tokens),0) as t_tok
+         FROM ai_usage_logs WHERE created_at >= ?`,
+        [sinceTs],
+      ) || {};
+      return {
+        requests: Number(row.reqs) || 0,
+        promptTokens: Number(row.p_tok) || 0,
+        completionTokens: Number(row.c_tok) || 0,
+        totalTokens: Number(row.t_tok) || 0,
+      };
+    };
+
+    const nextHourResetAt = hourStart + 3600_000;
+    const nextDayResetAt = dayStart + 86400_000;
+    const nextWeekResetAt = weekStart + 7 * 86400_000;
+    const nextMonthResetAt = new Date(now.getFullYear(), now.getMonth() + 1, 1).getTime();
 
     return {
-      today: {
-        requests: Number(dayRow.reqs) || 0,
-        promptTokens: Number(dayRow.p_tok) || 0,
-        completionTokens: Number(dayRow.c_tok) || 0,
-        totalTokens: Number(dayRow.t_tok) || 0,
-      },
-      month: {
-        requests: Number(monthRow.reqs) || 0,
-        promptTokens: Number(monthRow.p_tok) || 0,
-        completionTokens: Number(monthRow.c_tok) || 0,
-        totalTokens: Number(monthRow.t_tok) || 0,
-      },
+      hour: { ...queryWindow(hourStart), resetAt: nextHourResetAt },
+      today: { ...queryWindow(dayStart), resetAt: nextDayResetAt },
+      week: { ...queryWindow(weekStart), resetAt: nextWeekResetAt },
+      month: { ...queryWindow(monthStart), resetAt: nextMonthResetAt },
     };
   }
 
@@ -1065,13 +1077,35 @@ VÍ DỤ ĐẦU RA ĐÚNG:
     }
 
     if (!quota.blockWhenExceeded) return;
-    if (quota.dailyTokenLimit <= 0 && quota.monthlyTokenLimit <= 0 && quota.dailyRequestLimit <= 0) return;
+    if (
+      quota.hourlyTokenLimit <= 0 &&
+      quota.dailyTokenLimit <= 0 &&
+      quota.weeklyTokenLimit <= 0 &&
+      quota.monthlyTokenLimit <= 0 &&
+      quota.dailyRequestLimit <= 0
+    ) return;
 
     const summary = this.getWindowUsageSummary();
+    if (quota.hourlyTokenLimit > 0 && summary.hour.totalTokens >= quota.hourlyTokenLimit) {
+      const err: any = new Error(tr('Đã đạt hạn mức token AI trong giờ ({{v1}}/{{v2}}). Có thể điều chỉnh tại Zago AI Hub → Token & Hạn mức.', {
+        v1: summary.hour.totalTokens.toLocaleString(),
+        v2: quota.hourlyTokenLimit.toLocaleString(),
+      }));
+      err.code = 'AI_QUOTA_EXCEEDED';
+      throw err;
+    }
     if (quota.dailyTokenLimit > 0 && summary.today.totalTokens >= quota.dailyTokenLimit) {
       const err: any = new Error(tr('Đã đạt hạn mức token AI trong ngày ({{v1}}/{{v2}}). Có thể điều chỉnh tại Zago AI Hub → Token & Hạn mức.', {
         v1: summary.today.totalTokens.toLocaleString(),
         v2: quota.dailyTokenLimit.toLocaleString(),
+      }));
+      err.code = 'AI_QUOTA_EXCEEDED';
+      throw err;
+    }
+    if (quota.weeklyTokenLimit > 0 && summary.week.totalTokens >= quota.weeklyTokenLimit) {
+      const err: any = new Error(tr('Đã đạt hạn mức token AI trong tuần ({{v1}}/{{v2}}). Có thể điều chỉnh tại Zago AI Hub → Token & Hạn mức.', {
+        v1: summary.week.totalTokens.toLocaleString(),
+        v2: quota.weeklyTokenLimit.toLocaleString(),
       }));
       err.code = 'AI_QUOTA_EXCEEDED';
       throw err;
@@ -1228,8 +1262,17 @@ VÍ DỤ ĐẦU RA ĐÚNG:
 
   public getUsageDashboard(opts?: { days?: number; channel?: string }): {
     quota: AIUsageQuotaConfig;
-    today: { requests: number; promptTokens: number; completionTokens: number; totalTokens: number };
-    month: { requests: number; promptTokens: number; completionTokens: number; totalTokens: number };
+    hour: { requests: number; promptTokens: number; completionTokens: number; totalTokens: number; resetAt: number };
+    today: { requests: number; promptTokens: number; completionTokens: number; totalTokens: number; resetAt: number };
+    week: { requests: number; promptTokens: number; completionTokens: number; totalTokens: number; resetAt: number };
+    month: { requests: number; promptTokens: number; completionTokens: number; totalTokens: number; resetAt: number };
+    remaining: {
+      hourly: { used: number; limit: number; remaining: number | null; percent: number; resetAt: number };
+      daily: { used: number; limit: number; remaining: number | null; percent: number; resetAt: number };
+      weekly: { used: number; limit: number; remaining: number | null; percent: number; resetAt: number };
+      monthly: { used: number; limit: number; remaining: number | null; percent: number; resetAt: number };
+      dailyRequests: { used: number; limit: number; remaining: number | null; percent: number; resetAt: number };
+    };
     byChannel: Array<{ channel: string; request_count: number; total_prompt_tokens: number; total_completion_tokens: number; total_tokens: number }>;
     byAssistant: Array<{ assistant_id: string; assistant_name: string; platform: string; model: string; request_count: number; total_prompt_tokens: number; total_completion_tokens: number; total_tokens: number }>;
     byFeature: Array<{ feature: string; request_count: number; total_tokens: number }>;
@@ -1241,7 +1284,21 @@ VÍ DỤ ĐẦU RA ĐÚNG:
     const daysBack = opts?.days || 30;
     const since = Date.now() - daysBack * 86400000;
     const quota = this.getUsageQuotaConfig();
-    const { today, month } = this.getWindowUsageSummary();
+    const { hour, today, week, month } = this.getWindowUsageSummary();
+    const calcRem = (used: number, limit: number, resetAt: number) => ({
+      used,
+      limit,
+      remaining: limit > 0 ? Math.max(0, limit - used) : null,
+      percent: limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0,
+      resetAt,
+    });
+    const remaining = {
+      hourly: calcRem(hour.totalTokens, quota.hourlyTokenLimit, hour.resetAt),
+      daily: calcRem(today.totalTokens, quota.dailyTokenLimit, today.resetAt),
+      weekly: calcRem(week.totalTokens, quota.weeklyTokenLimit, week.resetAt),
+      monthly: calcRem(month.totalTokens, quota.monthlyTokenLimit, month.resetAt),
+      dailyRequests: calcRem(today.requests, quota.dailyRequestLimit, today.resetAt),
+    };
 
     const chFilter = opts?.channel && opts.channel !== 'all'
       ? (opts.channel === 'system' ? 'system' : db.normalizeAIChannel(opts.channel))
@@ -1314,8 +1371,11 @@ VÍ DỤ ĐẦU RA ĐÚNG:
 
     return {
       quota,
+      hour,
       today,
+      week,
       month,
+      remaining,
       byChannel,
       byAssistant,
       byFeature,

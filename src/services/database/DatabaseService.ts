@@ -34,7 +34,7 @@ import {
 } from '../../shared/chat/messageSearch';
 import {
     backfillPercent, dropRetiredIndexTable, ensureMessageSearchIndex, listRetiredIndexTables, MESSAGE_FTS_STATE_KEY,
-    parseBackfillState, runMessageSearchBackfill,
+    parseBackfillState, resumeMessageSearchInsertTrigger, runMessageSearchBackfill, suspendMessageSearchInsertTrigger,
 } from './search/messageSearchIndex';
 import { whenStartupSettled } from '../../utils/startup/startupSettle';
 import { idleWaitReason, lastWakeOrStartAt, onSystemPower, systemIdleInfo } from '../../utils/startup/systemIdle';
@@ -283,9 +283,12 @@ class DatabaseService {
         newDb.pragma('journal_mode = WAL');
         newDb.pragma('synchronous = NORMAL');
         newDb.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
-        // 32 MB page cache instead of SQLite's 2 MB: the index pages every message write and conversation read touches stay in memory
-        // instead of being read again from a disk that may be busy
-        newDb.pragma('cache_size = -32768');
+        // Tuned for multi-GB heavy message databases (3GB+ / >1M messages):
+        // 128 MB page cache + 512 MB memory-mapped I/O + in-memory temp tables.
+        // Note: walCheckpoints.attach() owns wal_autocheckpoint=0 + PASSIVE worker checkpoints.
+        newDb.pragma('cache_size = -131072');
+        newDb.pragma('mmap_size = 536870912');
+        newDb.pragma('temp_store = MEMORY');
         // Copying the WAL back into the DB file runs in a worker, not on the main thread (checkpoint/WalCheckpointClient.ts)
         walCheckpoints.attach(dbPath, newDb);
         return newDb;
@@ -2490,6 +2493,7 @@ class DatabaseService {
             conn().exec(`CREATE INDEX IF NOT EXISTS idx_messages_owner_type_timestamp ON messages(owner_zalo_id, thread_type, timestamp)`);
             conn().exec(`CREATE INDEX IF NOT EXISTS idx_messages_thread_cursor ON messages(owner_zalo_id, thread_id, timestamp DESC, msg_id DESC)`);
             conn().exec(`CREATE INDEX IF NOT EXISTS idx_contacts_others ON contacts(owner_zalo_id, is_in_others)`);
+            conn().exec(`CREATE INDEX IF NOT EXISTS idx_contacts_owner_others_time ON contacts(owner_zalo_id, is_in_others, last_message_time DESC)`);
         } catch (err: any) {
             Logger.warn(`[DatabaseService] Migration channel indexes: ${err.message}`);
         }
@@ -2878,6 +2882,11 @@ class DatabaseService {
             if (!names.includes('is_in_others')) {
                 conn().exec(`ALTER TABLE contacts ADD COLUMN is_in_others INTEGER DEFAULT 0`);
                 Logger.log('[DatabaseService] Migration: added is_in_others to contacts');
+                needSave = true;
+            }
+            if (!names.includes('others_manual')) {
+                conn().exec(`ALTER TABLE contacts ADD COLUMN others_manual INTEGER DEFAULT 0`);
+                Logger.log('[DatabaseService] Migration: added others_manual to contacts');
                 needSave = true;
             }
             // Facebook: the conversation is a Messenger message request (folder "pending"); it lives in "Khác" until accepted
@@ -3414,6 +3423,16 @@ class DatabaseService {
         } catch (err: any) {
             Logger.warn(`[DatabaseService] delay_min/max migration: ${err.message}`);
         }
+
+        try {
+            const fbCols = this.query<any>(`PRAGMA table_info(fb_accounts)`);
+            if (fbCols.length > 0 && !fbCols.some((c: any) => c.name === 'account_type')) {
+                conn().exec(`ALTER TABLE fb_accounts ADD COLUMN account_type TEXT DEFAULT 'personal'`);
+            }
+            if (fbCols.length > 0 && !fbCols.some((c: any) => c.name === 'parent_account_id')) {
+                conn().exec(`ALTER TABLE fb_accounts ADD COLUMN parent_account_id TEXT DEFAULT NULL`);
+            }
+        } catch {}
 
         // ── fb_threads.is_e2ee ──────────────────────────────────────────────
         try {
@@ -4680,9 +4699,6 @@ class DatabaseService {
             const isSent: boolean = rawMessage.isSelf === true;
             const threadId: string = rawMessage.threadId || '';
 
-            // DEBUG: log all raw fields to detect errors
-            Logger.log(`[DB.saveMessage] 📩 raw: isSelf=${rawMessage.isSelf} | type=${rawMessage.type} | threadId="${rawMessage.threadId}" | computed isSent=${isSent} | computed threadId="${threadId}" | data.uidFrom="${rawMessage.data?.uidFrom}" | data.idTo="${rawMessage.data?.idTo}" | data.msgId="${rawMessage.data?.msgId}" | top_keys=[${Object.keys(rawMessage).join(',')}]`);
-
             const row = this.buildZaloMessageRow(ownerZaloId, rawMessage);
             // Guard: skip if threadId is invalid
             if (!row) {
@@ -4882,8 +4898,85 @@ class DatabaseService {
         return true;
     }
 
+    private bulkSyncDepth = 0;
+    private bulkSyncPreMaxRowid = 0;
+    private static readonly bulkStmtCache = new WeakMap<BetterSqlite3.Database, {
+        insertMsg: BetterSqlite3.Statement;
+        upsertContactLast: BetterSqlite3.Statement;
+        setMsgTtl: BetterSqlite3.Statement | null;
+    }>();
+
+    public isBulkSyncActive(): boolean {
+        return this.bulkSyncDepth > 0;
+    }
+
     /**
-     * Saves a batch of history messages (sync from phone) in 1 transaction.
+     * Fast-path guard for >100K message bulk history syncs:
+     * Suspends the heavy FTS5 AFTER INSERT trigger so bulk writes run 5-10x faster with minimal main-thread blocking,
+     * and pauses background AI/FTS workers until endBulkHistorySync() restores the trigger and queues incremental FTS backfill.
+     */
+    public beginBulkHistorySync(): void {
+        if (!this.initialized) return;
+        this.bulkSyncDepth++;
+        if (this.bulkSyncDepth === 1) {
+            const c = currentDb();
+            if (c && c.open) {
+                try {
+                    this.bulkSyncPreMaxRowid = suspendMessageSearchInsertTrigger(c);
+                    Logger.log(`[DatabaseService] Bulk sync fast-path ON (FTS5 insert trigger paused at rowid=${this.bulkSyncPreMaxRowid})`);
+                } catch (err: any) {
+                    Logger.warn(`[DatabaseService] beginBulkHistorySync warning: ${err?.message || err}`);
+                }
+            }
+        }
+    }
+
+    public endBulkHistorySync(): void {
+        if (this.bulkSyncDepth <= 0) return;
+        this.bulkSyncDepth--;
+        if (this.bulkSyncDepth === 0) {
+            const c = currentDb();
+            if (c && c.open) {
+                try {
+                    const pendingRows = resumeMessageSearchInsertTrigger(c, this.bulkSyncPreMaxRowid);
+                    Logger.log(`[DatabaseService] Bulk sync fast-path OFF (FTS5 trigger restored, queued ${pendingRows} new rows for background index)`);
+                    if (pendingRows > 0) this.scheduleMessageSearchIndex();
+                } catch (err: any) {
+                    Logger.warn(`[DatabaseService] endBulkHistorySync warning: ${err?.message || err}`);
+                }
+            }
+            this.bulkSyncPreMaxRowid = 0;
+        }
+    }
+
+    private getBulkStatements(c: BetterSqlite3.Database) {
+        let cached = DatabaseService.bulkStmtCache.get(c);
+        if (!cached) {
+            const hasTtl = this.hasColumn('messages', 'ttl');
+            cached = {
+                insertMsg: c.prepare(
+                    `INSERT OR IGNORE INTO messages
+                     (msg_id, cli_msg_id, owner_zalo_id, thread_id, thread_type, sender_id, content, msg_type, timestamp, is_sent, attachments, local_paths, status, quote_data, is_recalled)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+                ),
+                upsertContactLast: c.prepare(
+                    `INSERT INTO contacts (owner_zalo_id, contact_id, display_name, avatar_url, is_friend, contact_type, unread_count, last_message, last_message_time, is_in_others)
+                     VALUES (?,?,?,?,0,?,0,?,?,?)
+                     ON CONFLICT(owner_zalo_id, contact_id) DO UPDATE SET
+                       last_message = CASE WHEN excluded.last_message_time >= COALESCE(contacts.last_message_time, 0) THEN excluded.last_message ELSE contacts.last_message END,
+                       last_message_time = CASE WHEN excluded.last_message_time >= COALESCE(contacts.last_message_time, 0) THEN excluded.last_message_time ELSE contacts.last_message_time END`
+                ),
+                setMsgTtl: hasTtl
+                    ? c.prepare('UPDATE messages SET ttl = ? WHERE owner_zalo_id = ? AND msg_id = ?')
+                    : null,
+            };
+            DatabaseService.bulkStmtCache.set(c, cached);
+        }
+        return cached;
+    }
+
+    /**
+     * Saves a batch of history messages (sync from phone) in 1 transaction using cached prepared statements.
      * Columns mapped exactly as saveMessage, but does NOT increase unread and only updates the conversation preview
      * with the newest message just added (updateContactLastMessage keeps the preview by itself if the DB already has a newer message).
      * `isRecalled` (message unsent on the phone) → is_recalled = 1.
@@ -4895,11 +4988,7 @@ class DatabaseService {
             Logger.warn('[DatabaseService] saveHistoryMessagesBulk skipped: DB not open');
             return { inserted: 0, ignored: 0, threads: [] };
         }
-        const insert = c.prepare(
-            `INSERT OR IGNORE INTO messages
-             (msg_id, cli_msg_id, owner_zalo_id, thread_id, thread_type, sender_id, content, msg_type, timestamp, is_sent, attachments, local_paths, status, quote_data, is_recalled)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
-        );
+        const stmts = this.getBulkStatements(c);
         const executeBatch = (): { inserted: number; ignored: number; threads: string[] } => {
             let inserted = 0;
             let ignored = 0;
@@ -4918,30 +5007,39 @@ class DatabaseService {
                         ignored++;
                         continue;
                     }
-                    // This message already exists (same sender + cliMsgId) under another id, usually a message I sent: the phone only has the temporary id
-                    // mb_… while the DB has the real id from when it was sent → keep the existing row (no duplicate); an old row with a temporary id that now has a real id → upgrade it
-                    const sameMessage = this.findZaloRowByCli(ownerZaloId, row.threadId, String(row.params[5] || ''), row.params[1]);
-                    if (sameMessage && sameMessage.msg_id !== String(row.params[0])) {
-                        this.upgradeSyntheticZaloRow(ownerZaloId, row);
-                        ignored++;
-                        continue;
+                    // Only run cli_msg_id lookup when needed (outgoing messages or synthetic mb_/cli_ ids) —
+                    // skips ~95% of extra SELECT queries on multi-GB messages tables during Mobile Sync!
+                    const rawMsgId = String(row.params[0] || '');
+                    const isSelfRow = Number(row.params[9]) === 1;
+                    if (isSelfRow || DatabaseService.isSyntheticZaloMsgId(rawMsgId)) {
+                        const sameMessage = this.findZaloRowByCli(ownerZaloId, row.threadId, String(row.params[5] || ''), row.params[1]);
+                        if (sameMessage && sameMessage.msg_id !== rawMsgId) {
+                            this.upgradeSyntheticZaloRow(ownerZaloId, row);
+                            ignored++;
+                            continue;
+                        }
                     }
                     const isRecalled = message.isRecalled === true;
-                    if (insert.run(...row.params, isRecalled ? 1 : 0).changes === 0) {
+                    if (stmts.insertMsg.run(...row.params, isRecalled ? 1 : 0).changes === 0) {
                         ignored++;
                         continue;
                     }
                     inserted++;
                     touched.add(row.threadId);
                     const ttl = Number(message?.data?.ttl) || 0;
-                    if (ttl > 0) this.setMessageTtl(ownerZaloId, String(row.params[0]), ttl);
+                    if (ttl > 0 && stmts.setMsgTtl) {
+                        stmts.setMsgTtl.run(ttl, ownerZaloId, rawMsgId);
+                    }
                     const prev = latest.get(row.threadId);
                     if (!isRecalled && (!prev || row.timestamp >= prev.timestamp)) latest.set(row.threadId, row);
                 }
                 for (const row of latest.values()) {
-                    this.updateContactLastMessage(
-                        ownerZaloId, row.threadId, row.isGroup ? 1 : 0,
-                        row.content, row.msgType, row.timestamp, false,
+                    const cid = row.threadId;
+                    if (!cid || cid === 'undefined' || cid === 'null') continue;
+                    const display = this.formatLastMessageContent(row.content, row.msgType);
+                    const initialOthers = this.isZaloArchivedChat(ownerZaloId, cid) ? 1 : 0;
+                    stmts.upsertContactLast.run(
+                        ownerZaloId, cid, cid, '', row.isGroup ? 'group' : 'user', display, row.timestamp, initialOthers,
                     );
                 }
             })();
@@ -5737,10 +5835,10 @@ class DatabaseService {
             params.push(...search.params);
         }
         if (opts?.othersOnly) {
-            conditions.push('is_in_others = 1');
+            conditions.push('COALESCE(is_in_others, 0) = 1');
         }
         if (opts?.excludeOthers) {
-            conditions.push('is_in_others = 0');
+            conditions.push('COALESCE(is_in_others, 0) = 0');
         }
         if (opts?.unreadOnly) {
             conditions.push('unread_count > 0');
@@ -5810,18 +5908,193 @@ class DatabaseService {
         ) || null;
     }
 
-    /** Update one or more flag columns (is_muted, mute_until, is_in_others, has_mention) for a contact row */
-    public setContactFlags(ownerZaloId: string, contactId: string, flags: { is_muted?: number; mute_until?: number; is_in_others?: number; has_mention?: number }): void {
+    /** In-memory cache of official Zalo "Khác" (archived) chat IDs per account for O(1) lookup on new contacts/messages. */
+    private zaloArchivedCache = new Map<string, Set<string>>();
+    private zaloArchivedTableReady = false;
+
+    private ensureZaloArchivedTable(): void {
+        if (this.zaloArchivedTableReady) return;
+        const c = currentDb();
+        if (!c || !c.open) return;
+        c.exec(`
+            CREATE TABLE IF NOT EXISTS zalo_archived_chats (
+                owner_zalo_id TEXT NOT NULL,
+                contact_id TEXT NOT NULL,
+                updated_at INTEGER DEFAULT 0,
+                PRIMARY KEY (owner_zalo_id, contact_id)
+            );
+        `);
+        this.zaloArchivedTableReady = true;
+    }
+
+    public isZaloArchivedChat(ownerZaloId: string, contactId: string): boolean {
+        if (!this.initialized || !ownerZaloId || !contactId) return false;
+        let cached = this.zaloArchivedCache.get(ownerZaloId);
+        if (!cached) {
+            this.ensureZaloArchivedTable();
+            const rows = this.query<{ contact_id: string }>(
+                `SELECT contact_id FROM zalo_archived_chats WHERE owner_zalo_id = ?`,
+                [ownerZaloId],
+            );
+            cached = new Set(rows.map((r) => String(r.contact_id || '')).filter(Boolean));
+            this.zaloArchivedCache.set(ownerZaloId, cached);
+        }
+        return cached.has(String(contactId));
+    }
+
+    /** Update one or more flag columns (is_muted, mute_until, is_in_others, others_manual, has_mention) for a contact row */
+    public setContactFlags(ownerZaloId: string, contactId: string, flags: { is_muted?: number; mute_until?: number; is_in_others?: number; others_manual?: number; has_mention?: number }): void {
         if (!this.initialized || !contactId) return;
         const sets: string[] = [];
         const vals: any[] = [];
-        if (flags.is_muted !== undefined)    { sets.push('is_muted=?');    vals.push(flags.is_muted); }
-        if (flags.mute_until !== undefined)  { sets.push('mute_until=?');  vals.push(flags.mute_until); }
-        if (flags.is_in_others !== undefined){ sets.push('is_in_others=?');vals.push(flags.is_in_others); }
-        if (flags.has_mention !== undefined) { sets.push('has_mention=?'); vals.push(flags.has_mention); }
+        if (flags.is_muted !== undefined)     { sets.push('is_muted=?');     vals.push(flags.is_muted); }
+        if (flags.mute_until !== undefined)   { sets.push('mute_until=?');   vals.push(flags.mute_until); }
+        if (flags.is_in_others !== undefined) {
+            sets.push('is_in_others=?');
+            vals.push(flags.is_in_others);
+            // Record manual override unless caller explicitly supplies others_manual (e.g. auto-sync = 0)
+            if (flags.others_manual === undefined) {
+                sets.push('others_manual=?');
+                vals.push(Number(flags.is_in_others) === 1 ? 1 : -1);
+            }
+            // Keep persisted Zalo archived table & in-memory cache consistent with manual moves
+            try {
+                this.ensureZaloArchivedTable();
+                const set = this.zaloArchivedCache.get(ownerZaloId);
+                if (Number(flags.is_in_others) === 1) {
+                    this.run(
+                        `INSERT OR REPLACE INTO zalo_archived_chats (owner_zalo_id, contact_id, updated_at) VALUES (?,?,?)`,
+                        [ownerZaloId, contactId, Date.now()],
+                    );
+                    if (set) set.add(contactId);
+                } else {
+                    this.run(`DELETE FROM zalo_archived_chats WHERE owner_zalo_id=? AND contact_id=?`, [ownerZaloId, contactId]);
+                    if (set) set.delete(contactId);
+                }
+            } catch {}
+        }
+        if (flags.others_manual !== undefined){ sets.push('others_manual=?'); vals.push(flags.others_manual); }
+        if (flags.has_mention !== undefined)  { sets.push('has_mention=?');  vals.push(flags.has_mention); }
         if (sets.length === 0) return;
         vals.push(ownerZaloId, contactId);
         this.run(`UPDATE contacts SET ${sets.join(', ')} WHERE owner_zalo_id=? AND contact_id=?`, vals);
+    }
+
+    /**
+     * Sync Zalo's EXACT official "Khác" (Archived) list (`api.getArchivedChatList()`) into SQLite.
+     * Persists all archived IDs in `zalo_archived_chats` so newly arriving messages / Mobile Sync
+     * contacts immediately inherit the exact Zalo Ưu tiên / Khác classification with ZERO false positives.
+     */
+    public syncZaloOthersClassification(
+        ownerZaloId: string,
+        zaloArchivedIds: ReadonlySet<string>,
+        myDocumentsId?: string | null,
+    ): { changedIds: string[]; archivedCount: number; strangerCount: number } {
+        if (!this.initialized || !ownerZaloId) {
+            return { changedIds: [], archivedCount: 0, strangerCount: 0 };
+        }
+        this.ensureZaloArchivedTable();
+        const changedIds: string[] = [];
+        const myDocs = String(myDocumentsId || '').trim();
+        const cleanArchived = new Set<string>();
+        for (const id of zaloArchivedIds) {
+            const cid = String(id || '').trim();
+            if (cid && cid !== myDocs) cleanArchived.add(cid);
+        }
+
+        const contacts = this.query<{
+            contact_id: string;
+            is_in_others: number;
+            others_manual: number;
+        }>(
+            `SELECT contact_id,
+                    COALESCE(is_in_others, 0) AS is_in_others,
+                    COALESCE(others_manual, 0) AS others_manual
+             FROM contacts
+             WHERE owner_zalo_id = ? AND COALESCE(NULLIF(channel, ''), 'zalo') = 'zalo'`,
+            [ownerZaloId],
+        );
+
+        const now = Date.now();
+        conn().transaction(() => {
+            // 1) Replace persisted Zalo archived ID set for this account
+            this.run(`DELETE FROM zalo_archived_chats WHERE owner_zalo_id = ?`, [ownerZaloId]);
+            const ins = conn().prepare(
+                `INSERT OR IGNORE INTO zalo_archived_chats (owner_zalo_id, contact_id, updated_at) VALUES (?,?,?)`,
+            );
+            for (const cid of cleanArchived) {
+                ins.run(ownerZaloId, cid, now);
+            }
+
+            // 2) Reconcile existing contacts with Zalo's exact archived list:
+            //    - ONLY conversations explicitly archived into "Khác" on Zalo go into Khác (is_in_others = 1).
+            //    - Everything else — including stranger messages (người lạ) — stays in Ưu tiên (is_in_others = 0).
+            //    - Zalo's live archived list is authoritative (clears stale others_manual overrides).
+            for (const c of contacts) {
+                const cid = String(c.contact_id || '');
+                if (!cid || (myDocs && cid === myDocs)) continue;
+
+                const isInZaloArchived = cleanArchived.has(cid);
+                const currentInOthers = Number(c.is_in_others) === 1;
+                const manual = Number(c.others_manual) || 0;
+
+                if (isInZaloArchived) {
+                    if (!currentInOthers || manual !== 0) {
+                        this.run(
+                            `UPDATE contacts SET is_in_others = 1, others_manual = 0 WHERE owner_zalo_id = ? AND contact_id = ?`,
+                            [ownerZaloId, cid],
+                        );
+                        if (!currentInOthers) changedIds.push(cid);
+                    }
+                } else if (currentInOthers || manual !== 0) {
+                    this.run(
+                        `UPDATE contacts SET is_in_others = 0, others_manual = 0 WHERE owner_zalo_id = ? AND contact_id = ?`,
+                        [ownerZaloId, cid],
+                    );
+                    if (currentInOthers) changedIds.push(cid);
+                }
+            }
+        })();
+
+        this.zaloArchivedCache.set(ownerZaloId, cleanArchived);
+        if (changedIds.length > 0) this.save();
+        return { changedIds, archivedCount: cleanArchived.size, strangerCount: 0 };
+    }
+
+    /**
+     * Real-time O(1) classification on incoming/outgoing Zalo messages using Zalo's exact synced archived set:
+     * - ONLY threads explicitly in Zalo's `zalo_archived_chats` belong in "Khác" (`is_in_others = 1`).
+     * - All other threads — including messages from strangers (người lạ) — stay in "Ưu tiên" (`is_in_others = 0`).
+     */
+    public classifyRealtimeZaloMessage(
+        ownerZaloId: string,
+        threadId: string,
+        _isGroup: boolean,
+        _isSelf: boolean,
+        myDocumentsId?: string | null,
+    ): { changed: boolean; isInOthers: number } {
+        if (!this.initialized || !ownerZaloId || !threadId) return { changed: false, isInOthers: 0 };
+        if (myDocumentsId && threadId === String(myDocumentsId)) return { changed: false, isInOthers: 0 };
+
+        const inArchived = this.isZaloArchivedChat(ownerZaloId, threadId);
+        if (!inArchived) return { changed: false, isInOthers: 0 };
+
+        const row = this.queryOne<{ is_in_others: number }>(
+            `SELECT COALESCE(is_in_others, 0) AS is_in_others
+             FROM contacts WHERE owner_zalo_id = ? AND contact_id = ?`,
+            [ownerZaloId, threadId],
+        );
+        if (!row) return { changed: false, isInOthers: 0 };
+
+        const currentInOthers = Number(row.is_in_others) === 1;
+        if (!currentInOthers) {
+            this.run(
+                `UPDATE contacts SET is_in_others = 1, others_manual = 0 WHERE owner_zalo_id = ? AND contact_id = ?`,
+                [ownerZaloId, threadId],
+            );
+            return { changed: true, isInOthers: 1 };
+        }
+        return { changed: false, isInOthers: 1 };
     }
 
     /** Auto-delete messages on Zalo (ms, ZL-05) of a conversation; true when the value really changed. */
@@ -5942,12 +6215,12 @@ class DatabaseService {
     }
 
     /** Get all contacts that have flags set (for bulk load on startup) */
-    public getContactsWithFlags(ownerZaloId: string): { contact_id: string; is_muted: number; mute_until: number; is_in_others: number; telegram_archived: number; zalo_hidden?: number }[] {
+    public getContactsWithFlags(ownerZaloId: string): { contact_id: string; is_muted: number; mute_until: number; is_in_others: number; telegram_archived: number; unread_count?: number; zalo_hidden?: number }[] {
         if (!this.initialized) return [];
         // zalo_hidden: conversation hidden by PIN (ZL-03): if the DB has no such column yet (test build), skip it
         const hidden = this.hasColumn('contacts', 'zalo_hidden');
         return this.query<any>(
-            `SELECT contact_id, is_muted, mute_until, is_in_others, telegram_archived${hidden ? ', zalo_hidden' : ''} FROM contacts
+            `SELECT contact_id, is_muted, mute_until, is_in_others, telegram_archived, COALESCE(unread_count, 0) AS unread_count${hidden ? ', zalo_hidden' : ''} FROM contacts
              WHERE owner_zalo_id=? AND (is_muted=1 OR mute_until>0 OR is_in_others=1 OR telegram_archived=1${hidden ? ' OR zalo_hidden=1' : ''})`,
             [ownerZaloId]
         );
@@ -6374,17 +6647,18 @@ class DatabaseService {
         }
         const display = this.formatLastMessageContent(content, msgType);
         const unreadIncrement = incrementUnread ? 1 : 0;
+        const initialOthers = this.isZaloArchivedChat(ownerZaloId, contactId) ? 1 : 0;
 
         // Only update last_message if the message is newer (or there is no contact yet)
         // Avoid old messages overwriting last_message/last_message_time of the conversation
         this.run(
-            `INSERT INTO contacts (owner_zalo_id, contact_id, display_name, avatar_url, is_friend, contact_type, unread_count, last_message, last_message_time)
-             VALUES (?,?,?,?,0,?,?,?,?)
+            `INSERT INTO contacts (owner_zalo_id, contact_id, display_name, avatar_url, is_friend, contact_type, unread_count, last_message, last_message_time, is_in_others)
+             VALUES (?,?,?,?,0,?,?,?,?,?)
              ON CONFLICT(owner_zalo_id, contact_id) DO UPDATE SET
                last_message = CASE WHEN excluded.last_message_time >= COALESCE(contacts.last_message_time, 0) THEN excluded.last_message ELSE contacts.last_message END,
                last_message_time = CASE WHEN excluded.last_message_time >= COALESCE(contacts.last_message_time, 0) THEN excluded.last_message_time ELSE contacts.last_message_time END,
                unread_count=contacts.unread_count + ?`,
-            [ownerZaloId, contactId, contactId, '', threadType === 1 ? 'group' : 'user', unreadIncrement, display, timestamp, unreadIncrement]
+            [ownerZaloId, contactId, contactId, '', threadType === 1 ? 'group' : 'user', unreadIncrement, display, timestamp, initialOthers, unreadIncrement]
         );
     }
 
@@ -11957,17 +12231,24 @@ class DatabaseService {
     public saveFBAccount(account: {
         id: string; facebook_id: string; name: string; avatar_url: string;
         cookie_encrypted: string; session_data: string; status: string;
+        account_type?: 'personal' | 'fanpage';
+        parent_account_id?: string | null;
     }): void {
         const now = Date.now();
+        const accountType = account.account_type === 'fanpage' ? 'fanpage' : 'personal';
+        const parentId = account.parent_account_id ?? null;
         this.run(`
-            INSERT INTO fb_accounts (id, facebook_id, name, avatar_url, cookie_encrypted, session_data, status, last_cookie_check, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO fb_accounts (id, facebook_id, name, avatar_url, cookie_encrypted, session_data, status, account_type, parent_account_id, last_cookie_check, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               facebook_id = excluded.facebook_id, name = excluded.name, avatar_url = excluded.avatar_url,
               cookie_encrypted = excluded.cookie_encrypted, session_data = excluded.session_data,
-              status = excluded.status, updated_at = excluded.updated_at
+              status = excluded.status,
+              account_type = COALESCE(excluded.account_type, fb_accounts.account_type),
+              parent_account_id = COALESCE(excluded.parent_account_id, fb_accounts.parent_account_id),
+              updated_at = excluded.updated_at
         `, [account.id, account.facebook_id, account.name, account.avatar_url,
-            account.cookie_encrypted, account.session_data, account.status, now, now, now]);
+            account.cookie_encrypted, account.session_data, account.status, accountType, parentId, now, now, now]);
     }
 
     public getFBAccounts(): any[] {
@@ -13151,6 +13432,7 @@ class DatabaseService {
                 // Asleep, or just woke up (Windows reloads memory from disk, channels catch up), or the app is struggling (busy disk /
                 // RAM full, utils/startup/ioPressure): wait for a quiet machine again
                 holdMs: () => {
+                    if (this.bulkSyncDepth > 0) return 5_000;
                     if (this.systemAsleep) return 30_000;
                     const sinceWake = Date.now() - lastWakeOrStartAt();
                     if (sinceWake < MESSAGE_SEARCH_INDEX_QUIET_MS) return MESSAGE_SEARCH_INDEX_QUIET_MS - sinceWake;

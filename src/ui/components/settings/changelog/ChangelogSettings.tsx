@@ -20,6 +20,44 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.2.2',
+    date: '12/2026',
+    type: 'patch',
+    highlights: [
+      tr('**Phân loại chuẩn Zalo PC (Ưu tiên / Khác) & Telegram (Cá nhân / Nhóm)**: Mục **Khác** trên Zalo chỉ chứa đúng các hội thoại bạn đã ẩn vào Khác trên Zalo (tin từ người lạ luôn ở **Ưu tiên**); trên **Telegram** bổ sung tab **Cá nhân** & **Nhóm** tách biệt hoàn toàn.'),
+      tr('**Facebook Cá nhân & Fanpage hỗ trợ tin nhắn mã hoá E2EE**: Bổ sung tab **Kết nối Fanpage** (tự quét danh sách Fanpage từ tài khoản Facebook cá nhân hoặc nhập Page ID + Cookie `i_user`), hỗ trợ đầy đủ Messenger & cầu nối mã hoá E2EE cho cả Facebook cá nhân lẫn Fanpage.'),
+      tr('**AI Tự học đa luồng (8 luồng) áp dụng cho TẤT CẢ các kênh + Log & Quota Giờ/Tuần**: AI tự động học ngầm xuyên suốt **Zalo, Telegram, Facebook Cá nhân (E2EE) & Fanpage**, hiển thị **Log trực tiếp AI đang học hội thoại nào, tiến độ %, số Token còn lại và Quota theo Giờ (1H) / Ngày (24H) / Tuần (7 ngày) / Tháng**.'),
+      tr('**Tăng tốc vượt trội đồng bộ >100.000 tin nhắn & tối ưu SQLite chống lag**: Tạm tắt trigger FTS5 khi nạp hàng loạt (nhanh hơn 5–10 lần, tự lập chỉ mục ngầm phần tin mới), pipeline tải song song giải mã (`100 ID × 6 luồng`) & ghi từng lát 500 tin (~5ms), tối ưu mượt mà ngay cả khi chạy nhiều tài khoản cùng lúc.'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('Thêm tab **Ưu tiên** | **Khác** chuẩn Zalo PC (tin người lạ luôn ở Ưu tiên, đồng bộ 2 chiều `getArchivedChatList` / `updateArchivedChatList`) và thêm tab **Cá nhân** | **Nhóm** cho **Telegram** (cùng bộ lọc nhanh Cá nhân / Nhóm trong menu `⋮`).'),
+          tr('Bổ sung **Kết nối Facebook Fanpage** trong cửa sổ Thêm tài khoản (`Facebook Cá nhân / Fanpage · E2EE`): tự quét Fanpage quản trị từ tài khoản cá nhân hoặc kết nối qua Page ID / Cookie `i_user`, giữ nguyên cookie `i_user` cho cầu nối E2EE/LightSpeed.'),
+          tr('Bổ sung **Quota AI theo Giờ (1H) & Tuần (7 ngày)**, hiển thị rõ **Số Token còn lại**, giờ reset quota và **Lịch sử Log trực tiếp AI đang học hội thoại nào / tiến độ %** trong Zago AI Hub.'),
+          tr('Mở rộng **AI Tự học đa luồng (8 luồng song song)** cho toàn bộ kênh **Zalo, Telegram, Facebook Cá nhân E2EE & Fanpage** (đọc cả bảng `messages` lẫn `fb_messages`, tách biệt tri thức theo từng kênh).'),
+        ],
+      },
+      {
+        category: 'improved',
+        items: [
+          tr('Tối ưu pipeline đồng bộ Mobile Sync v2: lô 30 hội thoại, giải mã `decryptGlobalID` song song 6 luồng × 100 ID, vừa tải từ điện thoại vừa giải mã & ghi SQLite song song.'),
+          tr('Tăng tốc SQLite cho CSDL nhiều GB (>1 triệu tin): tạm tắt trigger FTS5 khi sync hàng loạt + lập chỉ mục bù phần tin mới, cache Prepared Statement trên cả luồng chính lẫn read worker, `cache_size` 128 MB / `mmap_size` 512 MB và chỉ mục `idx_contacts_owner_others_time`.'),
+          tr('Tối ưu cho nhiều tài khoản & tin nhắn dội liên tục: bỏ tự tải ảnh/video nền cho nhóm tắt tiếng hoặc mục Khác, gom render nền 100ms, hoàn thiện đồng bộ bộ thư viện icon `lucide-react`.'),
+        ],
+      },
+      {
+        category: 'fixed',
+        items: [
+          tr('Sửa triệt để lỗi nhận nhầm hội thoại sang mục **Khác** và lỗi các nhóm đã ẩn ở Khác trên Zalo vẫn nhảy vào **Ưu tiên**; đảm bảo tin nhắn từ **người lạ** luôn hiển thị ở **Ưu tiên**.'),
+          tr('Sửa lỗi AI chưa tự quét được tin nhắn Facebook nằm trong `fb_messages` (bao gồm tin E2EE và Fanpage).'),
+          tr('Sửa lỗi đơ giao diện khi đồng bộ hơn 100.000 tin nhắn nhờ chia nhỏ giao dịch 500 tin kết hợp nhả event loop chuẩn.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.2.1',
     date: '12/2026',
     type: 'patch',
