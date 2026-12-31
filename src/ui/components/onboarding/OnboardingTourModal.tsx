@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useAppStore } from '@/store/app/appStore';
+import { GoTekBrandBadge } from '@/components/common/branding/GoTekBrandBadge';
 import {
     ArrowLeftIcon,
     ArrowRightIcon,
@@ -303,6 +304,7 @@ export default function OnboardingTourModal() {
                     </label>
 
                     <div className="flex items-center gap-2">
+                        <GoTekBrandBadge variant="inline" className="hidden sm:inline-flex mr-1" />
                         <button
                             type="button"
                             onClick={() => closeTour(true)}

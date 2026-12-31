@@ -9,7 +9,7 @@ import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
 
 const NINE_ROUTER_DASHBOARD_URL = 'http://localhost:20128';
-const NINE_ROUTER_ISSUE_URL = 'https://gonetwork.vn/lien-he/';
+const NINE_ROUTER_ISSUE_URL = 'https://gotek.asia';
 
 /**
  * Opens another page of the app like the "Tất cả tính năng" (All features) panel: changes the view, then tells the target page to open the right tab.

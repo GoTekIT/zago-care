@@ -7,6 +7,7 @@
  * the button pulses, the open conversation shows what it saved, and a toast reports the missed messages it found.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MessageCircle, RotateCcw } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import ipc from '@/lib/ipc';
 import { reloadAccountContacts } from '@/lib/chat/conversations/accountContacts';
@@ -73,12 +74,7 @@ async function reloadAfterSync(accountId: string) {
 }
 
 function MessengerGlyph({ className = '' }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden>
-      <path d="M12 3C7 3 3 6.7 3 11.3c0 2.6 1.3 4.9 3.3 6.4V21l3-1.7c.9.3 1.8.4 2.7.4 5 0 9-3.7 9-8.4S17 3 12 3z" />
-      <path d="m7.5 13.5 3-3.2 2.2 2.2 3.8-3.5-3 3.2-2.2-2.2z" />
-    </svg>
-  );
+  return <MessageCircle className={className} aria-hidden />;
 }
 
 export default function FacebookSyncButton() {
@@ -243,10 +239,7 @@ export default function FacebookSyncButton() {
           : tr('Đồng bộ tin nhắn Facebook')}
         aria-label={tr('Đồng bộ tin nhắn Facebook')}
       >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-          <polyline points="1 4 1 10 7 10" />
-          <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
-        </svg>
+        <RotateCcw className="w-3.5 h-3.5" aria-hidden />
         {runningAccount && <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-blue-400 animate-pulse" />}
       </button>
 

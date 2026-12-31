@@ -1,8 +1,29 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  Bell,
+  BookOpen,
+  Bug,
+  Coffee,
+  Copy,
+  Download,
+  Globe,
+  LayoutGrid,
+  Lock,
+  MessageCircle,
+  Minus,
+  Moon,
+  MoreHorizontal,
+  RotateCcw,
+  Square,
+  Sun,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import ipc from '@/lib/ipc';
 import { DataAccessor, isReadFailure } from '@/lib/data/DataAccessor';
+import { GoTekBrandBadge } from '@/components/common/branding/GoTekBrandBadge';
 
-const SUPPORT_GITHUB_URL = 'https://gonetwork.vn';
+const SUPPORT_GITHUB_URL = 'https://gotek.asia';
 import { useAppStore, FONT_SCALE_MIN, FONT_SCALE_MAX, FONT_SCALE_STEP } from '@/store/app/appStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useAccountStore } from '@/store/accounts/accountStore';
@@ -589,6 +610,7 @@ export default function TopBar() {
       <div className="flex items-center gap-2 px-3" style={{ WebkitAppRegion: 'no-drag', paddingLeft: isMac ? 72 : 12 } as any}>
         <span className="text-blue-400 font-bold text-sm">Zago Care</span>
         <span className="text-muted-foreground text-xs">v{APP_VERSION}</span>
+        <GoTekBrandBadge variant="inline" />
         {updateInfo && (updateStatus === 'available' || updateStatus === 'downloading' || updateStatus === 'downloaded') && (
           <button onClick={openUpdatePopup}
             className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors ${
@@ -603,7 +625,7 @@ export default function TopBar() {
               : updateStatus === 'downloading'
               ? tr('Đang tải v{{version}}...', { version: updateInfo.version })
               : tr('Có bản mới v{{version}} - nhấn để cập nhật', { version: updateInfo.version })}>
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M12 2v13M5 12l7 7 7-7"/><line x1="3" y1="22" x2="21" y2="22"/></svg>
+            <Download className="w-2.5 h-2.5" />
             {updateStatus === 'downloaded' ? tr('Sẵn sàng v{{version}}', { version: updateInfo.version }) : tr('New v{{version}}', { version: updateInfo.version })}
           </button>
         )}
@@ -653,15 +675,7 @@ export default function TopBar() {
                   <span className="w-3 h-3 border-2 border-border-strong border-t-gray-300 rounded-full animate-spin" />
                 ) : (
                   <>
-                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0">
-                      <line x1="1" y1="1" x2="23" y2="23" />
-                      <path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55" />
-                      <path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39" />
-                      <path d="M10.71 5.05A16 16 0 0 1 22.56 9" />
-                      <path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88" />
-                      <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
-                      <line x1="12" y1="20" x2="12.01" y2="20" />
-                    </svg>
+                    <WifiOff className="w-2.5 h-2.5 flex-shrink-0" />
                     <span>{tr('Ngắt kết nối')}</span>
                   </>
                 )}
@@ -822,10 +836,7 @@ export default function TopBar() {
             {resyncing ? (
               <Spinner size={3} />
             ) : (
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="1 4 1 10 7 10"/>
-                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
-              </svg>
+              <RotateCcw className="w-3.5 h-3.5" />
             )}
           </button>
         )}
@@ -842,12 +853,7 @@ export default function TopBar() {
           aria-label={tr('Tất cả tính năng')}
           aria-expanded={featurePanelOpen}
         >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="3" y="3" width="7" height="7" rx="1" />
-            <rect x="14" y="3" width="7" height="7" rx="1" />
-            <rect x="3" y="14" width="7" height="7" rx="1" />
-            <rect x="14" y="14" width="7" height="7" rx="1" />
-          </svg>
+          <LayoutGrid className="w-[15px] h-[15px]" />
         </button>
 
         {/* Update: now handled by badge next to version + UpdateNotification popup */}
@@ -895,10 +901,7 @@ export default function TopBar() {
                 {inAppNotifyAllOff && !nextReminder ? (
                   <BellOffIcon className="w-3.5 h-3.5" />
                 ) : (
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-                    <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-                  </svg>
+                  <Bell className="w-3.5 h-3.5" />
                 )}
               </span>
               {erpPerms.can('erp.access') && unreadCount > 0 && (
@@ -946,23 +949,7 @@ export default function TopBar() {
           className="w-9 h-9 flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
           title={theme === 'dark' ? tr('Chuyển sang giao diện sáng') : tr('Chuyển sang giao diện tối')}
         >
-          {theme === 'dark' ? (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="12" cy="12" r="5"/>
-              <line x1="12" y1="1" x2="12" y2="3"/>
-              <line x1="12" y1="21" x2="12" y2="23"/>
-              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/>
-              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
-              <line x1="1" y1="12" x2="3" y2="12"/>
-              <line x1="21" y1="12" x2="23" y2="12"/>
-              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/>
-              <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
-            </svg>
-          ) : (
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-            </svg>
-          )}
+          {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
         </button>
 
         {/* Lock screen button - only visible when lock screen is enabled */}
@@ -972,10 +959,7 @@ export default function TopBar() {
             className="w-9 h-9 flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-amber-400 transition-colors"
             title={tr('Khoá ứng dụng (Ctrl+Shift+L)')}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-              <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-            </svg>
+            <Lock className="w-3.5 h-3.5" />
           </button>
         )}
 
@@ -983,13 +967,9 @@ export default function TopBar() {
         <button
           onClick={() => ipc.shell?.openExternal(SUPPORT_GITHUB_URL)}
           className="w-9 h-9 flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-primary transition-colors relative"
-          title={tr('Trang chủ Go Media Vietnam (gonetwork.vn)')}
+          title={tr('Đơn vị phát triển: GoTek (gotek.asia)')}
         >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="12" cy="12" r="10"/>
-            <path d="M2 12h20"/>
-            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
-          </svg>
+          <Globe className="w-[15px] h-[15px]" />
         </button>
 
         {/* ── More dropdown (guide + bug report + font size) ── */}
@@ -1004,11 +984,7 @@ export default function TopBar() {
             {hasNewAffiliate && (
               <span className="absolute top-1 right-1 w-2 h-2 bg-red-500 rounded-full animate-pulse z-10" />
             )}
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="12" cy="12" r="1.5"/>
-              <circle cx="5" cy="12" r="1.5"/>
-              <circle cx="19" cy="12" r="1.5"/>
-            </svg>
+            <MoreHorizontal className="w-4 h-4" />
           </button>
 
           {moreOpen && (
@@ -1055,10 +1031,7 @@ export default function TopBar() {
                 }}
                 className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-foreground/80 hover:bg-muted hover:text-blue-400 transition-colors text-left"
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0">
-                  <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
-                  <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
-                </svg>
+                <BookOpen className="w-3.5 h-3.5 flex-shrink-0" />
                 <div>
                   <p className="text-xs font-medium">{tr('Hướng dẫn sử dụng')}</p>
                   <p className="text-[10px] text-muted-foreground">{tr('Tính năng & thao tác cơ bản')}</p>
@@ -1073,11 +1046,7 @@ export default function TopBar() {
                 }}
                 className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-foreground/80 hover:bg-muted hover:text-red-400 transition-colors text-left border-t border-border/50"
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0">
-                  <path d="M8 2l1.88 1.88M14.12 3.88L16 2M9 7.13v-1a3.003 3.003 0 1 1 6 0v1"/>
-                  <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6z"/>
-                  <path d="M12 20v-9M6.53 9C4.6 8.8 3 7.1 3 5M6 13H2M6 17H2M18 13h4M17.47 9c1.93-.2 3.53-1.9 3.53-4M18 17h4"/>
-                </svg>
+                <Bug className="w-3.5 h-3.5 flex-shrink-0" />
                 <div>
                   <p className="text-xs font-medium">{tr('Báo lỗi')}</p>
                   <p className="text-[10px] text-muted-foreground">{tr('Gửi phản hồi & báo cáo lỗi')}</p>
@@ -1092,16 +1061,14 @@ export default function TopBar() {
                 }}
                 className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-foreground/80 hover:bg-muted hover:text-blue-400 transition-colors text-left"
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0">
-                  <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
-                </svg>
+                <MessageCircle className="w-3.5 h-3.5 flex-shrink-0" />
                 <div>
-                  <p className="text-xs font-medium">{tr('Hỗ trợ')}</p>
-                  <p className="text-[10px] text-muted-foreground">{tr('Liên hệ Facebook khi gặp vấn đề')}</p>
+                  <p className="text-xs font-medium">{tr('Hỗ trợ GoTek')}</p>
+                  <p className="text-[10px] text-muted-foreground">{tr('Trang chủ & hỗ trợ tại gotek.asia')}</p>
                 </div>
               </button>
 
-              {/* Donate Coffee */}
+              {/* Contact / Services */}
               <button
                 onClick={() => {
                   setMoreOpen(false);
@@ -1110,18 +1077,16 @@ export default function TopBar() {
                 }}
                 className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-foreground/80 hover:bg-muted hover:text-amber-400 transition-colors text-left border-t border-border/50"
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0">
-                  <path d="M18 8h1a4 4 0 0 1 0 8h-1"/>
-                  <path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/>
-                  <line x1="6" y1="1" x2="6" y2="4"/>
-                  <line x1="10" y1="1" x2="10" y2="4"/>
-                  <line x1="14" y1="1" x2="14" y2="4"/>
-                </svg>
+                <Coffee className="w-3.5 h-3.5 flex-shrink-0" />
                 <div>
-                  <p className="text-xs font-medium">{tr('Donate Coffee')}</p>
-                  <p className="text-[10px] text-muted-foreground">{tr('Các bạn thấy hữu ích có thể ủng hộ dự án nhé!')}</p>
+                  <p className="text-xs font-medium">{tr('Về đơn vị phát triển')}</p>
+                  <p className="text-[10px] text-muted-foreground">{tr('Giải pháp & hỗ trợ từ đội ngũ GoTek')}</p>
                 </div>
               </button>
+
+              <div className="p-2.5 border-t border-border bg-muted/20">
+                <GoTekBrandBadge variant="compact" />
+              </div>
             </div>
           )}
         </div>
@@ -1133,9 +1098,7 @@ export default function TopBar() {
               className="w-9 h-9 flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
               title={tr('Thu nhỏ')}
             >
-              <svg width="10" height="1" viewBox="0 0 10 1" fill="currentColor">
-                <rect width="10" height="1" />
-              </svg>
+              <Minus className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={() => {
@@ -1145,26 +1108,14 @@ export default function TopBar() {
               className="w-9 h-9 flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
               title={isMaximized ? tr('Phục hồi') : tr('Phóng to')}
             >
-              {isMaximized ? (
-                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1">
-                  <rect x="2" y="0" width="8" height="8" />
-                  <rect x="0" y="2" width="8" height="8" fill="none" />
-                </svg>
-              ) : (
-                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1">
-                  <rect x="0" y="0" width="10" height="10" />
-                </svg>
-              )}
+              {isMaximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
             </button>
             <button
               onClick={() => ipc.window?.close()}
               className="w-9 h-9 flex items-center justify-center text-muted-foreground hover:bg-red-600 hover:text-white transition-colors"
               title={tr('Đóng')}
             >
-              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.2">
-                <line x1="0" y1="0" x2="10" y2="10" />
-                <line x1="10" y1="0" x2="0" y2="10" />
-              </svg>
+              <X className="w-3.5 h-3.5" />
             </button>
           </>
         )}

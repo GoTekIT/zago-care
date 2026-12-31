@@ -7,6 +7,7 @@ import {
   SmartphoneIcon, SparklesIcon, StoreIcon, TargetIcon, TerminalIcon, UsersIcon,
 } from '@/components/common/icons';
 import { Badge, BulletList, Card, SectionTitle } from './introUi';
+import { GoTekBrandBadge } from '@/components/common/branding/GoTekBrandBadge';
 import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
 
@@ -26,7 +27,7 @@ const TARGET_USERS: InfoItem[] = [
   { icon: <UsersIcon className="w-5 h-5" />, title: tr('Đội nhóm bán hàng nhiều người'), desc: tr('Boss cấp tài khoản nhân viên, giao từng tài khoản chat và phân quyền từng module; nhân viên kết nối qua mạng LAN hoặc Internet, Boss theo dõi hiệu suất từng người.') },
   { icon: <BriefcaseIcon className="w-5 h-5" />, title: tr('Đại lý / Nhà phân phối'), desc: tr('Gửi bảng giá, sản phẩm mới cho mạng lưới đại lý bằng chiến dịch hoặc workflow; phân nhóm đại lý theo khu vực bằng nhãn.') },
   { icon: <SmartphoneIcon className="w-5 h-5" />, title: tr('Content Creator / KOC / KOL'), desc: tr('Gom tin nhắn từ người theo dõi về một chỗ, dùng AI trả lời câu hỏi thường gặp 24/7, chăm sóc người theo dõi thành khách mua hàng.') },
-  { icon: <TerminalIcon className="w-5 h-5" />, title: tr('Đội kỹ thuật / Tích hợp hệ thống'), desc: tr('Nối Zalo, Facebook, Telegram vào website, n8n hay phần mềm riêng qua Public API, webhook hoặc ứng dụng tự viết chạy ngay trong Deplao.') },
+  { icon: <TerminalIcon className="w-5 h-5" />, title: tr('Đội kỹ thuật / Tích hợp hệ thống'), desc: tr('Nối Zalo, Facebook, Telegram vào website, n8n hay phần mềm riêng qua Public API, webhook hoặc ứng dụng tự viết chạy ngay trong Zago Care.') },
 ];
 
 // From the README "✨ Điểm nổi bật" (Highlights)
@@ -64,10 +65,12 @@ export function OverviewPanel() {
             <Badge text={tr('Desktop App')} color="bg-primary/15 text-primary" />
             <Badge text="Windows · macOS (Intel & M+)" color="bg-muted text-muted-foreground" />
             <Badge text={tr('Dữ liệu lưu trên máy bạn')} color="bg-success/15 text-success" />
-            <Badge text="Go Media Vietnam" color="bg-muted text-muted-foreground" />
+            <Badge text="GoTek · gotek.asia" color="bg-primary/10 text-primary" />
           </div>
         </div>
       </div>
+
+      <GoTekBrandBadge variant="card" />
 
       <Card>
         <SectionTitle>{trx('<0/> Ứng dụng được xây dựng cho ai?', { 0: <TargetIcon className="w-4 h-4 inline" /> })}</SectionTitle>

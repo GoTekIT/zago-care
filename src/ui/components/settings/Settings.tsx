@@ -33,6 +33,7 @@ import AutoLaunchSettings from './notifications/AutoLaunchSettings';
 import LarkAlertsSettings from './notifications/LarkAlertsSettings';
 import LogViewer from './logs/LogViewer';
 import OperationsSuitePanel from '@/components/operations/OperationsSuitePanel';
+import { GoTekBrandBadge } from '@/components/common/branding/GoTekBrandBadge';
 import CloudSettings, { type CloudSection } from './cloud/CloudSettings';
 import CloudMediaSummary from './cloud/CloudMediaSummary';
 import { toCloudSection } from './cloud/cloudUi';
@@ -296,6 +297,9 @@ export default function Settings() {
             })}
           </div>
         ))}
+        <div className="mt-auto px-3 pt-5">
+          <GoTekBrandBadge variant="compact" />
+        </div>
       </nav>
 
       {/* ─── Trang ─── */}

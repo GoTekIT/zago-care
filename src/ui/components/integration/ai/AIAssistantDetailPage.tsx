@@ -4,6 +4,7 @@
  * Layout: settings on the left, chat preview on the right.
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { ArrowLeft, Send } from 'lucide-react';
 import DataAccessor from '@/lib/data/DataAccessor';
 import ipc from '@/lib/ipc';
 import { useAppStore } from '@/store/app/appStore';
@@ -699,9 +700,7 @@ export default function AIAssistantDetailPage({ assistantId, onBack }: Props) {
       {/* Header */}
       <div className="px-6 py-3 border-b border-border flex-shrink-0 flex items-center gap-3">
         <button onClick={onBack} className="text-muted-foreground hover:text-foreground transition-colors">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <path d="M19 12H5M12 19l-7-7 7-7"/>
-          </svg>
+          <ArrowLeft className="w-5 h-5" />
         </button>
         <div className={`w-9 h-9 rounded-lg ${currentPlatform.color} flex items-center justify-center text-lg text-white-important`}>
           {currentPlatform.icon}
@@ -1312,9 +1311,7 @@ export default function AIAssistantDetailPage({ assistantId, onBack }: Props) {
                 />
                 <button onClick={handleChatSend} disabled={chatLoading || !chatInput.trim()}
                   className="w-7 h-7 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 flex items-center justify-center text-white transition-colors flex-shrink-0">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
-                  </svg>
+                  <Send className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>

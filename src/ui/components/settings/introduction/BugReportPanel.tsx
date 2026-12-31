@@ -3,6 +3,7 @@ import ipc from '@/lib/ipc';
 import { ActivityIcon, AlertIcon, BookIcon, BugIcon, CheckIcon, ClipboardListIcon, CloseIcon, EditIcon, LightningIcon, LinkIcon, SearchIcon, StarIcon, UsersIcon, WifiIcon } from '@/components/common/icons';
 import { BulletList, Card, SectionTitle, StepList } from './introUi';
 import { SupportReportForm } from '@/components/common/support/SupportReportForm';
+import { GoTekBrandBadge } from '@/components/common/branding/GoTekBrandBadge';
 import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
 
@@ -27,20 +28,7 @@ export function BugReportPanel() {
         <SupportReportForm />
       </Card>
 
-      <div className="flex justify-center gap-2">
-        <button
-          onClick={() => ipc.shell?.openExternal('https://gonetwork.vn/lien-he/')}
-          className="px-4 py-2 bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-medium rounded-lg transition-colors"
-        >
-          {tr('Gửi yêu cầu hỗ trợ tại gonetwork.vn →')}
-        </button>
-        <button
-          onClick={() => ipc.shell?.openExternal('mailto:info@gonetwork.vn')}
-          className="px-4 py-2 bg-muted hover:bg-accent text-foreground text-xs font-medium rounded-lg transition-colors"
-        >
-          {tr('Email: info@gonetwork.vn')}
-        </button>
-      </div>
+      <GoTekBrandBadge variant="card" />
 
       <Card>
         <SectionTitle>{trx('<0/> Quy trình báo lỗi - 5 bước', { 0: <EditIcon className="w-4 h-4 inline" /> })}</SectionTitle>

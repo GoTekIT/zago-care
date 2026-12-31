@@ -2,18 +2,21 @@ import React from 'react';
 import ipc from '@/lib/ipc';
 import { BotIcon, ChartIcon, FolderIcon, GlobeIcon, MailIcon, PhoneIcon, PluginIcon, SmartphoneIcon, WrenchIcon } from '@/components/common/icons';
 import { Card, Paragraph, SectionTitle } from './introUi';
+import { GoTekBrandBadge } from '@/components/common/branding/GoTekBrandBadge';
 import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
 
 export function DonateCoffeePanel() {
   return (
     <div className="space-y-4">
+      <GoTekBrandBadge variant="card" />
+
       <div className="flex items-start gap-3">
         <span className="text-3xl leading-none text-primary"><GlobeIcon className="w-8 h-8" /></span>
         <div>
-          <h3 className="text-foreground font-bold text-base">{tr('Liên hệ & Hỗ trợ — Go Media Vietnam')}</h3>
+          <h3 className="text-foreground font-bold text-base">{tr('Liên hệ & Hỗ trợ — GoTek')}</h3>
           <p className="text-muted-foreground text-xs mt-0.5 leading-relaxed">
-            {trx('<0>Zago Care</0> được phát triển và vận hành bởi <1>Go Media Vietnam</1> — nền tảng quản lý bán hàng, chăm sóc khách hàng và tự động hoá đa kênh (Zalo, Facebook Messenger, Telegram) tập trung cho cá nhân và doanh nghiệp.', { 0: <strong className="text-foreground" />, 1: <strong className="text-primary" /> })}
+            {trx('<0>Zago Care</0> được phát triển và vận hành bởi <1>GoTek</1> — nền tảng quản lý bán hàng, chăm sóc khách hàng và tự động hoá đa kênh (Zalo, Facebook Messenger, Telegram) tập trung cho cá nhân và doanh nghiệp.', { 0: <strong className="text-foreground" />, 1: <strong className="text-primary" /> })}
           </p>
         </div>
       </div>
@@ -22,7 +25,7 @@ export function DonateCoffeePanel() {
       <Card>
         <SectionTitle>{trx('<0/> Giải pháp phần mềm & Tự động hoá theo yêu cầu', { 0: <FolderIcon className="w-4 h-4 inline" /> })}</SectionTitle>
         <Paragraph>
-          {tr('Bên cạnh Zago Care, đội ngũ Go Media Vietnam cung cấp dịch vụ tư vấn triển khai và phát triển phần mềm theo yêu cầu riêng cho doanh nghiệp:')}
+          {tr('Bên cạnh Zago Care, đội ngũ GoTek cung cấp dịch vụ tư vấn triển khai và phát triển phần mềm theo yêu cầu riêng cho doanh nghiệp:')}
         </Paragraph>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-1">
           {[
@@ -51,19 +54,7 @@ export function DonateCoffeePanel() {
           <div className="flex items-center gap-2.5 bg-muted rounded-lg px-3 py-2.5">
             <span className="text-primary"><GlobeIcon className="w-4 h-4" /></span>
             <div>
-              <p className="text-xs text-foreground font-medium">{tr('Trang chủ Go Media Vietnam')}</p>
-              <button
-                onClick={() => ipc.shell?.openExternal('https://gonetwork.vn')}
-                className="text-[11px] text-primary hover:underline transition-colors text-left"
-              >
-                https://gonetwork.vn
-              </button>
-            </div>
-          </div>
-          <div className="flex items-center gap-2.5 bg-muted rounded-lg px-3 py-2.5">
-            <span className="text-primary"><GlobeIcon className="w-4 h-4" /></span>
-            <div>
-              <p className="text-xs text-foreground font-medium">{tr('Trang sản phẩm Zago Care')}</p>
+              <p className="text-xs text-foreground font-medium">{tr('Trang chủ đơn vị phát triển GoTek')}</p>
               <button
                 onClick={() => ipc.shell?.openExternal('https://gotek.asia')}
                 className="text-[11px] text-primary hover:underline transition-colors text-left"
@@ -77,10 +68,10 @@ export function DonateCoffeePanel() {
             <div>
               <p className="text-xs text-foreground font-medium">{tr('Hỗ trợ kỹ thuật & Báo lỗi')}</p>
               <button
-                onClick={() => ipc.shell?.openExternal('https://gonetwork.vn/lien-he/')}
+                onClick={() => ipc.shell?.openExternal('https://gotek.asia')}
                 className="text-[11px] text-primary hover:underline transition-colors text-left"
               >
-                https://gonetwork.vn/lien-he/
+                https://gotek.asia
               </button>
             </div>
           </div>
@@ -89,10 +80,10 @@ export function DonateCoffeePanel() {
             <div>
               <p className="text-xs text-foreground font-medium">Email</p>
               <button
-                onClick={() => ipc.shell?.openExternal('mailto:info@gonetwork.vn')}
+                onClick={() => ipc.shell?.openExternal('mailto:phunx@gotek.asia')}
                 className="text-[11px] text-primary hover:underline transition-colors text-left"
               >
-                info@gonetwork.vn
+                phunx@gotek.asia
               </button>
             </div>
           </div>

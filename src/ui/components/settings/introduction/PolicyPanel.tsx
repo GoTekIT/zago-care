@@ -2,10 +2,11 @@ import React from 'react';
 import ipc from '@/lib/ipc';
 import { FileTextIcon } from '@/components/common/icons';
 import { BulletList, Card, Paragraph, SectionTitle } from './introUi';
+import { GoTekBrandBadge } from '@/components/common/branding/GoTekBrandBadge';
 import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
 
-const ISSUES_URL = 'https://gonetwork.vn/lien-he/';
+const ISSUES_URL = 'https://gotek.asia';
 
 export function PolicyPanel() {
   return (
@@ -59,16 +60,16 @@ export function PolicyPanel() {
 
       <Card>
         <SectionTitle>{tr('5. Sở hữu trí tuệ & Liên hệ')}</SectionTitle>
+        <GoTekBrandBadge variant="card" className="mb-3" />
         <BulletList items={[
-          tr('Zago Care và tài liệu liên quan được phát triển và vận hành bởi <strong class="text-foreground">Go Media Vietnam</strong>.'),
-          tr('Website chính thức: <strong class="text-foreground">https://gotek.asia</strong> · Trang sản phẩm: <strong class="text-foreground">https://gotek.asia</strong>'),
-          tr('Email hỗ trợ: <strong class="text-foreground">info@gonetwork.vn</strong>'),
+          tr('Zago Care và tài liệu liên quan được phát triển và vận hành bởi <strong class="text-foreground">GoTek</strong>.'),
+          tr('Website chính thức: <strong class="text-foreground">https://gotek.asia</strong>'),
         ]} />
         <button
           onClick={() => ipc.shell?.openExternal(ISSUES_URL)}
           className="text-[11px] text-primary hover:underline text-left"
         >
-          {tr('Liên hệ đội ngũ hỗ trợ Go Media Vietnam →')}
+          {tr('Liên hệ đội ngũ hỗ trợ GoTek →')}
         </button>
       </Card>
     </div>

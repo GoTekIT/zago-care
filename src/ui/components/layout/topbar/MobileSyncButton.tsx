@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, Check, X } from 'lucide-react';
 import ipc, { MobileSyncMethod, MobileSyncStage, MobileSyncStatus } from '@/lib/ipc';
 import { DataAccessor } from '@/lib/data/DataAccessor';
 import { useAppStore } from '@/store/app/appStore';
@@ -218,10 +219,7 @@ export default function MobileSyncButton() {
           {/* Download badge at the bottom right ("tải tin nhắn từ điện thoại về" (download messages from phone)): background in the icon color, arrow + border in the
               button background → looks cut out of the icon (idle: bg-card; hover / open / syncing: bg-muted) */}
           <span className={`absolute -right-[5px] -bottom-[3px] w-2.5 h-2.5 rounded-full bg-current ring-[1.5px] flex items-center justify-center pointer-events-none ${open || runningAccount ? 'ring-muted' : 'ring-card group-hover:ring-muted'}`}>
-            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"
-              className={`w-[7px] h-[7px] ${open || runningAccount ? 'text-muted' : 'text-card group-hover:text-muted'}`}>
-              <path d="M6 2.2v6.1M3.4 5.8 6 8.4l2.6-2.6" />
-            </svg>
+            <ArrowDown className={`w-[7px] h-[7px] stroke-[2.8] ${open || runningAccount ? 'text-muted' : 'text-card group-hover:text-muted'}`} />
           </span>
         </span>
         {runningAccount
@@ -286,7 +284,7 @@ export default function MobileSyncButton() {
                                 : active ? 'bg-blue-500/20 text-blue-400'
                                   : 'bg-muted text-subtle-foreground'}`}
                           >
-                            {done ? '✓' : failedHere ? '✕' : active ? <Spinner size={2.5} /> : idx + 1}
+                            {done ? <Check className="w-3 h-3" /> : failedHere ? <X className="w-3 h-3" /> : active ? <Spinner size={2.5} /> : idx + 1}
                           </span>
                           <span className={done ? 'text-foreground/80' : active ? 'text-foreground' : failedHere ? 'text-red-300' : 'text-subtle-foreground'}>
                             {step.label}

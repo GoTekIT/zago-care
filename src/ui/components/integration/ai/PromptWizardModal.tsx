@@ -4,6 +4,7 @@
  * Trigger: the "✨ Gợi ý bằng AI" (Suggest with AI) button in the System Prompt section.
  */
 import React, { useState, useCallback } from 'react';
+import { Send } from 'lucide-react';
 import ipc from '@/lib/ipc';
 import { useAppStore } from '@/store/app/appStore';
 import { Spinner } from '@/components/common/PageLoading';
@@ -954,7 +955,7 @@ Viết tự nhiên, cụ thể, dùng emoji, có thể copy dùng ngay. Không d
                       className="flex-1 bg-muted border border-input rounded-lg px-3 py-1.5 text-[10px] text-foreground placeholder-subtle-foreground focus:outline-none focus:border-blue-500"/>
                     <button onClick={handleChatRefineSend} disabled={chatRefineLoading || !chatRefineInput.trim()}
                       className="w-7 h-7 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 flex items-center justify-center text-white transition-colors flex-shrink-0">
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+                      <Send className="w-3 h-3" />
                     </button>
                   </div>
                 </div>

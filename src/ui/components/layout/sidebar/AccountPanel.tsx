@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Plus, Search, X } from 'lucide-react';
 import { useAccountStore } from '@/store/accounts/accountStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '@/store/app/appStore';
@@ -80,9 +81,7 @@ export default function AccountPanel({ onAddAccount }: AccountPanelProps) {
       {/* Search */}
       <div className="px-3 pt-2.5 pb-2 flex-shrink-0">
         <div className="relative">
-          <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
-          </svg>
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
           <input
             value={accountSearch}
             onChange={(e) => setAccountSearch(e.target.value)}
@@ -94,9 +93,7 @@ export default function AccountPanel({ onAddAccount }: AccountPanelProps) {
               onClick={() => setAccountSearch('')}
               className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground/80"
             >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-              </svg>
+              <X className="w-3 h-3" />
             </button>
           )}
         </div>
@@ -217,9 +214,7 @@ export default function AccountPanel({ onAddAccount }: AccountPanelProps) {
             className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-muted-foreground hover:text-foreground/80 hover:bg-muted/50 transition-colors text-left"
           >
             <div className="w-8 h-8 rounded-full border-2 border-dashed border-input flex items-center justify-center flex-shrink-0">
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
-                <path d="M8 2a.75.75 0 0 1 .75.75v4.5h4.5a.75.75 0 0 1 0 1.5h-4.5v4.5a.75.75 0 0 1-1.5 0v-4.5h-4.5a.75.75 0 0 1 0-1.5h4.5v-4.5A.75.75 0 0 1 8 2Z" />
-              </svg>
+              <Plus className="w-3.5 h-3.5" />
             </div>
             <span className="text-xs font-medium">{tr('Thêm tài khoản')}</span>
           </button>

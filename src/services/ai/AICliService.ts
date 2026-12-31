@@ -579,11 +579,9 @@ class AICliService {
                     error: `Máy nhân sự chưa cài sẵn ${meta.label}. Bạn hãy bấm "Đăng nhập ChatGPT" (tích hợp sẵn, không cần cài gì) hoặc "Đăng nhập 1 chạm Google / Email (OpenRouter)" để dùng ngay GPT, Gemini & Claude miễn phí!`,
                 };
             }
-            const pkg = provider === 'codex'
-                ? '@openai/codex'
-                : provider === 'claude'
-                    ? '@anthropic-ai/claude-code'
-                    : '@google/gemini-cli';
+            const pkg = provider === 'claude'
+                ? '@anthropic-ai/claude-code'
+                : '@google/gemini-cli';
 
             EventBroadcaster.emit('ai:cliAuthUpdated', {
                 provider,
@@ -674,19 +672,15 @@ class AICliService {
         // Remove NO_BROWSER if inherited from environment so real browser opens cleanly
         delete env.NO_BROWSER;
 
-        const args = provider === 'codex'
-            ? ['login']
-            : provider === 'claude'
-                ? ['auth', 'login', '--claudeai']
-                : ['--skip-trust', '-p', 'ok'];
+        const args = provider === 'claude'
+            ? ['auth', 'login', '--claudeai']
+            : ['--skip-trust', '-p', 'ok'];
 
         // Record credential mtime before login so we can detect fresh login immediately even before CLI exits
         const home = os.homedir();
-        const credFiles = provider === 'codex'
-            ? [path.join(home, '.codex', 'auth.json')]
-            : provider === 'claude'
-                ? [path.join(home, '.claude', '.credentials.json'), path.join(home, '.claude.json')]
-                : [path.join(home, '.gemini', 'oauth_creds.json')];
+        const credFiles = provider === 'claude'
+            ? [path.join(home, '.claude', '.credentials.json'), path.join(home, '.claude.json')]
+            : [path.join(home, '.gemini', 'oauth_creds.json')];
         const initialMtimes = new Map<string, number>();
         for (const f of credFiles) {
             try {

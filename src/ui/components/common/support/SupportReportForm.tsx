@@ -141,7 +141,7 @@ export function SupportReportForm({
         <div>
           <h4 className="text-sm font-bold text-foreground">{tr('Đã gửi yêu cầu hỗ trợ thành công!')}</h4>
           <p className="text-xs text-muted-foreground mt-1">
-            {tr('Đội kỹ thuật Go Media Vietnam đã nhận được thông tin qua Lark Bot kèm cấu hình máy tự động.')}
+            {tr('Đội kỹ thuật GoTek đã nhận được thông tin qua Lark Bot kèm cấu hình máy tự động.')}
           </p>
         </div>
         <div className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3.5 py-2 text-xs">

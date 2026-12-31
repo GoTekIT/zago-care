@@ -26,8 +26,16 @@ export const CHANGELOG: VersionEntry[] = [
     highlights: [
       tr('**Đăng nhập ChatGPT 1 chạm KHÔNG cần cài Node.js/npm trên mọi máy nhân sự Windows & macOS**: Tích hợp sẵn luồng OAuth PKCE chính chủ OpenAI & gọi trực tiếp HTTPS ngay bên trong Zago Care — nhân sự chỉ cần bấm "Đăng nhập ChatGPT" mà không bao giờ báo lỗi "Máy chưa có Node.js/npm".'),
       tr('**Sửa toàn bộ lỗi log & giật lag trên máy nhân sự Windows**: Vá lỗi SQL `no such column: is_active` trên bảng `fb_accounts`, chặn spam `zalo:getUserInfo` khi Zalo báo *"Vượt quá số request cho phép"* (tự nghỉ 90 giây + cache 10 phút + gộp request trùng), tự động dự phòng API Tracking sang WP REST khi gặp 404, và chia nhỏ giao dịch ghi tin Telegram mỗi 25 tin để không nghẽn luồng chính 11–14 giây trên ổ đĩa Windows.'),
+      tr('**Bổ sung nhận diện thương hiệu đơn vị phát triển GoTek & chuẩn hoá toàn bộ icon bằng thư viện Lucide**: Hiển thị logo chính thức của **GoTek** (`gotek.asia`) tại TopBar, Cài đặt, Giới thiệu, Chính sách, Hỗ trợ và Hướng dẫn người mới; thay thế các icon SVG vẽ tay ở thanh trên, thanh bên và các khung AI bằng thư viện `lucide-react` đồng bộ, sắc nét trên cả chế độ Sáng/Tối.'),
     ],
     changes: [
+      {
+        category: 'improved',
+        items: [
+          tr('**Nhận diện đơn vị phát triển GoTek (`gotek.asia`)**: Bổ sung component `GoTekBrandBadge` dùng logo màu chính thức của GoTek hiển thị hài hoà trên cả giao diện Sáng & Tối tại TopBar, thanh bên Cài đặt, trang Tổng quan, Liên hệ & Hỗ trợ, Chính sách, Báo lỗi và Hướng dẫn bắt đầu nhanh.'),
+          tr('**Đồng bộ hoá hệ thống icon bằng thư viện `lucide-react`**: Thay thế các SVG vẽ tay tại TopBar, Sidebar, AccountPanel, nút Đồng bộ Điện thoại / Facebook và các khung AI (`AIQuickPanel`, `AIAssistantDetailPage`, `PromptWizardModal`) sang thư viện icon chuẩn, không ảnh hưởng bất kỳ luồng backend nào.'),
+        ],
+      },
       {
         category: 'fixed',
         items: [
