@@ -54,11 +54,11 @@ export interface CheckpointFailure {
 }
 
 export const WAL_CHECK_INTERVAL_MS = 2_000;
-export const WAL_CHECKPOINT_BYTES = 8 * 1024 * 1024;
+export const WAL_CHECKPOINT_BYTES = 4 * 1024 * 1024;
 /** journal_size_limit of the main connection: the WAL shrinks back to this size when it starts over. Must stay below WAL_CHECKPOINT_BYTES. */
-export const WAL_SIZE_LIMIT_BYTES = 4 * 1024 * 1024;
-export const WAL_QUIET_MS = 30_000;
-export const WAL_MIN_GAP_MS = 5_000;
+export const WAL_SIZE_LIMIT_BYTES = 2 * 1024 * 1024;
+export const WAL_QUIET_MS = 20_000;
+export const WAL_MIN_GAP_MS = 3_000;
 /** The last checkpoint could not copy everything (a reader still uses old pages, or another connection was checkpointing). */
 export const WAL_RETRY_MS = 10_000;
 /** After this many failures in a row the DB is given back to the main connection (WalCheckpointClient restores the auto-checkpoint). */

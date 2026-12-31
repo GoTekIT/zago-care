@@ -1,5 +1,6 @@
 import * as path from 'path';
 import * as fs from 'fs';
+import * as os from 'os';
 import { app, safeStorage } from 'electron';
 import Logger from '../../utils/Logger';
 import { FB_TEMPLATE_MSG_TYPE, FB_UNDECRYPTABLE_ATTACHMENT, fbTemplateFromAttachments, fbTemplateText, isFbUnavailableTemplate, shouldUpgradeFbTemplate } from '../../shared/facebook/facebookTemplate';
@@ -283,11 +284,14 @@ class DatabaseService {
         newDb.pragma('journal_mode = WAL');
         newDb.pragma('synchronous = NORMAL');
         newDb.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
-        // Tuned for multi-GB heavy message databases (3GB+ / >1M messages):
-        // 128 MB page cache + 512 MB memory-mapped I/O + in-memory temp tables.
+        // Adaptive SQLite memory budget based on system RAM so 8 GB machines with multi-GB DBs
+        // never thrash swap / trigger kernel page-fault freezes on the Electron main thread.
         // Note: walCheckpoints.attach() owns wal_autocheckpoint=0 + PASSIVE worker checkpoints.
-        newDb.pragma('cache_size = -131072');
-        newDb.pragma('mmap_size = 536870912');
+        const totalGb = os.totalmem() / (1024 ** 3);
+        const cacheSizePragma = totalGb <= 9 ? -24576 : totalGb <= 18 ? -49152 : -98304;
+        const mmapSizePragma = totalGb <= 9 ? 0 : totalGb <= 18 ? 67108864 : 268435456;
+        newDb.pragma(`cache_size = ${cacheSizePragma}`);
+        newDb.pragma(`mmap_size = ${mmapSizePragma}`);
         newDb.pragma('temp_store = MEMORY');
         // Copying the WAL back into the DB file runs in a worker, not on the main thread (checkpoint/WalCheckpointClient.ts)
         walCheckpoints.attach(dbPath, newDb);
@@ -5792,12 +5796,39 @@ class DatabaseService {
     }
 
     public getContacts(ownerZaloId: string): Contact[] {
+        return this.runReadPlan(this.getContactsPlan(ownerZaloId));
+    }
+
+    /** Non-blocking worker-thread version of getContacts for Electron IPC (prevents main-thread stalls on multi-GB DBs). */
+    public getContactsAsync(ownerZaloId: string): Promise<Contact[]> {
+        return this.runReadPlanAsync(this.getContactsPlan(ownerZaloId));
+    }
+
+    private *getContactsPlan(ownerZaloId: string): ReadPlan<Contact[]> {
         if (!this.initialized) return [];
-        // is_replied as in getContactsFiltered: places that reload the whole contact list (sync, startup) do not lose the state
-        return this.query<Contact>(
-            `SELECT contacts.*, ${this.replyStateColumnSql()} AS is_replied FROM contacts WHERE owner_zalo_id = ?${this.notUpgradedGroupSql()} ORDER BY last_message_time DESC`,
+        const withMarked = this.hasColumn('contacts', 'reply_marked_at');
+        const replyExpr = contactReplyStateSql('ranked', withMarked);
+        // Evaluate the correlated reply-state subquery ONLY for the 250 newest active conversations,
+        // avoiding hundreds of random multi-GB disk seeks for dormant/months-old contacts on startup.
+        const rows = yield readAll(
+            `WITH ranked AS (
+               SELECT contacts.*, ROW_NUMBER() OVER (ORDER BY last_message_time DESC) AS _rn
+               FROM contacts
+               WHERE owner_zalo_id = ?${this.notUpgradedGroupSql()}
+             )
+             SELECT ranked.*,
+                    CASE WHEN ranked._rn <= 250 AND COALESCE(ranked.last_message_time, 0) > 0
+                         THEN ${replyExpr}
+                         ELSE NULL
+                    END AS is_replied
+             FROM ranked
+             ORDER BY ranked.last_message_time DESC`,
             [ownerZaloId]
         );
+        return (rows as any[]).map((r) => {
+            if (r && '_rn' in r) delete r._rn;
+            return r as Contact;
+        });
     }
 
     /** Leaves out Telegram basic groups upgraded to a supergroup (their history shows in the supergroup). */
@@ -6812,7 +6843,14 @@ class DatabaseService {
             for (const currentChannel of channels) {
                 const rows = this.query<any>(`
                     SELECT c.contact_id, c.last_message, m.content, m.msg_type
-                    FROM contacts c
+                    FROM (
+                        SELECT owner_zalo_id, contact_id, channel, last_message, last_message_time
+                        FROM contacts
+                        WHERE owner_zalo_id = ? AND channel = ?
+                          AND COALESCE(last_message_time, 0) > 0
+                        ORDER BY last_message_time DESC
+                        LIMIT 200
+                    ) c
                     JOIN messages m ON m.rowid = (
                         SELECT m2.rowid
                         FROM messages m2
@@ -6822,8 +6860,7 @@ class DatabaseService {
                         ORDER BY m2.timestamp DESC, m2.rowid DESC
                         LIMIT 1
                     )
-                    WHERE c.owner_zalo_id = ? AND c.channel = ?
-                      AND m.msg_type IN (${mediaTypes.map(() => '?').join(', ')})
+                    WHERE m.msg_type IN (${mediaTypes.map(() => '?').join(', ')})
                 `, [ownerZaloId, currentChannel, ...mediaTypes]);
 
                 for (const row of rows) {
@@ -8276,6 +8313,26 @@ class DatabaseService {
         );
     }
 
+    public async getGroupMembersAsync(ownerZaloId: string, groupId: string): Promise<Array<{
+        member_id: string;
+        display_name: string;
+        avatar: string;
+        role: number;
+        username: string;
+        updated_at: number;
+    }>> {
+        if (!this.initialized) return [];
+        const sql = `SELECT member_id, display_name, avatar, role, username, updated_at
+                     FROM page_group_member
+                     WHERE owner_zalo_id = ? AND group_id = ?
+                     ORDER BY role DESC`;
+        const params = [ownerZaloId, groupId];
+        const dbPath = this.readDbPath();
+        const result = dbPath ? await dbReads.run({ op: 'all', dbPath, sql, params }) : null;
+        if (result) return result.value as any[];
+        return this.getGroupMembers(ownerZaloId, groupId);
+    }
+
     public async getGroupMembersWithPhones(ownerZaloId: string, groupId: string) {
         const sql = `SELECT m.member_id, m.display_name, m.avatar, m.role, m.username, m.updated_at,
                             COALESCE(c.phone, '') AS phone
@@ -8471,8 +8528,31 @@ class DatabaseService {
         role: number;
         updated_at: number;
     }> {
+        return this.runReadPlan(this.getAllGroupMembersPlan(ownerZaloId));
+    }
+
+    /** Non-blocking worker-thread version for db:getAllGroupMembers IPC (prevents >1s startup stall). */
+    public getAllGroupMembersAsync(ownerZaloId: string): Promise<Array<{
+        group_id: string;
+        member_id: string;
+        display_name: string;
+        avatar: string;
+        role: number;
+        updated_at: number;
+    }>> {
+        return this.runReadPlanAsync(this.getAllGroupMembersPlan(ownerZaloId));
+    }
+
+    private *getAllGroupMembersPlan(ownerZaloId: string): ReadPlan<Array<{
+        group_id: string;
+        member_id: string;
+        display_name: string;
+        avatar: string;
+        role: number;
+        updated_at: number;
+    }>> {
         if (!this.initialized) return [];
-        return this.query<any>(
+        return yield readAll(
             `SELECT group_id, member_id, display_name, avatar, role, updated_at
              FROM page_group_member
              WHERE owner_zalo_id = ?

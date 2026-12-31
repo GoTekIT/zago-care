@@ -1,9 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, Clock, Loader2, PauseCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogBody, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import ipc from '@/lib/ipc';
 import { appLocale, tr } from '../../../../../shared/i18n';
 import type { TelegramHistoryImportStatus, TelegramHistoryImportTarget } from '../../../../../shared/telegram/telegramHistoryImport';
+
+function fmtElapsed(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m > 0 ? `${m}p ${String(s).padStart(2, '0')}s` : `${s}s`;
+}
 
 export default function TelegramHistoryImportDialog({ target, onClose }: {
   target: TelegramHistoryImportTarget;
@@ -14,6 +22,7 @@ export default function TelegramHistoryImportDialog({ target, onClose }: {
   const [loaded, setLoaded] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const actionPending = useRef(false);
   const actionVersion = useRef(0);
 
@@ -42,6 +51,12 @@ export default function TelegramHistoryImportDialog({ target, onClose }: {
   }, [accountId, chatId]);
 
   const running = status?.state === 'running';
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [running]);
+
   const changeState = async () => {
     if (actionPending.current) return;
     actionPending.current = true;
@@ -63,12 +78,23 @@ export default function TelegramHistoryImportDialog({ target, onClose }: {
   };
 
   const format = new Intl.NumberFormat(appLocale());
-  const resumeTime = status?.resumeAfter && status.resumeAfter > Date.now()
+  const isWaitingLimit = !!(running && status?.resumeAfter && status.resumeAfter > nowTick);
+  const resumeTime = status?.resumeAfter && status.resumeAfter > nowTick
     ? new Date(status.resumeAfter).toLocaleString(appLocale()) : '';
-  const statusText = running ? tr('Đang đồng bộ')
-    : status?.state === 'paused' ? tr('Đã tạm dừng')
-    : status?.state === 'completed' ? tr('Đã hoàn tất')
-    : loaded ? tr('Sẵn sàng đồng bộ') : tr('Đang đọc trạng thái…');
+  const hasErr = Boolean(error || status?.error);
+  const elapsed = running && status?.startedAt ? fmtElapsed(nowTick - status.startedAt) : '';
+
+  const badge = hasErr
+    ? { cls: 'bg-red-500/15 text-red-400', icon: <AlertCircle className="w-3.5 h-3.5" />, text: tr('Có lỗi') }
+    : isWaitingLimit
+    ? { cls: 'bg-amber-500/15 text-amber-400', icon: <Clock className="w-3.5 h-3.5" />, text: tr('Chờ giới hạn Telegram') }
+    : running
+    ? { cls: 'bg-blue-500/15 text-blue-400', icon: <Loader2 className="w-3.5 h-3.5 animate-spin" />, text: tr('Đang đồng bộ') }
+    : status?.state === 'paused'
+    ? { cls: 'bg-amber-500/15 text-amber-400', icon: <PauseCircle className="w-3.5 h-3.5" />, text: tr('Đã tạm dừng') }
+    : status?.state === 'completed'
+    ? { cls: 'bg-emerald-500/15 text-emerald-400', icon: <CheckCircle2 className="w-3.5 h-3.5" />, text: tr('Đã hoàn tất') }
+    : { cls: 'bg-muted text-muted-foreground', icon: null, text: loaded ? tr('Sẵn sàng đồng bộ') : tr('Đang đọc trạng thái…') };
 
   return (
     <Dialog open onOpenChange={open => { if (!open) onClose(); }} size="sm">
@@ -81,20 +107,68 @@ export default function TelegramHistoryImportDialog({ target, onClose }: {
         </div>
         <DialogClose />
       </DialogHeader>
-      <DialogBody>
-        <p className="mb-2 text-sm font-medium" role="status">{statusText}</p>
+      <DialogBody className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${badge.cls}`} role="status">
+            {badge.icon}
+            {badge.text}
+          </span>
+          {elapsed && (
+            <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
+              <Clock className="w-3.5 h-3.5" /> {tr('Đã chạy: {{time}}', { time: elapsed })}
+            </span>
+          )}
+        </div>
+
+        {running && (
+          <div className="w-full h-1.5 rounded-full bg-muted overflow-hidden">
+            <div className={`h-full rounded-full ${isWaitingLimit ? 'w-1/2 bg-amber-500/80' : 'w-2/5 bg-blue-500'} animate-pulse`} />
+          </div>
+        )}
+
+        {status?.activeChatId && (running || status.state === 'paused') && (
+          <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs">
+            <span className="text-muted-foreground">{tr('Đang tải:')} </span>
+            <span className="font-medium text-foreground">{status.activeChatName || status.activeChatId}</span>
+          </div>
+        )}
+
         {status && (
-          <dl className="grid grid-cols-[1fr_auto] gap-x-6 gap-y-2 text-sm">
-            <dt>{tr('Tin đã đọc từ Telegram')}</dt><dd className="tabular-nums">{format.format(status.read)}</dd>
-            <dt>{tr('Tin mới đã lưu')}</dt><dd className="tabular-nums">{format.format(status.inserted)}</dd>
-            {!chatId && <><dt>{tr('Hội thoại đã tải hết')}</dt><dd>{format.format(status.completedChats)}</dd></>}
+          <dl className="grid grid-cols-2 gap-2 text-xs">
+            <div className="rounded-lg border border-border bg-card px-3 py-2">
+              <dt className="text-muted-foreground">{tr('Tin đã đọc')}</dt>
+              <dd className="text-sm font-semibold text-foreground tabular-nums mt-0.5">{format.format(status.read)}</dd>
+            </div>
+            <div className="rounded-lg border border-border bg-card px-3 py-2">
+              <dt className="text-muted-foreground">{tr('Tin mới đã lưu')}</dt>
+              <dd className="text-sm font-semibold text-foreground tabular-nums mt-0.5">+{format.format(status.inserted)}</dd>
+            </div>
+            {!chatId && (
+              <div className="rounded-lg border border-border bg-card px-3 py-2">
+                <dt className="text-muted-foreground">{tr('Hội thoại đã tải hết')}</dt>
+                <dd className="text-sm font-semibold text-foreground tabular-nums mt-0.5">{format.format(status.completedChats)}</dd>
+              </div>
+            )}
             {status.unavailableChats > 0 && (
-              <><dt>{tr('Hội thoại Telegram hạn chế truy cập')}</dt><dd>{format.format(status.unavailableChats)}</dd></>
+              <div className="rounded-lg border border-border bg-card px-3 py-2">
+                <dt className="text-muted-foreground">{tr('Hạn chế truy cập')}</dt>
+                <dd className="text-sm font-semibold text-amber-400 tabular-nums mt-0.5">{format.format(status.unavailableChats)}</dd>
+              </div>
             )}
           </dl>
         )}
-        {resumeTime && <p className="mt-3 text-sm text-muted-foreground">{tr('Telegram cho phép thử lại lúc {{time}}.', { time: resumeTime })}</p>}
-        {(error || status?.error) && <p className="mt-3 text-sm text-destructive" role="alert">{error || status?.error}</p>}
+
+        {resumeTime && (
+          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+            {tr('Telegram yêu cầu tạm chờ. Sẽ tự động tiếp tục lúc {{time}}.', { time: resumeTime })}
+          </div>
+        )}
+        {hasErr && (
+          <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300 flex items-start gap-2" role="alert">
+            <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+            <span>{error || status?.error}</span>
+          </div>
+        )}
       </DialogBody>
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>{tr('Đóng')}</Button>

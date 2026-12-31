@@ -33,10 +33,10 @@ export function contactReplyStateSql(alias = 'contacts', withMarked = true): str
   const state = withMarked
     ? `CASE WHEN m.is_sent = 1 OR m.timestamp <= COALESCE(${alias}.reply_marked_at, 0) THEN 1 ELSE 0 END`
     : 'm.is_sent';
-  return `(SELECT ${state} FROM messages m
+  return `CASE WHEN COALESCE(${alias}.last_message_time, 0) <= 0 THEN NULL ELSE (SELECT ${state} FROM messages m
     WHERE m.owner_zalo_id = ${alias}.owner_zalo_id AND m.thread_id = ${alias}.contact_id
       AND COALESCE(m.msg_type, '') NOT IN (${types})
-    ORDER BY m.timestamp DESC LIMIT 1)`;
+    ORDER BY m.timestamp DESC LIMIT 1) END`;
 }
 
 /** 1:1 conversation whose latest real message is from the other person. */

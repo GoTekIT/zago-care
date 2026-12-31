@@ -1016,6 +1016,26 @@ export default class ZaloService {
         }
     }
 
+    public async getMiniProfiles(userIds: string[]): Promise<Record<string, { zaloName?: string; avatar?: string } | undefined>> {
+        if (!this.api || typeof (this.api as any).getMiniProfiles !== 'function') {
+            return {};
+        }
+        const ids = Array.from(new Set(
+            (Array.isArray(userIds) ? userIds : [])
+                .map(id => String(id ?? '').trim())
+                .filter(id => id && id !== 'undefined')
+        ));
+        if (ids.length === 0) return {};
+        try {
+            const res = await (this.api as any).getMiniProfiles(ids);
+            return res && typeof res === 'object' ? res : {};
+        } catch (error: any) {
+            const wrapped: any = new Error(error?.message || error);
+            if (error?.code !== undefined && error?.code !== null) wrapped.code = error.code;
+            throw wrapped;
+        }
+    }
+
     public async getAliasList(count: number = 100, page: number = 1): Promise<GetAliasListResponse> {
         if (!this.api) {
             throw new Error("API not initialized. Please ensure you've called initialize() first.");

@@ -51,6 +51,7 @@ import FeatureLauncherPanel from './FeatureLauncherPanel';
 import LanguagePicker from '@/components/common/i18n/LanguagePicker';
 import MobileSyncButton from './MobileSyncButton';
 import FacebookSyncButton from './FacebookSyncButton';
+import SyncStatusCenter from './SyncStatusCenter';
 import { isTelegram, isTelegramBot, isTelegramUser } from '@/lib/channels/channelHelper';
 import RestQueryService from '../../../../services/http/RestQueryService';
 import { AUTH_EXPIRED_MESSAGE, isWrongPasswordLogin, normalizeBossUrl } from '../../../../shared/employee/employeeConnection';
@@ -492,19 +493,17 @@ export default function TopBar() {
     if (!ipc.on) return;
     return ipc.on('event:telegramSync', (data: any) => {
       if (!data?.zaloId || data.zaloId !== activeAccountId) return;
+      if (data.status === 'started' || data.status === 'syncing') {
+        setResyncing(true);
+        return;
+      }
       if (data.status === 'failed') {
+        setResyncing(false);
         showNotification(data.error || tr('Không thể đồng bộ tin nhắn Telegram'), 'error');
         return;
       }
-      // Show progress while channels are being recovered in background
-      if (data.status === 'syncing' && data.pending > 0) {
-        showNotification(
-          tr('Đang tải nền {{pending}} channel...', { pending: data.pending }),
-          'info',
-        );
-        return;
-      }
       if (data.status !== 'completed') return;
+      setResyncing(false);
 
       void (async () => {
         const conversationsRes = await DataAccessor.getConversations(data.zaloId, 500, 0);
@@ -562,6 +561,7 @@ export default function TopBar() {
     if (!isTelegram(activeAccount?.channel)) return;
 
     setResyncing(true);
+    let startedBackground = false;
     try {
       if (isTelegramUser(activeAccount?.channel)) {
         // Acknowledge immediately. Full account history runs in the main
@@ -571,10 +571,7 @@ export default function TopBar() {
           showNotification(syncRes?.error || tr('Không thể đồng bộ tin nhắn Telegram'), 'error');
           return;
         }
-        showNotification(
-          tr('Đang tải tin nhắn Telegram ở nền. Hội thoại sẽ tự cập nhật.'),
-          'info',
-        );
+        startedBackground = true;
       } else if (isTelegramBot(activeAccount?.channel)) {
         // Bot API only exposes queued getUpdates; it cannot request arbitrary
         // chat history like a Telegram User/MTProto account can.
@@ -586,7 +583,7 @@ export default function TopBar() {
     } catch (e: any) {
       showNotification(tr('Lỗi: {{v1}}', { v1: (e.message || tr('Không thể tải')) }), 'error');
     } finally {
-      setResyncing(false);
+      if (!startedBackground) setResyncing(false);
     }
   }, [activeAccountId, resyncing, showNotification]);
 
@@ -863,7 +860,8 @@ export default function TopBar() {
           </React.Suspense>
         )}
 
-        {/* Sync messages from phone (Zalo) - hidden for employees */}
+        {/* Unified Live Sync Progress Center + channel-specific sync buttons */}
+        {empMode !== 'employee' && <SyncStatusCenter />}
         {empMode !== 'employee' && <FacebookSyncButton />}
         {empMode !== 'employee' && <MobileSyncButton />}
 

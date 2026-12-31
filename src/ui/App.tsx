@@ -48,7 +48,7 @@ import ipc, { buildZaloAuth } from './lib/ipc';
 import { onUiSettled, reportUiSettledWhenReady } from '@/lib/app/startupSettled';
 import { scheduleEmojiGlyphWarmup } from '@/lib/chat/composer/emojiWarmup';
 import { openConversation } from './lib/chat/conversations/openConversation';
-import { getFilteredUnreadCount } from './lib/notifications/badgeUtils';
+import { getFilteredUnreadCount, queueBadgeRefresh } from './lib/notifications/badgeUtils';
 import DataAccessor, { isReadFailure } from './lib/data/DataAccessor';
 import { reloadAccountContacts } from './lib/chat/conversations/accountContacts';
 import { checkAccountInitNeeds } from './lib/zalo/zaloInitUtils';
@@ -858,19 +858,21 @@ export default function App() {
           useAccountStore.getState().setActiveAccount(nextAccounts[0].zalo_id);
         }
 
-        // Load contacts: local workspace → from the DB; remote workspace → from REST (so DataAccessor / ConversationList load on their own)
+        // Load contacts in parallel across accounts (with per-account 5s timeout) so multi-account startup doesn't stall sequentially
         if (ws.type !== 'remote') {
-          for (const acc of nextAccounts) {
-            try {
-              const contactsRes = await Promise.race([
-                ipc.db?.getContacts(acc.zalo_id),
-                new Promise(r => setTimeout(() => r(null), 5000)),
-              ]) as any;
-              if (contactsRes?.contacts) {
-                setContacts(acc.zalo_id, contactsRes.contacts);
-              }
-            } catch {}
-          }
+          await Promise.all(
+            nextAccounts.map(async (acc) => {
+              try {
+                const contactsRes = await Promise.race([
+                  ipc.db?.getContacts(acc.zalo_id),
+                  new Promise(r => setTimeout(() => r(null), 5000)),
+                ]) as any;
+                if (contactsRes?.contacts) {
+                  setContacts(acc.zalo_id, contactsRes.contacts);
+                }
+              } catch {}
+            })
+          );
         }
 
         // Load flags (non-blocking, with timeout)
@@ -1480,25 +1482,40 @@ export default function App() {
         if (accountsRes?.accounts) {
           setAccounts(accountsRes.accounts);
 
-          // ConversationList loads the visible account in pages. Loading every
-          // contact here serializes a large payload over IPC before first paint.
+          // ConversationList loads the visible account in pages. Load flags for the
+          // active account first and defer other accounts so boot does not fan out.
           const { loadFlags } = useAppStore.getState();
-          void Promise.allSettled(accountsRes.accounts.map((acc: any) => loadFlags(acc.zalo_id)))
-            .then(() => ipc.app?.setBadge(getFilteredUnreadCount()));
+          const currentActiveId = useAccountStore.getState().activeAccountId;
+          const activeAcc = accountsRes.accounts.find((acc: any) => acc.zalo_id === currentActiveId) || accountsRes.accounts[0];
+          const otherAccs = accountsRes.accounts.filter((acc: any) => acc !== activeAcc);
+          if (activeAcc) {
+            void loadFlags(activeAcc.zalo_id)
+              .finally(() => queueBadgeRefresh((count) => ipc.app?.setBadge(count)));
+          }
+          if (otherAccs.length > 0) {
+            setTimeout(() => {
+              void Promise.allSettled(otherAccs.map((acc: any) => loadFlags(acc.zalo_id)))
+                .then(() => queueBadgeRefresh((count) => ipc.app?.setBadge(count)));
+            }, 2_500);
+          }
 
           // 3. Auto-reconnect saved Zalo accounts (ONLY for boss/local workspace)
           // Employee (remote) workspace must NOT connect Zalo directly -
           // boss owns all Zalo connections and relays events via SSE.
+          // Wait briefly for main's startupAllWorkspaces() so we do not open duplicate sessions.
           const initActiveWs = await ipc.workspace?.getActive?.().then((r: any) => r?.workspace).catch(() => null);
           const isEmployeeMode = initActiveWs?.type === 'remote';
           if (!isEmployeeMode) {
-            for (const acc of accountsRes.accounts) {
-              if (isNonZalo(acc.channel)) continue; // Skip non-Zalo accounts
-              if (!acc.isConnected) {
-                const auth = buildZaloAuth(acc);
-                ipc.login?.connectAccount(auth).catch(() => {});
+            setTimeout(() => {
+              const latestAccounts = useAccountStore.getState().accounts;
+              for (const acc of latestAccounts) {
+                if (isNonZalo(acc.channel)) continue; // Skip non-Zalo accounts
+                if (!acc.isConnected && !acc.isListenerActive) {
+                  const auth = buildZaloAuth(acc);
+                  ipc.login?.connectAccount(auth).catch(() => {});
+                }
               }
-            }
+            }, 6_000);
 
             // 3b. Auto-reconnect Telegram accounts (main process handles actual reconnect,
             //     here we just sync status and mark as connected in UI)

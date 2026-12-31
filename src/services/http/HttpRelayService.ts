@@ -226,7 +226,9 @@ class HttpRelayService {
         employee_id: string; employee_name: string; employee_avatar: string;
         zaloId: string; threadId: string;
     } | null {
-        Logger.log(`[HttpRelayService] 🔎 consumePendingEmployeeMsg: msgId="${msgId}", cliMsgId="${cliMsgId}", zaloId="${zaloId}", threadId="${threadId}", maps=${this.pendingEmployeeMsgIds.size}/${this.pendingEmployeeByThread.size}`);
+        if (this.pendingEmployeeMsgIds.size > 0 || this.pendingEmployeeByThread.size > 0) {
+            Logger.log(`[HttpRelayService] 🔎 consumePendingEmployeeMsg: msgId="${msgId}", cliMsgId="${cliMsgId}", zaloId="${zaloId}", threadId="${threadId}", maps=${this.pendingEmployeeMsgIds.size}/${this.pendingEmployeeByThread.size}`);
+        }
         // Try by global msgId first
         if (msgId) {
             const key = String(msgId);

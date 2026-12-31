@@ -786,7 +786,10 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                                     </span>
                                                     <span className="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
                                                         <ClockIcon className="h-3 w-3" />
-                                                        {it.scheduled_at ? new Date(it.scheduled_at).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'}
+                                                        {(() => {
+                                                            const d = it.scheduled_at ? new Date(it.scheduled_at) : null;
+                                                            return d && !Number.isNaN(d.getTime()) ? d.toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+                                                        })()}
                                                     </span>
                                                 </div>
                                                 <div className="flex items-center gap-1.5">
@@ -1323,7 +1326,10 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                                     </div>
                                                     <div className="flex items-center gap-2 shrink-0 text-[10px] text-muted-foreground">
                                                         <span className="font-semibold text-foreground">{Number(log.total_tokens || 0).toLocaleString()} tok</span>
-                                                        <span>{log.created_at ? new Date(log.created_at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : ''}</span>
+                                                        <span>{(() => {
+                                                            const d = log.created_at ? new Date(log.created_at) : null;
+                                                            return d && !Number.isNaN(d.getTime()) ? d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '';
+                                                        })()}</span>
                                                     </div>
                                                 </div>
                                             );
@@ -1531,7 +1537,10 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                                     </div>
                                                 </div>
                                                 <span className="text-[10px] text-muted-foreground shrink-0">
-                                                    {ev.ts ? new Date(ev.ts).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''}
+                                                    {(() => {
+                                                        const d = ev.ts ? new Date(ev.ts) : null;
+                                                        return d && !Number.isNaN(d.getTime()) ? d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+                                                    })()}
                                                 </span>
                                             </div>
                                         ))}

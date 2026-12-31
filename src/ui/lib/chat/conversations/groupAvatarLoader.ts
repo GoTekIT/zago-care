@@ -30,7 +30,10 @@ const TELEGRAM_GAP_MS = 500;
 type LoadState = 'queued' | 'loading' | 'done';
 interface LoadStatus { state: LoadState; at: number }
 
+const FORCE_RETRY_COOLDOWN_MS = 60_000;
 const status = new Map<string, LoadStatus>();
+const forceRequestedAt = new Map<string, number>();
+const forceBypassKeys = new Set<string>();
 const dbQueue: Array<{ accountId: string; groupId: string }> = [];
 let dbActive = 0;
 const pendingInfos = new Map<string, { accountId: string; groupId: string; info: CachedGroupInfo }>();
@@ -69,12 +72,25 @@ export function mergeGroupMembers(
   rows: Array<{ member_id: string; display_name?: string; avatar?: string; role?: number }>,
   extra: Partial<CachedGroupInfo> = {},
 ): CachedGroupInfo {
-  const members = rows.map(row => ({
-    userId: String(row.member_id),
-    displayName: row.display_name || String(row.member_id),
-    avatar: row.avatar || '',
-    role: Number(row.role || 0),
-  }));
+  const deduped = new Map<string, { userId: string; displayName: string; avatar: string; role: number }>();
+  for (const row of rows) {
+    const userId = String(row.member_id);
+    const displayName = row.display_name || userId;
+    const avatar = row.avatar || '';
+    const role = Number(row.role || 0);
+    const prev = deduped.get(userId);
+    if (!prev) {
+      deduped.set(userId, { userId, displayName, avatar, role });
+    } else {
+      deduped.set(userId, {
+        userId,
+        displayName: prev.displayName && prev.displayName !== userId ? prev.displayName : displayName,
+        avatar: prev.avatar || avatar,
+        role: prev.role || role,
+      });
+    }
+  }
+  const members = [...deduped.values()];
   return {
     ...(existing || { creatorId: '', adminIds: [], settings: undefined }),
     groupId,
@@ -155,6 +171,25 @@ export function requestGroupAvatar(accountId: string, groupId: string): void {
   pumpDb();
 }
 
+/**
+ * Force re-checking a group's photo / collage members (used when an existing image URL returns 404).
+ * Throttled to once per 60 seconds per group to avoid retry loops.
+ */
+export function requestGroupAvatarForce(accountId: string, groupId: string): void {
+  if (!accountId || !groupId) return;
+  const key = keyOf(accountId, groupId);
+  const now = Date.now();
+  const lastForce = forceRequestedAt.get(key) || 0;
+  if (now - lastForce < FORCE_RETRY_COOLDOWN_MS) return;
+  const current = status.get(key);
+  if (current && current.state !== 'done') return;
+  forceRequestedAt.set(key, now);
+  forceBypassKeys.add(key);
+  status.set(key, { state: 'queued', at: now });
+  dbQueue.push({ accountId, groupId });
+  pumpDb();
+}
+
 function pumpDb(): void {
   while (dbActive < DB_CONCURRENCY && dbQueue.length > 0) {
     const item = dbQueue.shift()!;
@@ -171,7 +206,9 @@ function accountChannelOf(accountId: string): string {
 }
 
 async function loadFromDb(accountId: string, groupId: string): Promise<void> {
-  status.set(keyOf(accountId, groupId), { state: 'loading', at: Date.now() });
+  const key = keyOf(accountId, groupId);
+  const force = forceBypassKeys.delete(key);
+  status.set(key, { state: 'loading', at: Date.now() });
   const contact = findContact(accountId, groupId);
   try {
     const res: any = await DataAccessor.getGroupMembers({ zaloId: accountId, groupId });
@@ -180,7 +217,7 @@ async function loadFromDb(accountId: string, groupId: string): Promise<void> {
       queueInfo(accountId, groupId, mergeGroupMembers(cachedInfo(accountId, groupId), groupId, contact?.display_name || groupId, rows));
     }
     // Group photos only come from the API (Boss machine); employees use the Boss's DB data
-    if (contact?.avatar_url || useEmployeeStore.getState().mode === 'employee') return finish(accountId, groupId);
+    if ((!force && contact?.avatar_url) || useEmployeeStore.getState().mode === 'employee') return finish(accountId, groupId);
     const channel = accountChannelOf(accountId);
     if (channel === 'telegram_user') {
       telegramQueue.push({ accountId, groupId });
@@ -219,6 +256,13 @@ async function pumpTelegram(): Promise<void> {
             DataAccessor.updateContactProfile({
               zaloId: accountId, contactId: groupId, displayName: name || groupId, avatarUrl: avatarUrl || '', phone: '', contactType: 'group',
             }).catch(() => {});
+          }
+          if (!avatarUrl) {
+            const dbRes: any = await DataAccessor.getGroupMembers({ zaloId: accountId, groupId }).catch(() => null);
+            const rows: any[] = (dbRes?.members || []).filter((row: any) => row?.member_id && /^\d+$/.test(String(row.member_id).trim()));
+            if (rows.length > 0) {
+              queueInfo(accountId, groupId, mergeGroupMembers(cachedInfo(accountId, groupId), groupId, name || groupId, rows));
+            }
           }
         }
       } catch (err) {

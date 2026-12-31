@@ -1,4 +1,4 @@
-import { ioPressureActive } from '../../../utils/startup/ioPressure';
+import { ioPressureActive, setBulkSyncActive } from '../../../utils/startup/ioPressure';
 /**
  * MobileSyncService - "Đồng bộ tin nhắn từ điện thoại" (sync messages from phone) for a Zalo account.
  *
@@ -63,17 +63,20 @@ const CONFIRM_TIMEOUT_MS = 5 * 60 * 1000;
 const BACKUP_TIMEOUT_MS = 30 * 60 * 1000;
 /** Sync v2: longest pause between two batches from the phone (zca-js default 30 s; large accounts need up to 3 min) */
 const V2_BATCH_TIMEOUT_MS = 180 * 1000;
-/** ~500 rows per transaction with FTS5 trigger paused ≈ 4-8ms on main thread, plus 8ms timer yield so UI stays 60 FPS even on >100K syncs. */
+/** ~400 rows per coalesced transaction with FTS5 trigger paused ≈ 3-5ms on M2 NVMe, plus 4ms yield so UI stays 60 FPS even on >100K syncs. */
 const IMPORT_BATCH_SIZE = 500;
-const STREAM_IMPORT_CHUNK_SIZE = 100;
-const IMPORT_YIELD_MS = 8;
+const STREAM_IMPORT_CHUNK_SIZE = 400;
+const IMPORT_YIELD_MS = 4;
+const WATERMARK_SETTING_PREFIX = 'zalo_v2_watermarks_v1:';
+const WATERMARK_FLUSH_EVERY = 25;
 const NOISE_BATCH_SIZE = 200;
 const PROFILE_BATCH_SIZE = 50;
 const MAX_PROFILE_LOOKUPS = 1000;
 const PROGRESS_THROTTLE_MS = 400;
 
 function yieldToEventLoop(): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ioPressureActive() ? 250 : IMPORT_YIELD_MS));
+    // Keep yield short even under concurrent background I/O so large sync batches finish swiftly without blocking UI
+    return new Promise((resolve) => setTimeout(resolve, ioPressureActive() ? 20 : IMPORT_YIELD_MS));
 }
 
 const TERMINAL_STAGES: MobileSyncStage[] = ['completed', 'failed', 'cancelled'];
@@ -162,7 +165,15 @@ class MobileSyncService {
         if (existing && !TERMINAL_STAGES.includes(existing.status.stage)) {
             return { success: false, status: existing.status, error: tr('Đang có một phiên đồng bộ chạy cho tài khoản này') };
         }
-        const conn = ConnectionManager.getConnection(zaloId);
+        let conn = ConnectionManager.getConnection(zaloId);
+        // Wait briefly if WebSocket is mid-reconnect instead of rejecting immediately
+        if (conn?.api && !conn.connected) {
+            for (let i = 0; i < 8; i++) {
+                await new Promise(resolve => setTimeout(resolve, 500));
+                conn = ConnectionManager.getConnection(zaloId);
+                if (conn?.api && conn.connected) break;
+            }
+        }
         if (!conn?.api || !conn.connected) return { success: false, error: tr('Tài khoản không online') };
         const method: MobileSyncMethod = request.method === 'backup' ? 'backup' : 'v2';
         if (method === 'v2') {
@@ -277,7 +288,34 @@ class MobileSyncService {
         if (isStreamingSyncV2Supported(api)) {
             const touched = new Map<string, boolean>();
             const unknownTypes = new Set<number>();
+            const watermarkKey = `${WATERMARK_SETTING_PREFIX}${zaloId}`;
+            const watermarks = new Map<string, { fromTs: number; toTs: number }>();
+            let dirtyWatermarks = 0;
+            try {
+                const rawWm = EventBroadcaster.withBossDb(db => db.getSetting(watermarkKey));
+                if (rawWm) {
+                    const parsed = JSON.parse(rawWm) as Record<string, [number, number]>;
+                    for (const [tid, pair] of Object.entries(parsed || {})) {
+                        if (Array.isArray(pair) && pair.length === 2) {
+                            watermarks.set(tid, { fromTs: Number(pair[0]) || 0, toTs: Number(pair[1]) || 0 });
+                        }
+                    }
+                }
+            } catch {}
+            const flushWatermarks = () => {
+                if (dirtyWatermarks === 0) return;
+                dirtyWatermarks = 0;
+                try {
+                    const serialized: Record<string, [number, number]> = {};
+                    for (const [tid, wm] of watermarks.entries()) {
+                        serialized[tid] = [wm.fromTs, wm.toTs];
+                    }
+                    EventBroadcaster.withBossDb(db => db.setSetting(watermarkKey, JSON.stringify(serialized)));
+                } catch {}
+            };
+
             session.importing = true;
+            setBulkSyncActive(true);
             EventBroadcaster.runOnBossDb((db) => db.beginBulkHistorySync());
             try {
                 this.setStage(session, 'waiting_confirm', tr('Mở Zalo trên điện thoại và bấm "Đồng ý" để đồng bộ tin nhắn sang máy tính'));
@@ -286,15 +324,37 @@ class MobileSyncService {
                     deviceName: V2_DEVICE_NAME,
                     confirmTimeout: CONFIRM_TIMEOUT_MS,
                     batchTimeout: V2_BATCH_TIMEOUT_MS,
+                    watermarks,
+                    onConversationSynced: (threadId, syncedFromTs, syncedToTs) => {
+                        if (!threadId || syncedToTs <= 0) return;
+                        const prev = watermarks.get(threadId);
+                        if (!prev) {
+                            watermarks.set(threadId, { fromTs: syncedFromTs, toTs: syncedToTs });
+                        } else {
+                            watermarks.set(threadId, {
+                                fromTs: Math.min(prev.fromTs, syncedFromTs),
+                                toTs: Math.max(prev.toTs, syncedToTs),
+                            });
+                        }
+                        if (++dirtyWatermarks >= WATERMARK_FLUSH_EVERY) {
+                            flushWatermarks();
+                        }
+                    },
                     getLatestApi: () => ConnectionManager.getConnection(zaloId)?.api || api,
                     onReconnecting: (msg) => {
-                        session.status.message = msg;
+                        session.status = { ...session.status, message: msg, stats: { ...stats }, updatedAt: Date.now() };
                         this.emit(session, true);
+                    },
+                    onStatusText: (stage, message) => {
+                        if (session.cancelled || TERMINAL_STAGES.includes(session.status.stage)) return;
+                        session.status = { ...session.status, stage, message, stats: { ...stats }, updatedAt: Date.now() };
+                        this.emit(session, false);
                     },
                     shouldAbort: () => session.cancelled,
                     onProgress: (progress: SyncProgress) => this.onV2Progress(session, progress, stats),
-                    onBatch: async (conversations) => {
-                        await this.persistV2Conversations(session, ownId, conversations, fromTs, toTs, stats, touched, unknownTypes);
+                    onBatch: async (conversations, _errors, onConversationDone) => {
+                        await this.persistV2Conversations(session, ownId, conversations, fromTs, toTs, stats, touched, unknownTypes, onConversationDone);
+                        Logger.log(`[MobileSync] ${zaloId}: tiến độ ${stats.conversationsResolved + stats.conversationsUnresolved}/${stats.conversations || '?'} hội thoại, đã lưu ${stats.messagesImported.toLocaleString(appLocale())} tin mới`);
                     },
                     log: (msg) => Logger.warn(`[MobileSync] ${zaloId}: ${msg}`),
                 });
@@ -306,7 +366,12 @@ class MobileSyncService {
                 }
                 if (unknownTypes.size) Logger.warn(`[MobileSync] ${zaloId}: bỏ qua loại tin chưa hỗ trợ: ${[...unknownTypes].join(', ')}`);
                 if (touched.size > 0) {
-                    await this.refreshMissingProfiles(api, zaloId, touched).catch(() => {});
+                    const touchedSnapshot = new Map(touched);
+                    const bgTimer = setTimeout(() => {
+                        const latestApi = ConnectionManager.getConnection(zaloId)?.api || api;
+                        void this.refreshMissingProfiles(latestApi, zaloId, touchedSnapshot).catch(() => {});
+                    }, 2000);
+                    (bgTimer as any).unref?.();
                 }
                 stats.durationMs = Date.now() - startedAt;
                 if (session.cancelled || summary.aborted) {
@@ -327,7 +392,12 @@ class MobileSyncService {
                 return;
             } catch (err: any) {
                 if (touched.size > 0) {
-                    await this.refreshMissingProfiles(api, zaloId, touched).catch(() => {});
+                    const touchedSnapshot = new Map(touched);
+                    const bgTimer = setTimeout(() => {
+                        const latestApi = ConnectionManager.getConnection(zaloId)?.api || api;
+                        void this.refreshMissingProfiles(latestApi, zaloId, touchedSnapshot).catch(() => {});
+                    }, 2000);
+                    (bgTimer as any).unref?.();
                 }
                 stats.durationMs = Date.now() - startedAt;
                 if (session.cancelled || err instanceof MobileSyncCancelled) {
@@ -347,7 +417,9 @@ class MobileSyncService {
                 else this.fail(session, `${known.message}${savedSuffix}`, stats);
                 return;
             } finally {
+                flushWatermarks();
                 EventBroadcaster.runOnBossDb((db) => db.endBulkHistorySync());
+                setBulkSyncActive(false);
                 session.importing = false;
             }
         }
@@ -409,18 +481,53 @@ class MobileSyncService {
         stats: MobileSyncStats,
         touched: Map<string, boolean>,
         unknownTypes: Set<number>,
+        onConversationDone?: () => void,
     ): Promise<void> {
         const zaloId = session.zaloId;
+        // Coalesce consecutive small conversations into ~400-row bulk transactions so 5,000 tiny chats
+        // become ~200 fast SQLite commits instead of 5,000 separate WAL fsyncs.
+        let pendingMessages: ImportedZaloMessage[] = [];
+        const pendingThreadGroups = new Map<string, boolean>();
+        let importedSinceEmit = 0;
+
+        const flushPending = async () => {
+            if (!pendingMessages.length) return;
+            const batch = pendingMessages;
+            pendingMessages = [];
+            const result = EventBroadcaster.withBossDb(db => db.saveHistoryMessagesBulk(zaloId, batch));
+            stats.messagesImported += result.inserted;
+            stats.messagesSkipped += result.ignored;
+            importedSinceEmit += result.inserted;
+            for (const threadId of result.threads) {
+                touched.set(threadId, pendingThreadGroups.get(threadId) ?? false);
+            }
+            pendingThreadGroups.clear();
+            if (importedSinceEmit >= 500) {
+                importedSinceEmit = 0;
+                session.status = {
+                    ...session.status,
+                    stage: 'importing',
+                    stats: { ...stats },
+                    updatedAt: Date.now(),
+                };
+                this.emit(session, false);
+            }
+            await yieldToEventLoop();
+        };
+
         for (const conversation of conversations) {
             this.throwIfCancelled(session);
             stats.messagesRead += conversation.messages.length;
             if (!conversation.threadId) {
                 stats.conversationsUnresolved++;
                 stats.messagesSkipped += conversation.messages.length;
+                session.status = { ...session.status, stats: { ...stats }, updatedAt: Date.now() };
+                onConversationDone?.();
                 continue;
             }
             stats.conversationsResolved++;
             const isGroup = Number(conversation.type) === 1;
+            const threadIdStr = String(conversation.threadId);
             for (let start = 0; start < conversation.messages.length; start += STREAM_IMPORT_CHUNK_SIZE) {
                 this.throwIfCancelled(session);
                 const converted = convertSyncedConversation({
@@ -431,14 +538,19 @@ class MobileSyncService {
                 stats.messagesSkipped += converted.skipped;
                 stats.messagesOutOfRange += converted.outOfRange;
                 if (converted.messages.length) {
-                    const result = EventBroadcaster.withBossDb(db => db.saveHistoryMessagesBulk(zaloId, converted.messages));
-                    stats.messagesImported += result.inserted;
-                    stats.messagesSkipped += result.ignored;
-                    for (const threadId of result.threads) touched.set(threadId, isGroup);
+                    pendingThreadGroups.set(threadIdStr, isGroup);
+                    for (const msg of converted.messages) {
+                        pendingMessages.push(msg);
+                    }
+                    if (pendingMessages.length >= STREAM_IMPORT_CHUNK_SIZE) {
+                        await flushPending();
+                    }
                 }
-                await yieldToEventLoop();
             }
+            session.status = { ...session.status, stats: { ...stats }, updatedAt: Date.now() };
+            onConversationDone?.();
         }
+        await flushPending();
     }
 
     private onV2Progress(session: SyncSession, progress: SyncProgress, stats: MobileSyncStats): void {
@@ -469,6 +581,7 @@ class MobileSyncService {
             }
             session.status = {
                 ...session.status,
+                stats: { ...stats },
                 message: tr('Đã tải {{done}}/{{total}} hội thoại ({{messages}} tin)', {
                     done: progress.conversations, total: progress.totalConversations, messages: progress.messages.toLocaleString(appLocale()),
                 }),
@@ -823,21 +936,45 @@ class MobileSyncService {
         const ids = EventBroadcaster.withBossDb(db => db.getContactIdsWithoutProfile(zaloId, Array.from(touched.keys())));
         const users = ids.filter(id => !touched.get(id)).slice(0, MAX_PROFILE_LOOKUPS);
         const groups = ids.filter(id => touched.get(id)).slice(0, MAX_PROFILE_LOOKUPS);
-        for (let i = 0; i < users.length; i += PROFILE_BATCH_SIZE) {
-            const chunk = users.slice(i, i + PROFILE_BATCH_SIZE);
+        const isRateLimit = (msg: string) => /vượt quá số request|rate.?limit|too many|429/i.test(msg);
+        const pauseBetweenBatches = () => new Promise<void>(resolve => setTimeout(resolve, ioPressureActive() ? 1500 : 450));
+
+        const useMiniProfiles = typeof api?.getMiniProfiles === 'function';
+        const userBatchSize = useMiniProfiles ? 150 : PROFILE_BATCH_SIZE;
+        for (let i = 0; i < users.length; i += userBatchSize) {
+            const chunk = users.slice(i, i + userBatchSize);
             try {
-                const res: any = await api.getUserInfo(chunk);
-                const profiles = res?.changed_profiles || {};
-                EventBroadcaster.withBossDb(db => {
-                    for (const id of chunk) {
-                        const p = profiles[id] || profiles[`${id}_0`];
-                        const name = p?.displayName || p?.zaloName || '';
-                        if (name) db.updateContactProfile(zaloId, id, name, p?.avatar || '', '', 'user');
+                if (useMiniProfiles) {
+                    const profiles = await api.getMiniProfiles(chunk);
+                    if (profiles && typeof profiles === 'object') {
+                        EventBroadcaster.withBossDb(db => {
+                            for (const id of chunk) {
+                                const p = profiles[id];
+                                const name = p?.zaloName || p?.displayName || '';
+                                if (name) db.updateContactProfile(zaloId, id, name, p?.avatar || '', '', 'user');
+                            }
+                        });
                     }
-                });
+                } else {
+                    const res: any = await api.getUserInfo(chunk);
+                    const profiles = res?.changed_profiles || {};
+                    EventBroadcaster.withBossDb(db => {
+                        for (const id of chunk) {
+                            const p = profiles[id] || profiles[`${id}_0`];
+                            const name = p?.displayName || p?.zaloName || '';
+                            if (name) db.updateContactProfile(zaloId, id, name, p?.avatar || '', '', 'user');
+                        }
+                    });
+                }
             } catch (err: any) {
-                Logger.warn(`[MobileSync] ${zaloId}: getUserInfo lỗi: ${err?.message}`);
+                const msg = String(err?.message || err || '');
+                Logger.warn(`[MobileSync] ${zaloId}: ${useMiniProfiles ? 'getMiniProfiles' : 'getUserInfo'} lỗi: ${msg}`);
+                if (isRateLimit(msg)) {
+                    Logger.warn(`[MobileSync] ${zaloId}: dừng làm mới tên người dùng do Zalo giới hạn tốc độ`);
+                    break;
+                }
             }
+            if (i + userBatchSize < users.length) await pauseBetweenBatches();
         }
         for (let i = 0; i < groups.length; i += PROFILE_BATCH_SIZE) {
             const chunk = groups.slice(i, i + PROFILE_BATCH_SIZE);
@@ -851,8 +988,14 @@ class MobileSyncService {
                     }
                 });
             } catch (err: any) {
-                Logger.warn(`[MobileSync] ${zaloId}: getGroupInfo lỗi: ${err?.message}`);
+                const msg = String(err?.message || err || '');
+                Logger.warn(`[MobileSync] ${zaloId}: getGroupInfo lỗi: ${msg}`);
+                if (isRateLimit(msg)) {
+                    Logger.warn(`[MobileSync] ${zaloId}: dừng làm mới tên nhóm do Zalo giới hạn tốc độ`);
+                    break;
+                }
             }
+            if (i + PROFILE_BATCH_SIZE < groups.length) await pauseBetweenBatches();
         }
     }
 
@@ -898,8 +1041,8 @@ class MobileSyncService {
 
     private setProgress(session: SyncSession, progress: number): void {
         const value = Math.max(0, Math.min(100, Math.round(progress)));
-        if (value === session.status.progress) return;
         session.status = { ...session.status, progress: value, updatedAt: Date.now() };
+        // Always pass through emit() (throttled to PROGRESS_THROTTLE_MS) so message/stats updates still refresh even when rounded % is unchanged
         this.emit(session, value === 100);
     }
 

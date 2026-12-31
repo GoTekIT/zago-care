@@ -1,6 +1,8 @@
 import { useEmployeeStore } from '@/store/employee/employeeStore';
 import type { TelegramHistoryImportTarget } from '../../../../shared/telegram/telegramHistoryImport';
 import { requestTelegramUserAvatar } from '@/lib/chat/telegram/telegramAvatarLoader';
+import { groupAvatarSatisfied, requestGroupAvatar } from '@/lib/chat/conversations/groupAvatarLoader';
+import GroupAvatar from '@/components/common/avatars/GroupAvatar';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useChatStore } from '@/store/chat/chatStore';
 import { useShallow } from 'zustand/react/shallow';
@@ -675,10 +677,16 @@ export default function ChatHeader() {
   // The real channel of the conversation (resolveChannel): old rows tagged 'zalo', or pinned conversations not yet in the store, are not Zalo
   const threadChannel = resolveChannel(contact, activeAccount);
   useEffect(() => {
-    if (activeAccountId && activeThreadId && !isGroup && !avatarUrl && isTelegramUser(threadChannel)) {
+    if (!activeAccountId || !activeThreadId) return;
+    if (!isGroup && !avatarUrl && isTelegramUser(threadChannel)) {
       requestTelegramUserAvatar(activeAccountId, activeThreadId);
+    } else if (isGroup) {
+      const info = (groupInfoCache[activeAccountId] || {})[activeThreadId];
+      if (!avatarUrl || avatarFailed || !groupAvatarSatisfied(avatarUrl, info)) {
+        requestGroupAvatar(activeAccountId, activeThreadId);
+      }
     }
-  }, [activeAccountId, activeThreadId, avatarUrl, isGroup, threadChannel]);
+  }, [activeAccountId, activeThreadId, avatarUrl, avatarFailed, isGroup, threadChannel, groupInfoCache]);
   if (!activeThreadId || !activeAccountId) return null;
 
   // Zalo "My Documents": the existing Zalo conversation (ID = the session's send2me_id, not your own UID); Telegram: Saved Messages
@@ -719,7 +727,7 @@ export default function ChatHeader() {
           // Retry the avatar for both Zalo and Facebook
           if (activeAccountId && activeThreadId) {
             import('@/lib/contacts/avatarRetry').then(({ handleAvatarError }) =>
-              handleAvatarError({ ownerId: activeAccountId, contactId: activeThreadId, channel: threadChannel })
+              handleAvatarError({ ownerId: activeAccountId, contactId: activeThreadId, channel: threadChannel, isGroup })
             ).then(newUrl => {
               if (newUrl) {
                 updateContact(activeAccountId!, { contact_id: activeThreadId, avatar_url: newUrl });
@@ -730,56 +738,7 @@ export default function ChatHeader() {
         }} />;
     }
     if (isGroup) {
-      const members = groupInfo?.members?.filter(m => m.avatar).slice(0, 4) || [];
-      if (members.length >= 4) {
-        return (
-          <div className="w-9 h-9 rounded-full overflow-hidden grid grid-cols-2 grid-rows-2 bg-green-700 flex-shrink-0">
-            {members.slice(0, 4).map((m, i) => (
-              <div key={i} className="overflow-hidden">
-                <img src={toLocalMediaUrl(m.avatar)} alt="" className="w-full h-full object-cover"
-                  onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
-              </div>
-            ))}
-          </div>
-        );
-      }
-      if (members.length === 3) {
-        return (
-          <div className="w-9 h-9 rounded-full overflow-hidden flex flex-row bg-green-700 flex-shrink-0">
-            <div className="flex-1 h-full overflow-hidden">
-              <img src={members[0].avatar} alt="" className="w-full h-full object-cover"
-                onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
-            </div>
-            <div className="flex-1 h-full flex flex-col overflow-hidden">
-              <div className="flex-1 overflow-hidden">
-                <img src={members[1].avatar} alt="" className="w-full h-full object-cover"
-                  onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
-              </div>
-              <div className="flex-1 border-t border-border/40 overflow-hidden">
-                <img src={members[2].avatar} alt="" className="w-full h-full object-cover"
-                  onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
-              </div>
-            </div>
-          </div>
-        );
-      }
-      if (members.length === 2) {
-        return (
-          <div className="w-9 h-9 rounded-full overflow-hidden flex flex-row bg-green-700 flex-shrink-0">
-            <div className="flex-1 h-full overflow-hidden">
-              <img src={members[0].avatar} alt="" className="w-full h-full object-cover"
-                onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
-            </div>
-            <div className="flex-1 h-full border-l border-border/40 overflow-hidden">
-              <img src={members[1].avatar} alt="" className="w-full h-full object-cover"
-                onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
-            </div>
-          </div>
-        );
-      }
-      return (
-        <PeerInitials id={activeThreadId} name={displayName} fallback="G" className="w-9 h-9 text-xs" />
-      );
+      return <GroupAvatar avatarUrl="" groupInfo={groupInfo} name={displayName} id={activeThreadId} size="sm" />;
     }
     return (
       <PeerInitials id={activeThreadId} name={displayName} fallback="U" className="w-9 h-9 text-xs hover:ring-2 hover:ring-blue-400 transition-all" />

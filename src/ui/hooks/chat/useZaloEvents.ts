@@ -26,7 +26,7 @@ import { CHANNEL, isZalo, isFacebook, isTelegram, isTelegramForumGeneral } from 
 import { playNotificationSound, showDesktopNotification, requestNotificationPermission } from '../../lib/notifications/NotificationService';
 import { inAppToastAllowed, useInAppNotifyStore } from '@/store/chat/inAppNotifyStore';
 import { isFreshForNotify } from '@/lib/chat/notifications/inAppNotify';
-import { getFilteredUnreadCount, queueBadgeRefresh } from '@/lib/notifications/badgeUtils';
+import { queueBadgeRefresh } from '@/lib/notifications/badgeUtils';
 import { createCatchUpBatcher, isDeferrableCatchUpMessage } from '@/lib/chat/realtime/catchUpEventBatcher';
 import { noteForumTopicMessage } from '@/lib/chat/telegram/forumTopicsLive';
 import Logger from "../../../utils/Logger";
@@ -1031,7 +1031,7 @@ export function useZaloEvents() {
       const threadType = activeContact?.contact_type === 'group' ? 1 : 0;
       // Platforms (Zalo / Telegram / Facebook): report when the user acts; focus when the app opens does not count as seen
       liveReadSync.noteThreadShown({ accountId, threadId, threadType, topicId });
-      ipc.app?.setBadge(getFilteredUnreadCount());
+      queueBadgeRefresh((count) => ipc.app?.setBadge(count));
     };
     const markShownThreadRead = () => {
       timer = null;
@@ -1116,9 +1116,11 @@ export function useZaloEvents() {
     const contactRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const contactRefreshInFlight = new Set<string>();
     const pendingContactRefresh = new Map<string, boolean>();
+    const lastBgContactRefreshAt = new Map<string, number>();
+    const BG_INACTIVE_REFRESH_COOLDOWN_MS = 90_000;
     let eventSubscriptionActive = true;
 
-    function scheduleTelegramContactRefresh(accountId: string): void {
+    function scheduleTelegramContactRefresh(accountId: string, delayMs = 800): void {
       if (!eventSubscriptionActive || contactRefreshTimers.has(accountId) || contactRefreshInFlight.has(accountId)) return;
       contactRefreshTimers.set(accountId, setTimeout(async () => {
         contactRefreshTimers.delete(accountId);
@@ -1146,7 +1148,7 @@ export function useZaloEvents() {
           contactRefreshInFlight.delete(accountId);
           if (pendingContactRefresh.has(accountId)) scheduleTelegramContactRefresh(accountId);
         }
-      }, 300));
+      }, delayMs));
     }
 
     // Electron delivers the IPC notifications independently. A tiny Telegram
@@ -1712,14 +1714,22 @@ export function useZaloEvents() {
         catchUpMessages.defer(data);
         return;
       }
-      catchUpMessages.flush();
+      // Handle active-thread / sent messages immediately without flushing hundreds of queued background catch-up messages.
       handleIncomingMessage(data);
     });
-    /** Other events (edit / delete / reaction / reload unread count...) only run after the pending catch-up messages are in the store. */
+    /** Flush queued background catch-up messages ONLY when an event touches the active account/thread. */
     const afterCatchUp = {
       on: (channel: string, handler: (data: any) => void): (() => void) =>
         ipc.on(channel, (data: any) => {
-          catchUpMessages.flush();
+          if (catchUpMessages.size() > 0) {
+            const activeAcc = String(useAccountStore.getState().activeAccountId || '');
+            const activeTid = String(useChatStore.getState().activeThreadId || '');
+            const evAcc = String(data?.zaloId || data?.ownerZaloId || '');
+            const evTid = String(data?.threadId || data?.contactId || '');
+            if (evAcc && evAcc === activeAcc && (!evTid || evTid === activeTid)) {
+              catchUpMessages.flush();
+            }
+          }
           handler(data);
         }),
     };
@@ -2065,7 +2075,7 @@ export function useZaloEvents() {
             unread_count: Math.max(1, Number(data.unread) || 0, contact.unread_count || 0),
           });
         }
-        ipc.app?.setBadge(getFilteredUnreadCount());
+        queueBadgeRefresh((count) => ipc.app?.setBadge(count));
         return;
       }
       // Read on another machine (the employee's REST mark-read call emits { zaloId, contactId, unread: 0 }): the unread count is
@@ -2077,7 +2087,7 @@ export function useZaloEvents() {
         const contact = (useChatStore.getState().contacts[zaloId] || []).find((item) => item.contact_id === contactId);
         if (contact && ((contact.unread_count || 0) > 0 || contact.marked_unread)) {
           useChatStore.getState().clearUnread(zaloId, contactId, { keepMark: Number(data?.markedUnread) !== 0 });
-          ipc.app?.setBadge(getFilteredUnreadCount());
+          queueBadgeRefresh((count) => ipc.app?.setBadge(count));
         }
         return;
       }
@@ -2089,7 +2099,7 @@ export function useZaloEvents() {
         const contact = (useChatStore.getState().contacts[zaloId] || []).find((item) => item.contact_id === contactId);
         if (contact && (contact.unread_count || 0) > unread) {
           useChatStore.getState().updateContact(zaloId, { contact_id: contactId, unread_count: unread });
-          ipc.app?.setBadge(getFilteredUnreadCount());
+          queueBadgeRefresh((count) => ipc.app?.setBadge(count));
         }
         return;
       }
@@ -2107,9 +2117,26 @@ export function useZaloEvents() {
         mergeTelegramBackfill(zaloId, data.threadIds.map(String));
       }
 
+      const isBgSource =
+        data.source === 'telegram_dialog_watch' ||
+        data.source === 'telegram_membership_reconcile' ||
+        data.source === 'telegram_history_batch';
+      const isActiveAccount = useAccountStore.getState().activeAccountId === zaloId;
+      if (isBgSource && !isActiveAccount) {
+        const lastAt = lastBgContactRefreshAt.get(zaloId) || 0;
+        if (Date.now() - lastAt < BG_INACTIVE_REFRESH_COOLDOWN_MS) {
+          queueBadgeRefresh((count) => ipc.app?.setBadge(count));
+          return;
+        }
+        lastBgContactRefreshAt.set(zaloId, Date.now());
+        pendingContactRefresh.set(zaloId, true);
+        scheduleTelegramContactRefresh(zaloId, 2_000);
+        return;
+      }
+
       const historyOnly = data.source === 'telegram_history_batch';
       pendingContactRefresh.set(zaloId, historyOnly && pendingContactRefresh.get(zaloId) !== false);
-      scheduleTelegramContactRefresh(zaloId);
+      scheduleTelegramContactRefresh(zaloId, isBgSource ? 1_500 : 800);
     });
 
     const unsubLocalPath = afterCatchUp.on('event:localPath', (data: any) => {
@@ -2690,7 +2717,7 @@ export function useZaloEvents() {
       if (chat.activeThreadId === contactId && useAccountStore.getState().activeAccountId === zaloId) {
         useChatStore.getState().setActiveThread(null);
       }
-      ipc.app?.setBadge(getFilteredUnreadCount());
+      queueBadgeRefresh((count) => ipc.app?.setBadge(count));
     }));
     // Media library: drop the 30-minute cache (employee) + tell the open library window to reload ('library:changed')
     const libraryChanged = (action: 'added' | 'updated' | 'deleted') => (data: any) => {

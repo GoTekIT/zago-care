@@ -66,8 +66,8 @@ const IDLE_CALM_SAMPLES = 4;
 export function settleWhenMainIdle(reason: string, opts: { minDelayMs?: number; maxWaitMs?: number } = {}): void {
   if (settled || idleWatchStarted) return;
   idleWatchStarted = true;
-  const minDelayMs = opts.minDelayMs ?? 2_000;
-  const maxWaitMs = opts.maxWaitMs ?? 20_000;
+  const minDelayMs = opts.minDelayMs ?? 1_200;
+  const maxWaitMs = opts.maxWaitMs ?? 8_000;
   const startedAt = Date.now();
   let calm = 0;
   let expectedAt = startedAt + IDLE_SAMPLE_MS;

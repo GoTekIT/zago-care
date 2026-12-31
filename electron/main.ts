@@ -63,7 +63,7 @@ import FileStorageService from '../src/services/file/FileStorageService';
 import TrackingService from '../src/services/tracking/TrackingService';
 import { SHOW_DEV_TOOLS, IS_DEV_BUILD } from '../src/configs/app/BuildConfig';
 import Logger from '../src/utils/Logger';
-import { armStartupSettleFallback, settleWhenMainIdle } from '../src/utils/startup/startupSettle';
+import { armStartupSettleFallback, settleWhenMainIdle, whenStartupSettled } from '../src/utils/startup/startupSettle';
 import { startMainThreadWatchdog } from '../src/utils/startup/mainThreadWatchdog';
 import { noteSystemPower, onSystemPower, startWakeWatch } from '../src/utils/startup/systemIdle';
 import { classifyDevLoadFailure, devRecoveryExpired, devRendererRetryDelay } from './app/devRendererRecovery';
@@ -511,7 +511,13 @@ function createWindow() {
     devRendererSuspended = false;
   });
 
-  // ── Renderer crash recovery (sliding 5-minute window so normal long-running sessions never hard-quit) ──
+  // ── Renderer hang / crash visibility & recovery ──
+  mainWindow.on('unresponsive', () => {
+    Logger.warn('[main] Renderer window became unresponsive');
+  });
+  mainWindow.on('responsive', () => {
+    Logger.log('[main] Renderer window recovered and is responsive again');
+  });
   const recentRendererCrashes: number[] = [];
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     // Logger (not console): visible in Settings → Logs of the installed build
@@ -1815,8 +1821,8 @@ app.whenReady().then(async () => {
     if (connectorStartupStarted) return;
     connectorStartupStarted = true;
     console.log('[main] Renderer visible; starting channel connectors');
-    // If the renderer does not report that the UI has finished loading (app:uiSettled), start the background work anyway after 60 seconds
-    armStartupSettleFallback(60_000);
+    // If the renderer does not report that the UI has finished loading (app:uiSettled), start the background work anyway after 20 seconds
+    armStartupSettleFallback(20_000);
 
     reconnectAllFBAccounts().catch(err => {
       console.error('[main] reconnectAllFBAccounts error:', err.message);
@@ -1858,59 +1864,67 @@ app.whenReady().then(async () => {
       runStartupPathMigration();
     }
   }, 30_000).unref();
-  // Resume any active CRM campaigns after restart + start follow-up drip, team collaboration & Lark SLA monitor
-  setTimeout(() => {
-    CRMQueueService.getInstance().resumeActiveCampaigns();
-    CRMQueueService.getInstance().startFollowupScheduler();
-    TeamCollaborationService.getInstance().start();
-    LarkAlertService.getInstance().start();
-    AILearningService.getInstance().start();
-    AIAutoReplyService.getInstance().start();
-    TeamRoutingService.getInstance().start();
-    FanpageAutoCommentService.getInstance().start();
-    AIFollowupService.getInstance().start();
-    AILeadScoringService.getInstance().start();
-    GotekLeadWebhookService.getInstance().start();
-    // Auto-discover & activate any already-logged-in ChatGPT (Codex) / Claude / Gemini account on boot
-    try {
-      const AIAssistantService = require('../src/services/ai/AIAssistantService').default;
-      const autoRes = AIAssistantService.getInstance().autoConfigureSystemAI();
-      Logger.log(`[main] Auto-configured AI on startup: ${autoRes?.message || 'done'}`);
-    } catch {}
-    try {
-      const AIWebLoginService = require('../src/services/ai/AIWebLoginService').default;
-      const webSvc = AIWebLoginService.getInstance();
-      webSvc.configureWebPartitions();
-      const cleanUA = webSvc.getChromeDesktopUA();
-      app.on('web-contents-created', (_ev, contents) => {
-        if (contents.getType() !== 'webview') return;
-        const ses = contents.session;
-        const storagePath = (ses as any)?.storagePath || '';
-        const isAiWeb = storagePath.includes('ai-web-');
-        if (!isAiWeb) return;
-        contents.setUserAgent(cleanUA);
-        contents.setWindowOpenHandler(({ url }) => {
-          if (/^https?:\/\//i.test(url)) {
-            return {
-              action: 'allow',
-              overrideBrowserWindowOptions: {
-                width: 560,
-                height: 680,
-                autoHideMenuBar: true,
-                webPreferences: {
-                  session: ses,
-                  contextIsolation: true,
-                  nodeIntegration: false,
-                  sandbox: true,
+  // Defer non-critical background services until startup settles, staggered so the main thread never stalls on boot.
+  whenStartupSettled(() => {
+    setTimeout(() => {
+      try {
+        CRMQueueService.getInstance().resumeActiveCampaigns();
+        CRMQueueService.getInstance().startFollowupScheduler();
+        TeamCollaborationService.getInstance().start();
+        LarkAlertService.getInstance().start();
+        TeamRoutingService.getInstance().start();
+        FanpageAutoCommentService.getInstance().start();
+        GotekLeadWebhookService.getInstance().start();
+      } catch (err: any) {
+        console.error('[main] background CRM/Team services init error:', err?.message || err);
+      }
+    }, 500);
+    setTimeout(() => {
+      try {
+        AILearningService.getInstance().start();
+        AIAutoReplyService.getInstance().start();
+        AIFollowupService.getInstance().start();
+        AILeadScoringService.getInstance().start();
+        // Auto-discover & activate any already-logged-in ChatGPT (Codex) / Claude / Gemini account on boot
+        const AIAssistantService = require('../src/services/ai/AIAssistantService').default;
+        const autoRes = AIAssistantService.getInstance().autoConfigureSystemAI();
+        Logger.log(`[main] Auto-configured AI on startup: ${autoRes?.message || 'done'}`);
+      } catch {}
+      try {
+        const AIWebLoginService = require('../src/services/ai/AIWebLoginService').default;
+        const webSvc = AIWebLoginService.getInstance();
+        webSvc.configureWebPartitions();
+        const cleanUA = webSvc.getChromeDesktopUA();
+        app.on('web-contents-created', (_ev, contents) => {
+          if (contents.getType() !== 'webview') return;
+          const ses = contents.session;
+          const storagePath = (ses as any)?.storagePath || '';
+          const isAiWeb = storagePath.includes('ai-web-');
+          if (!isAiWeb) return;
+          contents.setUserAgent(cleanUA);
+          contents.setWindowOpenHandler(({ url }) => {
+            if (/^https?:\/\//i.test(url)) {
+              return {
+                action: 'allow',
+                overrideBrowserWindowOptions: {
+                  width: 560,
+                  height: 680,
+                  autoHideMenuBar: true,
+                  webPreferences: {
+                    session: ses,
+                    contextIsolation: true,
+                    nodeIntegration: false,
+                    sandbox: true,
+                  },
                 },
-              },
-            };
-          }
-          return { action: 'deny' };
+              };
+            }
+            return { action: 'deny' };
+          });
         });
-      });
-    } catch {}
-  }, 3000);
+      } catch {}
+    }, 2000);
+  });
   // Initialize ERP Calendar reminders scheduler
   setTimeout(() => {
     try {

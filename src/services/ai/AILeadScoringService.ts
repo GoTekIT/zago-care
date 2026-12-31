@@ -236,6 +236,12 @@ class AILeadScoringService {
     private started = false;
     private cachedConfig: LeadScoringConfig | null = null;
     private watchdogTimer: ReturnType<typeof setInterval> | null = null;
+    private aiEnrichLastAt = new Map<string, number>();
+    private aiEnrichInFlight = 0;
+    private aiEnrichGlobalLastAt = 0;
+    private static readonly AI_ENRICH_CONTACT_COOLDOWN_MS = 15 * 60 * 1000;
+    private static readonly AI_ENRICH_GLOBAL_GAP_MS = 20_000;
+    private static readonly AI_ENRICH_MAX_MAP_SIZE = 2048;
 
     public static getInstance(): AILeadScoringService {
         if (!AILeadScoringService.instance) {
@@ -282,9 +288,17 @@ class AILeadScoringService {
         // 1. Realtime Zalo & Telegram message hook
         EventBroadcaster.onBeforeSend('event:message', (payload: any) => {
             try {
+                if (
+                    payload?.silent ||
+                    payload?.isCatchUp ||
+                    payload?.suppressNotification ||
+                    payload?.isHistory
+                ) {
+                    return;
+                }
                 const msg = payload?.message;
-                // Skip group chats (type === 1) immediately before touching config/DB
-                if (!msg || Number(msg.type) === 1) return;
+                // Skip group chats (type === 1) and bots immediately before touching config/DB
+                if (!msg || Number(msg.type) === 1 || Number(msg.is_cov_bot) === 1) return;
                 if (!this.getConfig().enabled) return;
                 const ownerZaloId = String(payload?.zaloId || '');
                 if (!ownerZaloId) return;
@@ -466,42 +480,75 @@ class AILeadScoringService {
         let suggestedReply = evalRes.suggestedReply || existing?.suggested_reply || '';
 
         // Optional fast AI enrichment for hot leads if an AI assistant is configured
+        // Guarded by quiet-chat check, per-contact 15-min cooldown, global 20s gap, and max 1 concurrent call
         if (cfg.useAiEnrichment && finalTier === 'hot' && params.content.length >= 15) {
-            try {
-                const aiSvc = AIAssistantService.getInstance();
-                const primary = aiSvc.getDefaultAssistant();
-                if (primary && primary.enabled && !String(primary.platform || '').startsWith('web_')) {
-                    const resp = await Promise.race([
-                        aiSvc.chatRaw(
-                            primary.id,
-                            [
-                                {
-                                    role: 'system',
-                                    content:
-                                        'Bạn là chuyên gia chốt sale B2B/CSKH tiếng Việt. Trả về JSON duy nhất: {"summary":"tóm tắt nhu cầu 1 câu ngắn","reply":"1 câu gợi ý trả lời chốt sale tự nhiên, lịch sự"}',
-                                },
-                                {
-                                    role: 'user',
-                                    content: `Khách "${displayName || params.contactId}" (${channel}) vừa nhắn: "${params.content.slice(0, 400)}"`,
-                                },
-                            ],
-                            { maxTokens: 260, temperature: 0.4 },
-                            { feature: 'chat', channel },
-                        ),
-                        new Promise<null>((r) => setTimeout(() => r(null), 9000)),
-                    ]);
-                    if (resp?.result) {
-                        const raw = String(resp.result);
-                        const s = raw.indexOf('{');
-                        const e = raw.lastIndexOf('}');
-                        if (s !== -1 && e > s) {
-                            const parsed = JSON.parse(raw.slice(s, e + 1));
-                            if (parsed.summary) intentSummary = String(parsed.summary).slice(0, 240);
-                            if (parsed.reply) suggestedReply = String(parsed.reply).slice(0, 420);
+            const enrichKey = `${params.ownerZaloId}:${params.contactId}`;
+            const lastForContact = this.aiEnrichLastAt.get(enrichKey) || 0;
+            const canEnrichNow =
+                this.aiEnrichInFlight < 1 &&
+                now - this.aiEnrichGlobalLastAt >= AILeadScoringService.AI_ENRICH_GLOBAL_GAP_MS &&
+                now - lastForContact >= AILeadScoringService.AI_ENRICH_CONTACT_COOLDOWN_MS;
+            if (canEnrichNow) {
+                let isQuietChat = false;
+                try {
+                    const quietRow = db.queryOne<{ is_muted?: number; is_in_others?: number; telegram_archived?: number }>(
+                        `SELECT is_muted, is_in_others, telegram_archived FROM contacts WHERE owner_zalo_id = ? AND contact_id = ? LIMIT 1`,
+                        [params.ownerZaloId, params.contactId],
+                    );
+                    isQuietChat = Boolean(
+                        quietRow &&
+                        (Number(quietRow.is_muted) === 1 ||
+                            Number(quietRow.is_in_others) === 1 ||
+                            Number(quietRow.telegram_archived) === 1),
+                    );
+                } catch {}
+                if (!isQuietChat) {
+                    const aiSvc = AIAssistantService.getInstance();
+                    const primary = aiSvc.getDefaultAssistant();
+                    if (primary && primary.enabled && !String(primary.platform || '').startsWith('web_')) {
+                        this.aiEnrichInFlight++;
+                        this.aiEnrichGlobalLastAt = now;
+                        this.aiEnrichLastAt.set(enrichKey, now);
+                        if (this.aiEnrichLastAt.size > AILeadScoringService.AI_ENRICH_MAX_MAP_SIZE) {
+                            const oldest = this.aiEnrichLastAt.keys().next().value;
+                            if (oldest) this.aiEnrichLastAt.delete(oldest);
+                        }
+                        try {
+                            const resp = await Promise.race([
+                                aiSvc.chatRaw(
+                                    primary.id,
+                                    [
+                                        {
+                                            role: 'system',
+                                            content:
+                                                'Bạn là chuyên gia chốt sale B2B/CSKH tiếng Việt. Trả về JSON duy nhất: {"summary":"tóm tắt nhu cầu 1 câu ngắn","reply":"1 câu gợi ý trả lời chốt sale tự nhiên, lịch sự"}',
+                                        },
+                                        {
+                                            role: 'user',
+                                            content: `Khách "${displayName || params.contactId}" (${channel}) vừa nhắn: "${params.content.slice(0, 400)}"`,
+                                        },
+                                    ],
+                                    { maxTokens: 260, temperature: 0.4 },
+                                    { feature: 'chat', channel },
+                                ),
+                                new Promise<null>((r) => setTimeout(() => r(null), 9000)),
+                            ]);
+                            if (resp?.result) {
+                                const raw = String(resp.result);
+                                const s = raw.indexOf('{');
+                                const e = raw.lastIndexOf('}');
+                                if (s !== -1 && e > s) {
+                                    const parsed = JSON.parse(raw.slice(s, e + 1));
+                                    if (parsed.summary) intentSummary = String(parsed.summary).slice(0, 240);
+                                    if (parsed.reply) suggestedReply = String(parsed.reply).slice(0, 420);
+                                }
+                            }
+                        } catch {} finally {
+                            this.aiEnrichInFlight = Math.max(0, this.aiEnrichInFlight - 1);
                         }
                     }
                 }
-            } catch {}
+            }
         }
 
         let larkAlertedAt = existing?.lark_alerted_at || 0;

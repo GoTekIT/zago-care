@@ -110,6 +110,7 @@ class StorageOptimizerService {
       if (out.length >= cap) break;
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
+        if (entry.name === '_avatars') continue;
         await this.walkDirFilesAsync(fullPath, out, cap);
       } else if (entry.isFile()) {
         try {

@@ -76,6 +76,8 @@ export default function MobileSyncButton() {
   const [open, setOpen] = useState(false);
   const [statuses, setStatuses] = useState<Record<string, MobileSyncStatus>>({});
   const [busy, setBusy] = useState(false);
+  const [startedAtMap, setStartedAtMap] = useState<Record<string, number>>({});
+  const [nowTick, setNowTick] = useState(() => Date.now());
   /** Merged inbox mode: the accounts the user picks in the modal. */
   const [pickedId, setPickedId] = useState<string | null>(null);
   /** Sync time range: defaults to the last 1 week. */
@@ -138,6 +140,16 @@ export default function MobileSyncButton() {
       const stepIdx = stepIndexOf(data.stage);
       if (stepIdx >= 0) lastStepRef.current[data.zaloId] = stepIdx;
       setStatuses(prev => ({ ...prev, [data.zaloId]: data }));
+      if (isActive(data)) {
+        setStartedAtMap(prev => (prev[data.zaloId] ? prev : { ...prev, [data.zaloId]: Date.now() }));
+      } else {
+        setStartedAtMap(prev => {
+          if (!prev[data.zaloId]) return prev;
+          const next = { ...prev };
+          delete next[data.zaloId];
+          return next;
+        });
+      }
 
       if (data.stage === 'completed') {
         void reloadConversations(data.zaloId).catch(() => {});
@@ -192,8 +204,18 @@ export default function MobileSyncButton() {
   }, [targetId]);
 
   // Always mounted so no event is missed while on another account; the button only shows when there is a Zalo account to sync.
-  if (!targetId || !isZaloAccount(account)) return null;
-  const running = isActive(status);
+  const isZalo = Boolean(targetId && isZaloAccount(account));
+  const running = isZalo && isActive(status);
+  useEffect(() => {
+    if (!open || !running) return;
+    const t = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [open, running]);
+  if (!isZalo || !targetId) return null;
+  const elapsedSec = running && targetId && startedAtMap[targetId]
+    ? Math.max(0, Math.floor((nowTick - startedAtMap[targetId]) / 1000))
+    : 0;
+  const elapsedLabel = `${Math.floor(elapsedSec / 60)}:${String(elapsedSec % 60).padStart(2, '0')}`;
   const showAccountPicker = mergedInboxMode && accountOptions.length > 1;
 
   const currentStep = status
@@ -304,36 +326,53 @@ export default function MobileSyncButton() {
                   </div>
 
                   {showProgress && (
-                    <div className="w-full h-1.5 rounded-full bg-muted overflow-hidden">
-                      <div className="h-full bg-blue-500 transition-all duration-300" style={{ width: `${status.progress || 0}%` }} />
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-subtle-foreground tabular-nums">
+                        <span>{status.method === 'v2' && (status.progress || 0) === 0 ? tr('Đang kết nối & chờ dữ liệu lô đầu từ điện thoại...') : tr('Tiến độ đồng bộ')}</span>
+                        <span className="font-semibold text-foreground/80">
+                          {Math.round(status.progress || 0)}%{elapsedSec > 0 ? ` · ${tr('Đã chạy')} ${elapsedLabel}` : ''}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-muted overflow-hidden relative">
+                        {(status.progress || 0) > 0 ? (
+                          <div className="h-full bg-blue-500 transition-all duration-300" style={{ width: `${status.progress || 0}%` }} />
+                        ) : (
+                          <div className="h-full w-1/3 bg-blue-500/80 rounded-full animate-pulse" />
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {status.stage === 'failed' && (
+                    <div className="rounded-lg bg-amber-500/10 border border-amber-500/25 px-3 py-2 text-[11px] text-amber-200 leading-relaxed">
+                      {tr('Gợi ý: Giữ app Zalo trên điện thoại mở sáng màn hình rồi bấm "Đồng bộ lại". Nếu lỗi tiếp diễn, hãy thử chọn "Cách cũ".')}
                     </div>
                   )}
 
-                  {stats && (status.stage === 'completed' || stopped) && (
+                  {stats && (status.stage === 'completed' || stopped || (running && status.method === 'v2')) && (
                     <div className="grid grid-cols-2 gap-2 text-xs">
                       <div className="rounded-lg bg-card border border-border px-3 py-2">
                         <div className="text-subtle-foreground">{tr('Tin nhắn mới')}</div>
-                        <div className="text-foreground font-semibold text-sm">{stats.messagesImported.toLocaleString(appLocale())}</div>
+                        <div className="text-foreground font-semibold text-sm tabular-nums">{stats.messagesImported.toLocaleString(appLocale())}</div>
                       </div>
                       <div className="rounded-lg bg-card border border-border px-3 py-2">
                         <div className="text-subtle-foreground">{tr('Hội thoại')}</div>
-                        <div className="text-foreground font-semibold text-sm">
+                        <div className="text-foreground font-semibold text-sm tabular-nums">
                           {stats.conversationsResolved.toLocaleString(appLocale())}
                           <span className="text-subtle-foreground font-normal">/{stats.conversations.toLocaleString(appLocale())}</span>
                         </div>
                       </div>
-                      {(stats.messagesSkipped > 0 || stats.conversationsUnresolved > 0) && (
+                      {(status.stage === 'completed' || stopped) && (stats.messagesSkipped > 0 || stats.conversationsUnresolved > 0) && (
                         <div className="col-span-2 text-subtle-foreground leading-relaxed">
                           {trx('Bỏ qua {{v1}} tin đã có hoặc không hỗ trợ', { v1: stats.messagesSkipped.toLocaleString(appLocale()) })}
                           {stats.conversationsUnresolved > 0 && tr(', {{conversationsUnresolved}} hội thoại không còn truy cập được (đã xoá/rời nhóm)', { conversationsUnresolved: stats.conversationsUnresolved })}.
                         </div>
                       )}
-                      {(stats.conversationsFailed ?? 0) > 0 && (
+                      {(status.stage === 'completed' || stopped) && (stats.conversationsFailed ?? 0) > 0 && (
                         <div className="col-span-2 text-subtle-foreground leading-relaxed">
                           {tr('Điện thoại không gửi được {{count}} hội thoại, bấm Đồng bộ lại để thử tiếp.', { count: stats.conversationsFailed ?? 0 })}
                         </div>
                       )}
-                      {(stats.messagesOutOfRange ?? 0) > 0 && (
+                      {(status.stage === 'completed' || stopped) && (stats.messagesOutOfRange ?? 0) > 0 && (
                         <div className="col-span-2 text-subtle-foreground leading-relaxed">
                           {trx('{{v1}} tin ngoài khoảng thời gian đã chọn không được tải.', { v1: (stats.messagesOutOfRange ?? 0).toLocaleString(appLocale()) })}
                         </div>

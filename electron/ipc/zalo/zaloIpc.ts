@@ -143,8 +143,45 @@ async function guardedGetUserInfo(service: ZaloService, rawUserId: any): Promise
     if (inflight) return inflight;
 
     const req = (async () => {
+        const ids = Array.from(new Set(
+            (Array.isArray(rawUserId) ? rawUserId : [rawUserId])
+                .map((x) => String(x || '').trim().replace(/_0$/, ''))
+                .filter((x) => x && x !== 'undefined')
+        ));
+        const tryMiniProfilesFallback = async (): Promise<any | null> => {
+            if (ids.length === 0) return null;
+            try {
+                const mini = await service.getMiniProfiles(ids);
+                if (!mini || typeof mini !== 'object') return null;
+                const changed_profiles: Record<string, any> = {};
+                for (const id of ids) {
+                    const p = mini[id] ?? mini[`${id}_0`];
+                    const zaloName = String(p?.zaloName || '').trim();
+                    const avatar = String(p?.avatar || '').trim();
+                    if (zaloName || avatar) {
+                        changed_profiles[id] = { displayName: zaloName, zaloName, avatar };
+                    }
+                }
+                if (Object.keys(changed_profiles).length === 0) return null;
+                return { changed_profiles, unchanged_profiles: [] };
+            } catch (miniErr: any) {
+                const miniMsg = String(miniErr?.message || miniErr || '');
+                if (/vượt quá số request|rate.?limit|too many|quá nhiều|\b429\b/i.test(miniMsg)) {
+                    userInfoRateLimitUntil.set(ownerId, Date.now() + USER_INFO_RATE_LIMIT_COOLDOWN_MS);
+                    Logger.warn(`[zaloIpc] zalo:getUserInfo (mini fallback) tạm nghỉ 90s cho ${ownerId} do Zalo giới hạn tốc độ (${miniMsg})`);
+                    return { changed_profiles: {}, unchanged_profiles: [], _rateLimited: true };
+                }
+                return null;
+            }
+        };
+
         try {
-            const res = await service.getUserInfo(rawUserId);
+            let res = await service.getUserInfo(rawUserId);
+            const changed = res?.changed_profiles && typeof res.changed_profiles === 'object' ? res.changed_profiles : {};
+            if (Object.keys(changed).length === 0 && ids.length > 0) {
+                const fallback = await tryMiniProfilesFallback();
+                if (fallback) res = fallback;
+            }
             if (userInfoResultCache.size > 2000) {
                 const firstKey = userInfoResultCache.keys().next().value;
                 if (firstKey) userInfoResultCache.delete(firstKey);
@@ -157,6 +194,15 @@ async function guardedGetUserInfo(service: ZaloService, rawUserId: any): Promise
                 userInfoRateLimitUntil.set(ownerId, Date.now() + USER_INFO_RATE_LIMIT_COOLDOWN_MS);
                 Logger.warn(`[zaloIpc] zalo:getUserInfo tạm nghỉ 90s cho ${ownerId} do Zalo giới hạn tốc độ (${msg})`);
                 return { changed_profiles: {}, unchanged_profiles: [], _rateLimited: true };
+            }
+            const fallback = await tryMiniProfilesFallback();
+            if (fallback) {
+                if (userInfoResultCache.size > 2000) {
+                    const firstKey = userInfoResultCache.keys().next().value;
+                    if (firstKey) userInfoResultCache.delete(firstKey);
+                }
+                userInfoResultCache.set(cacheKey, { value: fallback, expiresAt: Date.now() + USER_INFO_CACHE_TTL_MS });
+                return fallback;
             }
             userInfoResultCache.set(cacheKey, {
                 value: { changed_profiles: {}, unchanged_profiles: [] },
@@ -196,36 +242,60 @@ async function refreshContactsInfo(service: ZaloService, params: any): Promise<C
     for (let i = 0; i < ids.length; i += CONTACT_REFRESH_BATCH_SIZE) {
         const batch = ids.slice(i, i + CONTACT_REFRESH_BATCH_SIZE);
         if (i > 0) await new Promise(resolve => setTimeout(resolve, CONTACT_REFRESH_BATCH_DELAY_MS));
-        let response: any;
+        let response: any = null;
+        let getUserInfoErr: any = null;
         try {
             response = await service.getUserInfo(batch);
+            consecutiveErrors = 0;
         } catch (err: any) {
+            getUserInfoErr = err;
             consecutiveErrors++;
-            const msg = err?.message || String(err);
-            result.failed.push(...batch);
-            if (isContactRefreshStopError(err) || consecutiveErrors >= 2) {
-                result.failed.push(...ids.slice(i + CONTACT_REFRESH_BATCH_SIZE));
-                result.error = msg;
-                Logger.warn(`[zaloIpc] zalo:refreshContactsInfo ${ownerZaloId}: dừng sau ${i + batch.length}/${ids.length} UID (${msg})`);
-                break;
-            }
-            Logger.warn(`[zaloIpc] zalo:refreshContactsInfo ${ownerZaloId}: lô ${Math.floor(i / CONTACT_REFRESH_BATCH_SIZE) + 1} lỗi, thử lô tiếp: ${msg}`);
-            continue;
         }
-        consecutiveErrors = 0;
         const changed: Record<string, any> = response?.changed_profiles || {};
         const profiles: ContactsInfoRefreshResult['profiles'] = [];
+        const missingIds: string[] = [];
         for (const id of batch) {
             // zca-js sends "<uid>_0"; the returned key may or may not include the suffix.
             const profile = changed[id] ?? changed[`${id}_0`] ?? null;
             const displayName = String(profile?.displayName || profile?.zaloName || '').trim();
             const avatarUrl = String(profile?.avatar || '').trim();
             if (profile && (displayName || avatarUrl)) profiles.push({ contactId: id, displayName, avatarUrl });
-            else result.failed.push(id);
+            else missingIds.push(id);
         }
-        result.updated += db.applyContactInfoRefresh(ownerZaloId, profiles, batch);
-        result.profiles.push(...profiles);
+        if (missingIds.length > 0 && (!getUserInfoErr || !isContactRefreshStopError(getUserInfoErr))) {
+            try {
+                const mini = await service.getMiniProfiles(missingIds);
+                const stillMissing: string[] = [];
+                for (const id of missingIds) {
+                    const p = mini?.[id] ?? mini?.[`${id}_0`];
+                    const displayName = String(p?.zaloName || '').trim();
+                    const avatarUrl = String(p?.avatar || '').trim();
+                    if (displayName || avatarUrl) profiles.push({ contactId: id, displayName, avatarUrl });
+                    else stillMissing.push(id);
+                }
+                result.failed.push(...stillMissing);
+                if (getUserInfoErr && profiles.length > 0) consecutiveErrors = 0;
+            } catch {
+                result.failed.push(...missingIds);
+            }
+        } else {
+            result.failed.push(...missingIds);
+        }
+        if (profiles.length > 0) {
+            result.updated += db.applyContactInfoRefresh(ownerZaloId, profiles, batch);
+            result.profiles.push(...profiles);
+        }
         result.checked += batch.length;
+        if (getUserInfoErr && consecutiveErrors > 0) {
+            const msg = getUserInfoErr?.message || String(getUserInfoErr);
+            if (isContactRefreshStopError(getUserInfoErr) || consecutiveErrors >= 2) {
+                result.failed.push(...ids.slice(i + CONTACT_REFRESH_BATCH_SIZE));
+                result.error = msg;
+                Logger.warn(`[zaloIpc] zalo:refreshContactsInfo ${ownerZaloId}: dừng sau ${i + batch.length}/${ids.length} UID (${msg})`);
+                break;
+            }
+            Logger.warn(`[zaloIpc] zalo:refreshContactsInfo ${ownerZaloId}: lô ${Math.floor(i / CONTACT_REFRESH_BATCH_SIZE) + 1} lỗi, thử lô tiếp: ${msg}`);
+        }
     }
     Logger.log(`[zaloIpc] zalo:refreshContactsInfo ${ownerZaloId}: ${result.updated} dòng DB cập nhật, ${result.profiles.length} profile, ${result.checked}/${ids.length} UID đã hỏi, ${result.failed.length} không có dữ liệu`);
     return result;
@@ -905,4 +975,16 @@ export function registerZaloIpc() {
     wrap('zalo:sendBankCard', (s, p) =>
         s.sendBankCard(p.payload, p.threadId, p.type)
     );
+
+    // ─── Quick offline message catch-up (no phone confirmation required) ────
+    ipcMain.handle('zalo:syncOfflineMessages', async (_event, params: { zaloId?: string }) => {
+        try {
+            const zaloId = String(params?.zaloId || '').trim();
+            if (!zaloId) return { success: false, error: tr('Thiếu mã tài khoản Zalo') };
+            const ZaloLoginHelper = (await import('../../../src/utils/zalo/ZaloLoginHelper')).default;
+            return ZaloLoginHelper.triggerOfflineCatchUp(zaloId, true);
+        } catch (err: any) {
+            return { success: false, error: err?.message || String(err) };
+        }
+    });
 }

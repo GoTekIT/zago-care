@@ -136,15 +136,15 @@ export function isQuotaOrRateLimitError(err: any): boolean {
  */
 export function shouldUseFallback(err: any): boolean {
   const code = err?.code;
-  if (code === 'AI_AUTH_EXPIRED') return true;
+  if (code === 'AI_AUTH_EXPIRED' || code === 'AI_CLI_UNSUPPORTED') return true;
   if (isPluginAiErrorCode(code)) return FALLBACK_ERROR_CODES.has(code);
   if (code === AI_SHARED_USE_DISABLED || code === AI_LOOP) return false;
   if (isQuotaOrRateLimitError(err)) return true;
-  const status = Number(err?.response?.status) || 0;
-  if (status) return status === 401 || status === 402 || status === 403 || status === 429 || status >= 500;
+  const status = Number(err?.response?.status ?? err?.status) || 0;
+  if (status) return status === 401 || status === 402 || status === 403 || status === 410 || status === 429 || status >= 500;
   if (typeof code === 'string' && NETWORK_ERROR_CODES.has(code)) return true;
   const msg = String(err?.message || '').toLowerCase();
-  return /timeout|econn|network|socket|expired|hết hạn|chưa phản hồi|không trả về nội dung/.test(msg);
+  return /timeout|econn|network|socket|expired|hết hạn|chưa phản hồi|không trả về nội dung|no longer supported|lỗi thời/.test(msg);
 }
 
 const USAGE_QUOTA_KEY = 'ai_usage_quota_config_v1';
@@ -437,9 +437,11 @@ VÍ DỤ ĐẦU RA ĐÚNG:
   }
 
   private markAssistantCooldown(assistantId: string, err: any): void {
+    const rawMsg = String(err?.response?.data?.error?.message || err?.message || err?.code || '');
+    const isUnsupported = err?.status === 410 || err?.code === 'AI_CLI_UNSUPPORTED' || /no longer supported|lỗi thời/i.test(rawMsg);
     const quotaLike = isQuotaOrRateLimitError(err);
-    const ttlMs = quotaLike ? 15 * 60 * 1000 : 3 * 60 * 1000;
-    const reason = String(err?.response?.data?.error?.message || err?.message || err?.code || 'Rate limit / Quota').slice(0, 180);
+    const ttlMs = isUnsupported ? 6 * 60 * 60 * 1000 : quotaLike ? 15 * 60 * 1000 : 3 * 60 * 1000;
+    const reason = (rawMsg || 'Rate limit / Quota').slice(0, 180);
     this.assistantCooldowns.set(assistantId, {
       until: Date.now() + ttlMs,
       reason,
@@ -1201,6 +1203,11 @@ VÍ DỤ ĐẦU RA ĐÚNG:
     }
 
     let primary = enabled.find((a) => a.isDefault) || enabled[0];
+    // Prefer pure-HTTPS Codex CLI over Gemini CLI (which can spawn failing outdated subprocesses)
+    const codexCandidate = enabled.find((a) => a.platform === 'cli_codex');
+    if (primary.platform === 'cli_gemini' && codexCandidate) {
+      primary = codexCandidate;
+    }
     let linkedFallback = false;
     if (!primary.isDefault) {
       this.saveAssistant({ ...primary, isDefault: true });
@@ -1218,8 +1225,14 @@ VÍ DỤ ĐẦU RA ĐÚNG:
 
     try {
       const AILearningService = require('./AILearningService').default;
+      const { whenStartupSettled } = require('../../utils/startup/startupSettle');
       AILearningService.getInstance().setAutoLearnEnabled(true);
-      void AILearningService.getInstance().runSilentTrainingCycle(false);
+      whenStartupSettled(() => {
+        const t = setTimeout(() => {
+          void AILearningService.getInstance().runSilentTrainingCycle(false);
+        }, 12_000);
+        (t as any)?.unref?.();
+      });
     } catch {}
 
     this.clearAssistantCooldowns();

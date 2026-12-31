@@ -36,6 +36,15 @@ const SOURCE_LABEL: Record<IoPressureSource, string> = {
 let pressureUntil = 0;
 let lastLogAt = 0;
 let unloggedEpisodes = 0;
+let bulkSyncDepth = 0;
+
+export function setBulkSyncActive(active: boolean): void {
+    bulkSyncDepth = active ? bulkSyncDepth + 1 : Math.max(0, bulkSyncDepth - 1);
+}
+
+export function isBulkSyncActive(): boolean {
+    return bulkSyncDepth > 0;
+}
 
 /** A sign that the app is struggling (`ms` = how late / how slow). */
 export function noteIoPressure(source: IoPressureSource, ms: number, at: number = Date.now()): void {
@@ -91,4 +100,5 @@ export function resetIoPressureForTests(): void {
     pressureUntil = 0;
     lastLogAt = 0;
     unloggedEpisodes = 0;
+    bulkSyncDepth = 0;
 }

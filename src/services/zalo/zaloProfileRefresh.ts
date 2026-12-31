@@ -8,13 +8,14 @@
  * Measured on real accounts: 100 / 200 / 300 ids per request all answered in under 0.2 s.
  */
 import Logger from '../../utils/Logger';
+import { ioPressureActive } from '../../utils/startup/ioPressure';
 import EventBroadcaster from '../event/EventBroadcaster';
 import type DatabaseService from '../database/DatabaseService';
 
 export const ZALO_PROFILE_REFRESH_EVERY_MS = 12 * 60 * 60 * 1000;
 export const ZALO_PROFILE_BATCH = 200;
 const GAP_MS = 1500;
-const MAX_PEOPLE_PER_RUN = 6000;
+const MAX_PEOPLE_PER_RUN = 1200;
 const MAX_FAILURES = 3;
 /** Refresh links that expire within this many seconds. */
 const EXPIRY_MARGIN_S = 3 * 24 * 60 * 60;
@@ -71,6 +72,28 @@ export function pickStaleZaloProfiles(db: DatabaseService, zaloId: string, nowSe
     return { contacts, members };
 }
 
+export async function pickStaleZaloProfilesAsync(
+    db: DatabaseService,
+    zaloId: string,
+    nowSec: number,
+): Promise<{ contacts: StaleContact[]; members: StaleMember[] }> {
+    const cutoff = nowSec + EXPIRY_MARGIN_S;
+    const contacts = await db.queryAsync<StaleContact>(
+        `SELECT contact_id AS id, display_name AS name, avatar_url AS avatar FROM contacts
+         WHERE owner_zalo_id = ? AND (channel = 'zalo' OR channel IS NULL) AND contact_type <> 'group'
+           AND contact_id GLOB '[0-9]*' AND ${staleSql('display_name', 'contact_id', 'avatar_url')}
+         ORDER BY last_message_time DESC LIMIT ?`,
+        [zaloId, cutoff, MAX_PEOPLE_PER_RUN]);
+    const members = await db.queryAsync<StaleMember>(
+        `SELECT m.group_id AS groupId, m.member_id AS id, m.display_name AS name, m.avatar AS avatar
+         FROM page_group_member m
+         LEFT JOIN contacts g ON g.owner_zalo_id = m.owner_zalo_id AND g.contact_id = m.group_id
+         WHERE m.owner_zalo_id = ? AND m.member_id GLOB '[0-9]*' AND ${staleSql('m.display_name', 'm.member_id', 'm.avatar')}
+         ORDER BY COALESCE(g.last_message_time, 0) DESC LIMIT ?`,
+        [zaloId, cutoff, MAX_PEOPLE_PER_RUN * 4]);
+    return { contacts, members };
+}
+
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 /** Refresh one account's stale names / pictures now. Returns how many contacts and member rows changed. */
@@ -81,7 +104,7 @@ export async function refreshZaloProfilesNow(
 ): Promise<{ people: number; contacts: number; members: number }> {
     const nowSec = Math.floor((opts.nowMs ?? Date.now()) / 1000);
     const gap = opts.gapMs ?? GAP_MS;
-    const { contacts, members } = EventBroadcaster.withBossDb(db => pickStaleZaloProfiles(db, zaloId, nowSec));
+    const { contacts, members } = await EventBroadcaster.withBossDb(db => pickStaleZaloProfilesAsync(db, zaloId, nowSec));
 
     const contactById = new Map(contacts.map(c => [String(c.id), c]));
     const membersById = new Map<string, StaleMember[]>();
@@ -97,6 +120,10 @@ export async function refreshZaloProfilesNow(
     let failures = 0;
     for (let i = 0; i < people.length; i += ZALO_PROFILE_BATCH) {
         if (opts.isConnected && !opts.isConnected()) break;
+        // Yield gracefully while disk/sync I/O is heavy so background profile refresh never competes with Mobile Sync
+        for (let w = 0; w < 3 && ioPressureActive(); w++) {
+            await sleep(2500);
+        }
         const ids = people.slice(i, i + ZALO_PROFILE_BATCH);
         let profiles: Record<string, any>;
         try {
@@ -104,7 +131,12 @@ export async function refreshZaloProfilesNow(
             profiles = res && typeof res === 'object' ? res : {};
             failures = 0;
         } catch (err: any) {
-            Logger.warn(`[ZaloProfiles] ${zaloId}: getMiniProfiles failed: ${err?.message || err}`);
+            const errMsg = String(err?.message || err || '');
+            Logger.warn(`[ZaloProfiles] ${zaloId}: getMiniProfiles failed: ${errMsg}`);
+            if (/vượt quá số request|rate.?limit|too many|429/i.test(errMsg)) {
+                Logger.warn(`[ZaloProfiles] ${zaloId}: stopping refresh early due to rate limit`);
+                break;
+            }
             if (++failures >= MAX_FAILURES) break;
             await sleep(gap * 2);
             continue;
@@ -114,7 +146,7 @@ export async function refreshZaloProfilesNow(
         EventBroadcaster.withBossDb(db => db.transaction(() => {
             const now = Date.now();
             for (const id of ids) {
-                const profile = profiles[id];
+                const profile = profiles[id] ?? profiles[`${id}_0`];
                 const name = String(profile?.zaloName || '').trim();
                 const avatar = String(profile?.avatar || '').trim();
                 if (!name && !avatar) continue;
@@ -161,12 +193,23 @@ export function refreshZaloProfiles(zaloId: string, api: any, isConnected?: () =
     if (typeof api?.getMiniProfiles !== 'function') return;
     const last = lastRunAt.get(zaloId) || 0;
     if (Date.now() - last < ZALO_PROFILE_REFRESH_EVERY_MS) return;
+    const settingKey = `zalo_profile_refresh_v1:${zaloId}`;
+    try {
+        const persisted = EventBroadcaster.withBossDb(db => Number(db.getSetting(settingKey) || 0));
+        if (persisted > 0 && Date.now() - persisted < ZALO_PROFILE_REFRESH_EVERY_MS) {
+            lastRunAt.set(zaloId, persisted);
+            return;
+        }
+    } catch {}
     lastRunAt.set(zaloId, Date.now());
     queue = queue.then(async () => {
         if (isConnected && !isConnected()) return;
         const started = Date.now();
         try {
             const res = await refreshZaloProfilesNow(zaloId, api, { isConnected });
+            try {
+                EventBroadcaster.withBossDb(db => db.setSetting(settingKey, String(Date.now())));
+            } catch {}
             if (res.people) {
                 Logger.log(`[ZaloProfiles] ${zaloId}: refreshed ${res.people} people (${res.contacts} contacts, ${res.members} group member rows) in ${Math.round((Date.now() - started) / 1000)} s`);
             }

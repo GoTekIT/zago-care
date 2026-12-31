@@ -135,6 +135,8 @@ const ACCOUNT_SIDE_DATA_TTL_MS = 60_000;
 /** Shared empty pin set (keeps the same reference between renders, so useMemo does not run again for nothing). */
 const EMPTY_THREAD_SET: Set<string> = new Set();
 const EMPTY_PINNED_EXTRAS: any[] = [];
+const EMPTY_CONTACTS_LIST: any[] = [];
+const EMPTY_CONTACTS_MAP: Record<string, any[]> = {};
 
 const INITIAL_CONVERSATION_PAGING: ConversationPaging = {
   nextOffset: PAGE_SIZE, hasMore: false, exhausted: false, failures: 0, failedPage: null,
@@ -173,32 +175,6 @@ function isEmptyFacebookRow(m: any): boolean {
 }
 
 export default function ConversationList() {
-  // Only subscribe to the fields the list uses: `useChatStore()` without a selector makes the whole list (up to 200 rows) render
-  // again on every message / typing / seen event of every conversation → scrolling and switching conversations stutter.
-  const {
-    contacts, setActiveThread, activeThreadId, activeThreadType, activeTopicId, setMessages, updateContact, clearUnread,
-    removeContact, drafts, draftTimestamps, syncRepliedState, saveAccountThread,
-  } = useChatStore(useShallow(s => ({
-    contacts: s.contacts, setActiveThread: s.setActiveThread, activeThreadId: s.activeThreadId,
-    activeThreadType: s.activeThreadType, activeTopicId: s.activeTopicId, setMessages: s.setMessages,
-    updateContact: s.updateContact, clearUnread: s.clearUnread, removeContact: s.removeContact, drafts: s.drafts,
-    draftTimestamps: s.draftTimestamps, syncRepliedState: s.syncRepliedState, saveAccountThread: s.saveAccountThread,
-    // Read with getState() in JSX (only the loading indicator) → it must still re-render when it changes
-    conversationsLoading: s.conversationsLoading,
-  })));
-
-  // Debug: log when contacts change
-  const prevCountRef = useRef(0);
-  useEffect(() => {
-    if (activeAccountId) {
-      const c = contacts[activeAccountId];
-      const count = c?.length || 0;
-      if (count !== prevCountRef.current) {
-        console.log(`[ConversationList] 📋 contacts[${activeAccountId}] ${prevCountRef.current} → ${count} items`, count > 0 ? `sample: ${c[0]?.display_name || ''} keys=${Object.keys(c[0]||{}).join(',')}` : '(empty)');
-        prevCountRef.current = count;
-      }
-    }
-  });
   const { activeAccountId, accounts: allAccountsList, setActiveAccount } = useAccountStore(useShallow(s => ({
     activeAccountId: s.activeAccountId, accounts: s.accounts, setActiveAccount: s.setActiveAccount,
   })));
@@ -218,6 +194,42 @@ export default function ConversationList() {
     mutedThreads: s.mutedThreads,
     hiddenConversations: s.hiddenConversations, hiddenUnlocked: s.hiddenUnlocked,
   })));
+
+  // Subscribe ONLY to the active account's contact array in single-account mode so background accounts
+  // receiving dozens of messages/sec NEVER force ConversationList to re-render or re-sort.
+  const activeContactsList = useChatStore(s => (mergedInboxMode ? EMPTY_CONTACTS_LIST : (activeAccountId ? (s.contacts[activeAccountId] || EMPTY_CONTACTS_LIST) : EMPTY_CONTACTS_LIST)));
+  const mergedContactsMap = useChatStore(s => (mergedInboxMode ? s.contacts : EMPTY_CONTACTS_MAP));
+  const contacts = useMemo<Record<string, any[]>>(
+    () => (mergedInboxMode ? mergedContactsMap : (activeAccountId ? { [activeAccountId]: activeContactsList } : EMPTY_CONTACTS_MAP)),
+    [mergedInboxMode, mergedContactsMap, activeAccountId, activeContactsList],
+  );
+
+  // Only subscribe to the fields the list uses: `useChatStore()` without a selector makes the whole list (up to 200 rows) render
+  // again on every message / typing / seen event of every conversation → scrolling and switching conversations stutter.
+  const {
+    setActiveThread, activeThreadId, activeThreadType, activeTopicId, setMessages, updateContact, clearUnread,
+    removeContact, drafts, draftTimestamps, syncRepliedState, saveAccountThread,
+  } = useChatStore(useShallow(s => ({
+    setActiveThread: s.setActiveThread, activeThreadId: s.activeThreadId,
+    activeThreadType: s.activeThreadType, activeTopicId: s.activeTopicId, setMessages: s.setMessages,
+    updateContact: s.updateContact, clearUnread: s.clearUnread, removeContact: s.removeContact, drafts: s.drafts,
+    draftTimestamps: s.draftTimestamps, syncRepliedState: s.syncRepliedState, saveAccountThread: s.saveAccountThread,
+    // Read with getState() in JSX (only the loading indicator) → it must still re-render when it changes
+    conversationsLoading: s.conversationsLoading,
+  })));
+
+  // Debug: log when active account's contact count changes (with explicit deps so it never runs on unrelated renders)
+  const prevCountRef = useRef(0);
+  useEffect(() => {
+    if (activeAccountId) {
+      const c = contacts[activeAccountId];
+      const count = c?.length || 0;
+      if (count !== prevCountRef.current) {
+        console.log(`[ConversationList] 📋 contacts[${activeAccountId}] ${prevCountRef.current} → ${count} items`, count > 0 ? `sample: ${c[0]?.display_name || ''} keys=${Object.keys(c[0]||{}).join(',')}` : '(empty)');
+        prevCountRef.current = count;
+      }
+    }
+  }, [activeAccountId, activeContactsList, contacts]);
   // Zalo PIN-hidden conversations (ZL-03): hidden + the account is locked → not shown; hide again automatically when switching accounts / after 5 minutes
   const hiddenLocked = useCallback((zaloId: string | null | undefined, contactId: string) =>
     !!zaloId && !!hiddenAccounts[zaloId]?.has(contactId) && !hiddenUnlocked[zaloId], [hiddenAccounts, hiddenUnlocked]);
@@ -367,17 +379,30 @@ export default function ConversationList() {
   const [dbFilteredContacts, setDbFilteredContacts] = useState<any[] | null>(null);
   // The filtered list is a DB snapshot. Re-read it whenever the Others flags
   // reload (they reload after every Telegram/Zalo contact refresh), so a newly
+  // Debounce search queries (180ms) so typing never fires back-to-back SQLite scans; clearing is instant.
+  const [debouncedSearch, setDebouncedSearch] = useState(search);
+  useEffect(() => {
+    if (!search) {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedSearch(search), 180);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const dbFilterLimit = Math.min(Math.max(displayCount + 100, 250), 500);
+
   // archived or brand-new conversation shows up without switching tabs.
   const othersSnapshotKey = mergedInboxMode ? allOthers : allOthers[activeAccountId || ''];
   useEffect(() => {
-    const hasFilter = channelFilter !== 'all' || !!search || filter === 'unread' || filter === 'others'
+    const hasFilter = channelFilter !== 'all' || !!debouncedSearch || filter === 'unread' || filter === 'others'
       || filter === 'unreplied' || filter === 'personal' || filter === 'groups' || filter === 'channels' || filter === 'bots' || !!dateRange;
     if (!hasFilter) { setDbFilteredContacts(null); return; }
 
     let cancelled = false;
     const filterOpts = {
       channel: channelFilter !== 'all' ? channelFilter : undefined,
-      search: search || undefined,
+      search: debouncedSearch || undefined,
       unreadOnly: filter === 'unread' ? true : undefined,
       othersOnly: filter === 'others' ? true : undefined,
       excludeOthers: filter !== 'others' ? true : undefined,
@@ -386,6 +411,7 @@ export default function ConversationList() {
       unrepliedOnly: filter === 'unreplied' ? true : undefined,
       fromTs: dateRange?.fromTs,
       toTs: dateRange?.toTs,
+      limit: dbFilterLimit,
     };
 
     // DataAccessor: Boss / standalone reads this machine's DB (IPC), employees read Boss's DB (REST). Previously it called IPC directly, so
@@ -422,7 +448,7 @@ export default function ConversationList() {
     }
 
     return () => { cancelled = true; };
-  }, [activeAccountId, mergedInboxMode, mergedInboxAccounts.join(','), channelFilter, search, filter, othersSnapshotKey, dateRange?.fromTs, dateRange?.toTs]);
+  }, [activeAccountId, mergedInboxMode, mergedInboxAccounts.join(','), channelFilter, debouncedSearch, filter, othersSnapshotKey, dateRange?.fromTs, dateRange?.toTs, dbFilterLimit]);
 
   // A filtered DB query is a snapshot. Selection immediately clears unread in
   // the Zustand store, so overlay the live item before rendering; otherwise a
@@ -2809,57 +2835,12 @@ export default function ConversationList() {
       {!searchPanelOpen && !starredPanelOpen && (<>
       {(() => {
         const isTelegramView = !mergedInboxMode && isTelegram(activeAccountObj?.channel);
+        const telegramTypeActive = filter === 'personal' || filter === 'groups' || filter === 'channels' || filter === 'bots';
+        const showAllTabActive = !listFiltered || (isTelegramView && telegramTypeActive);
         return (
+      <>
       <div className="flex border-b border-border relative">
-        <TabBtn label={isTelegramView ? tr('Tất cả') : tr('Ưu tiên')} active={!listFiltered} onClick={showAllConversations} />
-        {isTelegramView && (
-          <>
-            <TabBtn
-              label={tr('Cá nhân')}
-              active={filter === 'personal'}
-              onClick={() => {
-                setFilter('personal');
-                setFilterLabelIds([]);
-                setFilterDropdownOpen(false);
-                setMoreMenuOpen(false);
-              }}
-              title={tr('Chỉ hiển thị tin nhắn cá nhân (1:1) Telegram')}
-            />
-            <TabBtn
-              label={tr('Nhóm')}
-              active={filter === 'groups'}
-              onClick={() => {
-                setFilter('groups');
-                setFilterLabelIds([]);
-                setFilterDropdownOpen(false);
-                setMoreMenuOpen(false);
-              }}
-              title={tr('Chỉ hiển thị tin nhắn nhóm Telegram')}
-            />
-            <TabBtn
-              label={tr('Kênh')}
-              active={filter === 'channels'}
-              onClick={() => {
-                setFilter('channels');
-                setFilterLabelIds([]);
-                setFilterDropdownOpen(false);
-                setMoreMenuOpen(false);
-              }}
-              title={tr('Chỉ hiển thị các Kênh (Channels) Telegram')}
-            />
-            <TabBtn
-              label={tr('Bot')}
-              active={filter === 'bots'}
-              onClick={() => {
-                setFilter('bots');
-                setFilterLabelIds([]);
-                setFilterDropdownOpen(false);
-                setMoreMenuOpen(false);
-              }}
-              title={tr('Chỉ hiển thị hội thoại với Bot Telegram')}
-            />
-          </>
-        )}
+        <TabBtn label={isTelegramView ? tr('Tất cả') : tr('Ưu tiên')} active={showAllTabActive && !telegramTypeActive} onClick={showAllConversations} />
         <TabBtn
           label={tr('Khác')}
           active={filter === 'others'}
@@ -3234,6 +3215,44 @@ export default function ConversationList() {
           )}
         </div>
       </div>
+      {isTelegramView && (
+        <div className="flex items-center gap-1 px-2 py-1.5 border-b border-border overflow-x-auto no-scrollbar">
+          {([
+            { key: 'all', label: tr('Tất cả'), title: tr('Tất cả hội thoại Telegram') },
+            { key: 'personal', label: tr('Cá nhân'), title: tr('Chỉ hiển thị tin nhắn cá nhân (1:1) Telegram') },
+            { key: 'groups', label: tr('Nhóm'), title: tr('Chỉ hiển thị tin nhắn nhóm Telegram') },
+            { key: 'channels', label: tr('Kênh'), title: tr('Chỉ hiển thị các Kênh (Channels) Telegram') },
+            { key: 'bots', label: tr('Bot'), title: tr('Chỉ hiển thị hội thoại với Bot Telegram') },
+          ] as const).map(item => {
+            const active = item.key === 'all' ? !telegramTypeActive && !listFiltered : filter === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                title={item.title}
+                onClick={() => {
+                  if (item.key === 'all') {
+                    showAllConversations();
+                  } else {
+                    setFilter(item.key);
+                    setFilterLabelIds([]);
+                    setFilterDropdownOpen(false);
+                    setMoreMenuOpen(false);
+                  }
+                }}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap flex-shrink-0 transition-colors ${
+                  active
+                    ? 'bg-sky-500/15 text-sky-400 border border-sky-500/35'
+                    : 'bg-muted/50 text-muted-foreground hover:text-foreground hover:bg-muted border border-transparent'
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      </>
         );
       })()}
       {/* Viewing hidden conversations (exact PIN typed): only hidden conversations, click ✕ to hide them again */}
@@ -3555,7 +3574,7 @@ export default function ConversationList() {
                   <span className="text-sm font-medium text-foreground truncate flex items-center gap-1">
                     {isMyDocs && <span title={tr('My Documents luôn ở đầu (như Zalo)')}><PinIcon className="w-4 h-4" /></span>}
                     {!isMyDocs && isLocalPinned && <span title={tr('Ghim trong app')}>📍</span>}
-                    {!isMyDocs && isPinned && <span title={tr('Ghim Zalo')}><PinIcon className="w-4 h-4" /></span>}
+                    {!isMyDocs && isPinned && <span title={isTelegram(contact.channel || contactAccount?.channel) ? tr('Ghim Telegram') : tr('Ghim Zalo')}><PinIcon className="w-4 h-4" /></span>}
                     <span className="pv-name truncate">{isMyDocs ? myDocumentsTitle(contact, contactAccount) : (contact.alias || contact.display_name || contact.contact_id)}</span>
                     {membershipNotice && (
                       <span

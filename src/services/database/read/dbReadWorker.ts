@@ -6,6 +6,7 @@
  * is unpacked from app.asar.
  */
 import { parentPort, workerData } from 'worker_threads';
+import * as os from 'os';
 import { IDLE_CLOSE_MS, ReadConn, createReadOps, foldSqlText } from './readOps';
 
 const port = parentPort;
@@ -17,10 +18,13 @@ if (port) {
         const options: Record<string, unknown> = { readonly: true, fileMustExist: true, timeout: 15000 };
         if (nativeBinding) options.nativeBinding = nativeBinding;
         const db = new Database(dbPath, options);
-        // Tuned for multi-GB heavy message databases: 64 MB page cache + 512 MB mmap + in-memory temp tables
+        // Adaptive SQLite read-worker budget matching main process so 8 GB machines stay out of swap
         try {
-            db.pragma('cache_size = -65536');
-            db.pragma('mmap_size = 536870912');
+            const totalGb = os.totalmem() / (1024 ** 3);
+            const cacheSizePragma = totalGb <= 9 ? -16384 : totalGb <= 18 ? -24576 : -49152;
+            const mmapSizePragma = totalGb <= 9 ? 0 : totalGb <= 18 ? 0 : 134217728;
+            db.pragma(`cache_size = ${cacheSizePragma}`);
+            db.pragma(`mmap_size = ${mmapSizePragma}`);
             db.pragma('temp_store = MEMORY');
         } catch { /* ignore on older sqlite builds */ }
         // Accent-insensitive search (conversation names): the same SQL function as the main connection

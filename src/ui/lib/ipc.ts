@@ -511,6 +511,7 @@ declare global {
         getRelatedFriendGroup: (params: any) => Promise<any>;
         createGroup: (params: any) => Promise<any>;
         getGroupInfo: (params: any) => Promise<any>;
+        syncOfflineMessages?: (zaloId: string) => Promise<{ success: boolean; error?: string }>;
         addUserToGroup: (params: any) => Promise<any>;
         removeUserFromGroup: (params: any) => Promise<any>;
         leaveGroup: (params: any) => Promise<any>;

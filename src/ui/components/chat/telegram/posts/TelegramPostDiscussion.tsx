@@ -134,7 +134,10 @@ function commentSnippet(comment: Comment | undefined): string {
 }
 
 function dayKey(timestamp: number): string {
-  const date = new Date(timestamp);
+  const num = Number(timestamp);
+  if (!Number.isFinite(num) || num <= 0) return 'unknown';
+  const date = new Date(num);
+  if (Number.isNaN(date.getTime())) return 'unknown';
   return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
 }
 

@@ -20,6 +20,51 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.2.7',
+    date: '12/2026',
+    type: 'hotfix',
+    highlights: [
+      tr('**Sửa triệt để lỗi đồng bộ Zalo từ điện thoại (Mobile Sync v2) bị dừng giữa chừng**: Sửa lỗi `waitForReadyApi` báo sẵn sàng giả khi WebSocket `listener.ws === null`, giảm lô đồng bộ xuống `12` hội thoại/lượt (tránh timeout trên tài khoản 3.000–6.500+ hội thoại), tăng tự phục hồi kết nối lên 5 lần (chờ 45s) + retry lỗi mạng/tải danh sách hội thoại, và đưa bước làm mới tên/avatar sang chạy nền không chặn hoàn tất đồng bộ.'),
+      tr('**Giảm mạnh tình trạng load lag trên CSDL lớn (>4 GB, >1,6 triệu tin nhắn)**: Chuyển `db:getContacts` sang worker thread (`getContactsAsync`), chỉ tính trạng thái `is_replied` cho 250 hội thoại hoạt động mới nhất (giảm hàng chục lần thời gian tải), thêm debounce `180ms` + phân trang `LIMIT 250–500` khi lọc/tìm kiếm và tải danh sách tài khoản song song khi mở workspace.'),
+    ],
+    changes: [
+      {
+        category: 'fixed',
+        items: [
+          tr('Sửa lỗi `waitForReadyApi` trong `syncV2Stream.ts` hiểu nhầm `ws === null` là đã kết nối; tăng chờ kết nối lại từ 25s lên 45s (5 lần thử) và tự thử lại lỗi mạng tạm thời (`ECONNRESET`, `ETIMEDOUT`, `Failed to download sync data`).'),
+          tr('Giảm lô đồng bộ Zalo từ `30` xuống `12` hội thoại/lượt, tăng thử lại mỗi lô lên 3 lần trước khi tách nhỏ (`12 → 6 → 3 → 1`) và thêm thử lại 3 lần ở bước lấy danh sách hội thoại.'),
+          tr('`MobileSyncService.start()` tự chờ tối đa 4 giây khi WebSocket đang nối lại thay vì báo ngay *"Tài khoản không online"*.'),
+          tr('Dừng ngay vòng làm mới profile khi Zalo trả lỗi giới hạn tốc độ (`vượt quá số request` / `429`), ưu tiên `getMiniProfiles` (150 ID/lượt) và nhường I/O khi đang đồng bộ.'),
+          tr('Tự động nhận diện danh sách model ChatGPT / Codex khả dụng qua `backend-api/codex/models` (sửa lỗi HTTP 400 `model_not_found` & treo 90–196s) và gắn mã `429` cho lỗi hết hạn mức Gemini CLI (`Resource has been exhausted`) để tự động chuyển sang model dự phòng.'),
+          tr('Sửa triệt để lỗi không tải được avatar cá nhân và avatar nhóm (Telegram & Zalo): tự động bảo vệ thư mục `_avatars` khi dọn dẹp bộ nhớ đệm, tự phục hồi các đường dẫn `local-media://` bị mất file khi kết nối Telegram, tự tải avatar thành viên cho ảnh ghép nhóm Telegram (collage), và bổ sung fallback `getMiniProfiles` / `getGroupInfo` khi tải/thử lại avatar Zalo.'),
+          tr('Loại bỏ tình trạng treo luồng chính 42 giây khi khởi động: chuyển kiểm tra phiên bản Codex CLI sang bất đồng bộ, trì hoãn khởi tạo CRM/AI/Auto-learn cho tới khi UI ổn định (`whenStartupSettled`), bổ sung log phát hiện cửa sổ `unresponsive`/`responsive`, và giới hạn `repairTelegramLastMessagePreviews` cho 200 hội thoại hoạt động mới nhất.'),
+          tr('Sửa lỗi vỡ/tràn thanh tab trên tài khoản Telegram bằng dải pill cuộn ngang riêng (`Tất cả · Cá nhân · Nhóm · Kênh · Bot`), sửa tooltip `"Ghim Telegram"` và chống hiển thị `Invalid Date` ở lịch sử/nhật ký AI & thảo luận Telegram.'),
+          tr('Tối ưu sâu hiệu năng cho máy RAM 8 GB & CSDL lớn (>4 GB, 6 tài khoản): tự điều chỉnh `cache_size`/`mmap_size` SQLite theo RAM thực (tránh swap/page-fault 3–10s), giảm ngưỡng xả WAL nền (`4 MB / 3s`), chống bão `pts_gap` Telegram (gom 60s/kênh + tuần tự hóa đa tài khoản), tự đưa Gemini CLI lỗi thời vào tạm nghỉ 6 giờ & ưu tiên Codex CLI HTTPS, cô lập `ConversationList` chỉ lắng nghe tài khoản đang mở và không xả sớm hàng đợi catch-up trong `useZaloEvents`.'),
+          tr('Tối ưu sâu vòng 2 triệt tiêu nghẽn nền & đơ giao diện: chặn gọi LLM nền `AILeadScoringService` trên tin catch-up/lịch sử/bot/tắt thông báo kèm cooldown 15 phút/khách & tối đa 1 lượt đồng thời (giãn cách 20s), hạ ưu tiên & giãn 10 phút phục hồi `pts_gap` cho kênh Telegram tắt thông báo/Lưu trữ không mở, cache 6 giờ & tuần tự hóa `reconcileTelegramDialogMembership` kèm nhường luồng mỗi 25 dialog, chuyển `db:getGroupMembers` sang worker thread (`getGroupMembersAsync`), chỉ chạy `triggerOfflineCatchUp` Zalo khi WebSocket đã mở & tra cứu reaction O(1), gom cập nhật badge bằng `queueBadgeRefresh` và tránh kết nối trùng Zalo khi khởi động.'),
+          tr('Tối ưu sâu vòng 3 loại bỏ giật chu kỳ 45 giây: tuần tự hóa `refreshRecentChannelDialogWatch` giữa các tài khoản Telegram, hạ giới hạn & giãn chu kỳ quét trên máy RAM thấp (60 dialog / 120s Tất cả / 300s Khác), hạ ưu tiên & không làm mới UI khi kênh Khác/tắt thông báo đổi trạng thái nền, giãn tải lại danh bạ Telegram không mở trong `useZaloEvents` (90s), chuyển quét `pickStaleZaloProfiles` sang worker bất đồng bộ kèm cache 12 giờ bền vững.'),
+          tr('Sửa lỗi crash TopBar (`Rendered more hooks than during the previous render`) trong `MobileSyncButton.tsx` khi chuyển qua lại giữa tài khoản Zalo/Telegram, và chuyển `ensureFaststart` (`ffmpeg`) xử lý video MP4 Telegram từ `spawnSync` chặn luồng chính (tới 11,7s) sang `spawn` bất đồng bộ có timeout an toàn.'),
+        ],
+      },
+      {
+        category: 'new',
+        items: [
+          tr('Trung tâm Tiến trình Đồng bộ Realtime (`SyncStatusCenter`) trên TopBar: hiển thị trực quan trạng thái, phần trăm, bước đang chạy, tên hội thoại hiện tại, số tin mới, thời gian đã chạy và lỗi chi tiết cho từng tài khoản Zalo / Telegram / Facebook; kèm nút `"Đồng bộ tất cả"` và `"Thử lại"`.'),
+          tr('Tự động đồng bộ tin nhắn mới khi mở app cho Zalo (kích hoạt `requestOldMessages` + lắng nghe `old_messages` cả cá nhân và nhóm, không cần xác nhận trên điện thoại) song song với Telegram 4 bước và Facebook auto catch-up.'),
+        ],
+      },
+      {
+        category: 'improved',
+        items: [
+          tr('Chuyển `db:getContacts` sang chạy bất đồng bộ trên read worker (`getContactsAsync`), không còn chặn luồng chính Electron.'),
+          tr('Tối ưu `replyState.ts` và `getContactsPlan` (CTE `ROW_NUMBER()` giới hạn `is_replied` cho 250 hội thoại mới nhất, bỏ qua hoàn toàn các liên hệ chưa có lịch sử chat).'),
+          tr('Thêm debounce `180ms` và phân trang `LIMIT 250–500` cho bộ lọc/tìm kiếm trong `ConversationList.tsx`, tránh giật lag khi gõ tìm kiếm.'),
+          tr('Tải danh bạ các tài khoản song song bằng `Promise.all` khi khởi tạo/chuyển workspace nội bộ.'),
+          tr('Tăng tốc vượt trội Đồng bộ Zalo từ điện thoại (Sync v2 Turbo): gộp lô thích ứng AIMD tự tăng từ 12 lên tối đa 28 hội thoại/lượt khi mạng ổn định (tự hạ nửa khi gián đoạn), lưu mốc watermark từng hội thoại để bỏ qua hội thoại đã đủ tin & chỉ tải delta phần mới, gộp ghi SQLite theo lô 400 tin (yield 4ms), tăng giải mã `decryptGlobalID` song song lên 6 luồng, và tự động tạm nhường tiến trình nền Telegram trong lúc Zalo đang đồng bộ.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.2.6',
     date: '12/2026',
     type: 'minor',

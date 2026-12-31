@@ -14,6 +14,97 @@ const OPENAI_CODEX_AUTH_URL = 'https://auth.openai.com/oauth/authorize';
 const OPENAI_CODEX_TOKEN_URL = 'https://auth.openai.com/oauth/token';
 const OPENAI_CODEX_REDIRECT_URI = 'http://localhost:1455/auth/callback';
 const OPENAI_CODEX_RESPONSES_URL = 'https://chatgpt.com/backend-api/codex/responses';
+const OPENAI_CODEX_MODELS_URL = 'https://chatgpt.com/backend-api/codex/models';
+const DEFAULT_CODEX_CLIENT_VERSION = '0.177.4';
+const CODEX_FALLBACK_MODELS = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-5.6-luna'];
+const CODEX_MODEL_CACHE_TTL_MS = 30 * 60 * 1000;
+
+let resolvedCodexClientVersion: string | null = null;
+let codexVersionProbing = false;
+const codexModelCache = new Map<string, { models: string[]; fetchedAt: number }>();
+
+function probeCodexClientVersionAsync(): void {
+    if (codexVersionProbing) return;
+    codexVersionProbing = true;
+    try {
+        const codexBin = resolveBinary('codex');
+        if (!codexBin) {
+            codexVersionProbing = false;
+            return;
+        }
+        const child = spawn(codexBin, ['--version'], {
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'ignore'],
+            env: { ...process.env, PATH: buildAugmentedPath() },
+        });
+        let out = '';
+        const timer = setTimeout(() => {
+            try { child.kill(); } catch {}
+        }, 3000);
+        (timer as any)?.unref?.();
+        child.stdout?.on('data', (chunk) => { out += String(chunk); });
+        child.on('error', () => {
+            clearTimeout(timer);
+            codexVersionProbing = false;
+        });
+        child.on('close', () => {
+            clearTimeout(timer);
+            const m = out.match(/\b(\d+\.\d+\.\d+)\b/);
+            if (m?.[1]) resolvedCodexClientVersion = m[1];
+            codexVersionProbing = false;
+        });
+        child.unref?.();
+    } catch {
+        codexVersionProbing = false;
+    }
+}
+
+function getCodexClientVersion(): string {
+    if (resolvedCodexClientVersion) return resolvedCodexClientVersion;
+    probeCodexClientVersionAsync();
+    return DEFAULT_CODEX_CLIENT_VERSION;
+}
+
+async function discoverCodexModels(accessToken: string, accountId: string, forceRefresh = false): Promise<string[]> {
+    const cacheKey = accountId || 'default';
+    const cached = codexModelCache.get(cacheKey);
+    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < CODEX_MODEL_CACHE_TTL_MS && cached.models.length > 0) {
+        return cached.models;
+    }
+    const clientVer = getCodexClientVersion();
+    try {
+        const headers: Record<string, string> = {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/json',
+            'OpenAI-Beta': 'responses=experimental',
+            originator: 'codex_cli_rs',
+            'User-Agent': `codex_cli_rs/${clientVer}`,
+        };
+        if (accountId) headers['chatgpt-account-id'] = accountId;
+
+        const res = await fetch(`${OPENAI_CODEX_MODELS_URL}?client_version=${encodeURIComponent(clientVer)}`, {
+            headers,
+            signal: AbortSignal.timeout(15_000),
+        });
+        if (res.ok) {
+            const json: any = await res.json().catch(() => ({}));
+            const rawList: any[] = Array.isArray(json?.models) ? json.models : [];
+            const listed = rawList.filter((m) => m?.slug && m.visibility === 'list' && !/review/i.test(String(m.slug)));
+            const usable = listed.length > 0 ? listed : rawList.filter((m) => m?.slug && !/review/i.test(String(m.slug)));
+            const slugs = usable
+                .sort((a, b) => Number(a?.priority ?? 999) - Number(b?.priority ?? 999))
+                .map((m) => String(m.slug));
+            if (slugs.length > 0) {
+                codexModelCache.set(cacheKey, { models: slugs, fetchedAt: Date.now() });
+                Logger.log(`[AICliService] Discovered ${slugs.length} ChatGPT Codex model(s): ${slugs.slice(0, 5).join(', ')}`);
+                return slugs;
+            }
+        }
+    } catch (err: any) {
+        Logger.warn(`[AICliService] discoverCodexModels warning: ${err?.message || err}`);
+    }
+    return CODEX_FALLBACK_MODELS;
+}
 
 function base64Url(buf: Buffer): string {
     return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
@@ -1072,18 +1163,24 @@ class AICliService {
             inputItems.push({ role: 'user', content: [{ type: 'input_text', text: 'Xin chào' }] });
         }
 
-        const resolvedModel = model && model !== 'auto' ? model.trim() : 'gpt-5.3-codex';
+        const accountId = String(authData?.tokens?.account_id || extractChatGptAccountIdFromJwt(authData?.tokens?.id_token || accessToken) || '').trim();
+        const availableModels = await discoverCodexModels(accessToken, accountId);
+        const resolvedModel = model && model !== 'auto'
+            ? model.trim()
+            : (availableModels[0] || CODEX_FALLBACK_MODELS[0]);
 
+        const clientVer = getCodexClientVersion();
         const doRequest = async (token: string, reqModel: string) => {
-            const accountId = String(authData?.tokens?.account_id || extractChatGptAccountIdFromJwt(authData?.tokens?.id_token || token) || '').trim();
+            const curAccountId = String(authData?.tokens?.account_id || extractChatGptAccountIdFromJwt(authData?.tokens?.id_token || token) || '').trim();
             const headers: Record<string, string> = {
                 Authorization: `Bearer ${token}`,
                 'Content-Type': 'application/json',
                 Accept: 'text/event-stream',
                 'OpenAI-Beta': 'responses=experimental',
                 originator: 'codex_cli_rs',
+                'User-Agent': `codex_cli_rs/${clientVer}`,
             };
-            if (accountId) headers['chatgpt-account-id'] = accountId;
+            if (curAccountId) headers['chatgpt-account-id'] = curAccountId;
 
             return await fetch(OPENAI_CODEX_RESPONSES_URL, {
                 method: 'POST',
@@ -1095,27 +1192,40 @@ class AICliService {
                     store: false,
                     stream: true,
                 }),
-                signal: AbortSignal.timeout(75_000),
+                signal: AbortSignal.timeout(45_000),
             });
         };
 
-        let resp = await doRequest(accessToken, resolvedModel);
+        let activeModel = resolvedModel;
+        let resp = await doRequest(accessToken, activeModel);
         if (resp.status === 401) {
             const ok = await refreshTokens();
             if (ok) {
                 accessToken = String(authData?.tokens?.access_token || '').trim();
-                resp = await doRequest(accessToken, resolvedModel);
+                resp = await doRequest(accessToken, activeModel);
             }
         }
-        // Fallback model if account tier doesn't include gpt-5.3-codex
+        // Dynamically re-discover models if the chosen slug is unsupported / retired on this ChatGPT account
         if (resp.status === 400 || resp.status === 404) {
-            const fallbackModel = resolvedModel === 'gpt-5.1-codex-mini' ? 'gpt-5.2-codex' : 'gpt-5.1-codex-mini';
-            resp = await doRequest(accessToken, fallbackModel);
+            const refreshedModels = await discoverCodexModels(accessToken, accountId, true);
+            const candidates = refreshedModels.filter((s) => s !== activeModel).slice(0, 2);
+            for (const candidate of candidates) {
+                Logger.warn(`[AICliService] ChatGPT model "${activeModel}" trả HTTP ${resp.status} — thử tự chuyển sang "${candidate}"`);
+                activeModel = candidate;
+                resp = await doRequest(accessToken, activeModel);
+                if (resp.status !== 400 && resp.status !== 404) break;
+            }
         }
 
         if (resp.status === 401 || resp.status === 403) {
             const err: any = new Error('Phiên đăng nhập ChatGPT đã hết hạn. Vui lòng vào "Tài khoản AI" và bấm "Đăng nhập lại" (10 giây).');
             err.code = 'AI_AUTH_EXPIRED';
+            throw err;
+        }
+        if (resp.status === 429) {
+            const err: any = new Error('ChatGPT đang tạm giới hạn tốc độ (429). Hệ thống sẽ tự chuyển sang model dự phòng nếu có.');
+            err.status = 429;
+            err.code = 'AI_RATE_LIMIT';
             throw err;
         }
         if (!resp.ok) {
@@ -1125,7 +1235,7 @@ class AICliService {
 
         const rawSse = await resp.text();
         let textOut = '';
-        let finalModel = resolvedModel;
+        let finalModel = activeModel;
         let inputTokens = 0;
         let outputTokens = 0;
 
@@ -1189,7 +1299,12 @@ class AICliService {
             try {
                 return await this.completeViaNativeCodexHttp(model, messages);
             } catch (nativeErr: any) {
-                if (!binaryPath || nativeErr?.code === 'AI_AUTH_EXPIRED') {
+                if (
+                    !binaryPath
+                    || nativeErr?.code === 'AI_AUTH_EXPIRED'
+                    || nativeErr?.code === 'AI_RATE_LIMIT'
+                    || nativeErr?.status === 429
+                ) {
                     throw nativeErr;
                 }
                 Logger.warn(`[AICliService] Native Codex HTTP fallback to local CLI: ${nativeErr?.message || nativeErr}`);
@@ -1246,8 +1361,8 @@ class AICliService {
                 if (finished) return;
                 finished = true;
                 try { child.kill('SIGKILL'); } catch {}
-                reject(new Error(`${meta.label} phản hồi quá lâu (>90s)`));
-            }, 90_000);
+                reject(new Error(`${meta.label} phản hồi quá lâu (>45s)`));
+            }, 45_000);
 
             child.stdout?.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
             child.stderr?.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
@@ -1265,26 +1380,45 @@ class AICliService {
                 clearTimeout(timer);
 
                 const parsed = this.parseCliOutput(provider, stdout, stderr, cleanModel || meta.defaultModel, prompt);
+                const quotaRe = /Resource has been exhausted|RESOURCE_EXHAUSTED|rate.?limit|quota|429/i;
                 if (parsed.errorMessage) {
                     const isAuthErr = /refresh token|revoked|log out and sign in|unauthorized|not logged in|authentication|token.*expired|401/i.test(parsed.errorMessage);
+                    const isQuotaErr = quotaRe.test(parsed.errorMessage);
                     const err: any = new Error(
                         isAuthErr
                             ? `Phiên đăng nhập ${meta.label} đã hết hạn. Vui lòng vào "Kết nối AI" và bấm "Đăng nhập lại" (10 giây).`
                             : `${meta.label} lỗi: ${parsed.errorMessage.slice(0, 350)}`,
                     );
                     if (isAuthErr) err.code = 'AI_AUTH_EXPIRED';
+                    if (isQuotaErr) {
+                        err.status = 429;
+                        err.code = 'AI_RATE_LIMIT';
+                    }
                     reject(err);
                     return;
                 }
                 if (code !== 0 && !parsed.result) {
                     const errDetail = (stderr || stdout || `Exit code ${code}`).replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '').trim().slice(0, 400);
+                    const isUnsupportedErr = /This client is no longer supported|client.*no longer supported|please update.*gemini/i.test(errDetail);
                     const isAuthErr = /refresh token|revoked|log out and sign in|unauthorized|not logged in|authentication|401/i.test(errDetail);
+                    const isQuotaErr = quotaRe.test(errDetail);
                     const err: any = new Error(
-                        isAuthErr
+                        isUnsupportedErr
+                            ? `${meta.label} đã lỗi thời (cần cập nhật CLI) — tự động tạm nghỉ và chuyển model dự phòng.`
+                            : isAuthErr
                             ? `Phiên đăng nhập ${meta.label} đã hết hạn. Vui lòng vào "Kết nối AI" và bấm "Đăng nhập lại".`
                             : `${meta.label} lỗi: ${errDetail}`,
                     );
-                    if (isAuthErr) err.code = 'AI_AUTH_EXPIRED';
+                    if (isUnsupportedErr) {
+                        err.status = 410;
+                        err.code = 'AI_CLI_UNSUPPORTED';
+                    } else if (isAuthErr) {
+                        err.code = 'AI_AUTH_EXPIRED';
+                    }
+                    if (isQuotaErr) {
+                        err.status = 429;
+                        err.code = 'AI_RATE_LIMIT';
+                    }
                     reject(err);
                     return;
                 }

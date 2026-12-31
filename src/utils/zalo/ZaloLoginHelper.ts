@@ -267,6 +267,94 @@ class ZaloLoginHelper {
     private static reconnectTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
     // Track recent DuplicateConnection (code 3000) hits per account (3-minute window) to stop ping-pong loops
     private static duplicateDisconnectHistory: Map<string, number[]> = new Map();
+    // Track startup offline message catch-up per account (30s cooldown to avoid spam on rapid reconnects)
+    private static offlineCatchUpLastAt: Map<string, number> = new Map();
+    private static offlineCatchUpState: Map<string, { count: number; idleTimer: ReturnType<typeof setTimeout> | null; maxTimer: ReturnType<typeof setTimeout> | null; running: boolean }> = new Map();
+
+    /**
+     * Trigger a non-destructive Zalo offline message catch-up (`requestOldMessages` for User & Group)
+     * without requiring phone confirmation. Safe to call on app open or manually from Sync Center.
+     */
+    public static triggerOfflineCatchUp(zaloId: string, force = false): { success: boolean; error?: string } {
+        const connection = ConnectionManager.getConnection(zaloId);
+        const listener: any = connection?.listener;
+        const ws: any = listener?.ws;
+        if (
+            !connection ||
+            !listener ||
+            typeof listener.requestOldMessages !== 'function' ||
+            !ConnectionManager.isConnected(zaloId) ||
+            (ws && ws.readyState !== 1)
+        ) {
+            return { success: false, error: tr('Tài khoản Zalo chưa kết nối xong') };
+        }
+        const now = Date.now();
+        const last = ZaloLoginHelper.offlineCatchUpLastAt.get(zaloId) || 0;
+        if (!force && now - last < 30_000) {
+            return { success: true };
+        }
+        ZaloLoginHelper.offlineCatchUpLastAt.set(zaloId, now);
+
+        const prev = ZaloLoginHelper.offlineCatchUpState.get(zaloId);
+        if (prev?.idleTimer) clearTimeout(prev.idleTimer);
+        if (prev?.maxTimer) clearTimeout(prev.maxTimer);
+
+        const state = {
+            count: 0,
+            running: true,
+            idleTimer: null as ReturnType<typeof setTimeout> | null,
+            maxTimer: null as ReturnType<typeof setTimeout> | null,
+        };
+        ZaloLoginHelper.offlineCatchUpState.set(zaloId, state);
+
+        EventBroadcaster.emit('event:zaloAutoSync', {
+            zaloId,
+            status: 'started',
+            phaseLabel: tr('Đang kiểm tra tin nhắn Zalo mới...'),
+            inserted: 0,
+            percent: 15,
+            updatedAt: Date.now(),
+        });
+
+        const finish = () => {
+            const cur = ZaloLoginHelper.offlineCatchUpState.get(zaloId);
+            if (!cur || !cur.running) return;
+            cur.running = false;
+            if (cur.idleTimer) { clearTimeout(cur.idleTimer); cur.idleTimer = null; }
+            if (cur.maxTimer) { clearTimeout(cur.maxTimer); cur.maxTimer = null; }
+            EventBroadcaster.emit('event:zaloAutoSync', {
+                zaloId,
+                status: 'completed',
+                phaseLabel: cur.count > 0
+                    ? tr('Đã đồng bộ {{count}} tin nhắn Zalo mới', { count: cur.count })
+                    : tr('Đã cập nhật mới nhất'),
+                inserted: cur.count,
+                percent: 100,
+                updatedAt: Date.now(),
+            });
+            Logger.log(`[ZaloLoginHelper] ${zaloId} offline catch-up done: ${cur.count} message(s)`);
+        };
+
+        state.maxTimer = setTimeout(finish, 6_000);
+        (state.maxTimer as any)?.unref?.();
+
+        try {
+            listener.requestOldMessages(0, null);
+        } catch (err: any) {
+            Logger.warn(`[ZaloLoginHelper] ${zaloId} requestOldMessages(User) failed: ${err?.message || err}`);
+        }
+        const groupTimer = setTimeout(() => {
+            try {
+                const live = ConnectionManager.getConnection(zaloId)?.listener as any;
+                live?.requestOldMessages?.(1, null);
+            } catch (err: any) {
+                Logger.warn(`[ZaloLoginHelper] ${zaloId} requestOldMessages(Group) failed: ${err?.message || err}`);
+            }
+        }, 400);
+        (groupTimer as any)?.unref?.();
+
+        return { success: true };
+    }
     // Set of accounts that were deleted on purpose - do NOT reconnect
     private static removedAccounts: Set<string> = new Set();
     /** Callback called when the QR login succeeds */
@@ -917,33 +1005,28 @@ class ZaloLoginHelper {
 
         listener.on("reaction", async (reaction: any) => {
             try {
-                // DEBUG: log the whole reaction object
-                Logger.log(`[ZaloLoginHelper] 🎭 RAW reaction: ${JSON.stringify({
-                    top_keys: Object.keys(reaction),
-                    threadId: reaction.threadId,
-                    msgId: reaction.msgId || reaction.data?.msgId,
-                    uidFrom: reaction.uidFrom || reaction.data?.uidFrom,
-                    content: reaction.content || reaction.data?.content,
-                    rIcon: reaction.rIcon || reaction.data?.rIcon || reaction.data?.content?.rIcon,
-                    full: reaction,
-                })}`);
-
-                // ─── Check whether the reaction sender is already in the system ──────
                 const rData = reaction.data || {};
                 const uidFrom = String(rData.uidFrom || reaction.uidFrom || '');
                 const threadId: string = reaction.threadId || rData.idTo || rData.threadId || '';
                 const isGroup: boolean = !!reaction.isGroup;
 
+                Logger.debug(
+                    `[ZaloLoginHelper] reaction thread=${threadId} msg=${reaction.msgId || rData.msgId || ''} from=${uidFrom} icon=${reaction.rIcon || rData.rIcon || rData.content?.rIcon || ''}`,
+                );
+
+                // ─── Check whether the reaction sender is already in the system ──────
                 if (uidFrom && uidFrom !== zaloId) {
                     const db = DatabaseService.getInstance();
                     let isKnown = false;
 
-                    // ⚠️ FIX: Use a single-row lookup instead of loading all contacts.
-                    // db.getContacts() loads the WHOLE contacts list on every reaction → memory spike that accumulates → OOM.
-                    // Check the group member table first (if it is a group reaction)
+                    // O(1) indexed lookup instead of loading all group members or contacts on every reaction
                     if (isGroup && threadId) {
-                        const members = db.getGroupMembers(zaloId, threadId);
-                        isKnown = members.some((m: any) => m.member_id === uidFrom);
+                        isKnown = Boolean(
+                            db.queryOne(
+                                `SELECT 1 AS ok FROM page_group_member WHERE owner_zalo_id = ? AND group_id = ? AND member_id = ? LIMIT 1`,
+                                [zaloId, threadId, uidFrom],
+                            ),
+                        );
                     }
                     // Check with a single-row lookup instead of loading all contacts
                     if (!isKnown) {
@@ -1240,6 +1323,14 @@ class ZaloLoginHelper {
             ConnectionManager.setConnected(zaloId, true);
             DatabaseService.getInstance().setListenerActive(zaloId, true);
             EventBroadcaster.broadcastConnected(zaloId, { zaloId, send2meId });
+            // Trigger offline catch-up only after the WebSocket reports connected
+            const catchUpTimer = setTimeout(() => {
+                if (tornDown || !isCurrentListener() || !ConnectionManager.isConnected(zaloId)) return;
+                try {
+                    ZaloLoginHelper.triggerOfflineCatchUp(zaloId);
+                } catch {}
+            }, 600);
+            (catchUpTimer as any)?.unref?.();
         });
 
         // Each listener only cleans up and schedules one re-login ("disconnected" then "closed", or when reconnecting takes too long)
@@ -1343,6 +1434,69 @@ class ZaloLoginHelper {
         MobileSyncService.getInstance().attachToApi(zaloId, connection.api);
         // Read on the phone / Zalo PC: cmd 504 / 524 (zca-js does not emit an event yet) → clear the unread count in Zago Care
         attachZaloReadElsewhere(zaloId, connection.api, (items) => EventBroadcaster.broadcastZaloReadElsewhere(zaloId, items));
+
+        // Automatically ingest offline messages returned by Zalo WebSocket (cmd 510/511)
+        listenAny.on("old_messages", async (messages: any[], threadType: any) => {
+            if (!Array.isArray(messages) || messages.length === 0) return;
+            const label = Number(threadType) === 1 ? tr('Đang đồng bộ tin nhắn nhóm Zalo...') : tr('Đang đồng bộ tin nhắn cá nhân Zalo...');
+            let state = ZaloLoginHelper.offlineCatchUpState.get(zaloId);
+            if (!state) {
+                state = { count: 0, running: true, idleTimer: null, maxTimer: null };
+                ZaloLoginHelper.offlineCatchUpState.set(zaloId, state);
+            }
+            if (state.maxTimer) { clearTimeout(state.maxTimer); state.maxTimer = null; }
+            if (state.idleTimer) { clearTimeout(state.idleTimer); state.idleTimer = null; }
+            state.running = true;
+
+            let processed = 0;
+            for (const msg of messages) {
+                try {
+                    if (!msg || msg.data?.msgType === 'chat.reaction' || msg.data?.msgType === 'chat.delete') continue;
+                    msg.zaloId = zaloId;
+                    await EventBroadcaster.broadcastMessage(zaloId, msg, { silent: true });
+                    state.count += 1;
+                    processed += 1;
+                    if (processed % 20 === 0) {
+                        EventBroadcaster.emit('event:zaloAutoSync', {
+                            zaloId,
+                            status: 'syncing',
+                            phaseLabel: label,
+                            inserted: state.count,
+                            percent: 65,
+                            updatedAt: Date.now(),
+                        });
+                        await new Promise((r) => setImmediate(r));
+                    }
+                } catch {}
+            }
+            if (processed > 0) {
+                EventBroadcaster.emit('event:zaloAutoSync', {
+                    zaloId,
+                    status: 'syncing',
+                    phaseLabel: label,
+                    inserted: state.count,
+                    percent: 80,
+                    updatedAt: Date.now(),
+                });
+            }
+            state.idleTimer = setTimeout(() => {
+                const cur = ZaloLoginHelper.offlineCatchUpState.get(zaloId);
+                if (!cur || !cur.running) return;
+                cur.running = false;
+                cur.idleTimer = null;
+                EventBroadcaster.emit('event:zaloAutoSync', {
+                    zaloId,
+                    status: 'completed',
+                    phaseLabel: cur.count > 0
+                        ? tr('Đã đồng bộ {{count}} tin nhắn Zalo mới', { count: cur.count })
+                        : tr('Đã cập nhật mới nhất'),
+                    inserted: cur.count,
+                    percent: 100,
+                    updatedAt: Date.now(),
+                });
+            }, 1_500);
+            (state.idleTimer as any)?.unref?.();
+        });
 
         listener.start({ retryOnClose: true });
         ConnectionManager.setListenerStarted(zaloId, true);

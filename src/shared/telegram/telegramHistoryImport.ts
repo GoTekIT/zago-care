@@ -10,6 +10,8 @@ export interface TelegramHistoryImportStatus {
     completedChats: number;
     unavailableChats: number;
     activeChatId?: string;
+    activeChatName?: string;
+    startedAt?: number;
     resumeAfter?: number;
     error?: string;
 }

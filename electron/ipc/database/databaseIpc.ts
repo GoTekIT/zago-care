@@ -178,7 +178,7 @@ export function registerDatabaseIpc() {
     ipcMain.handle('db:getContacts', async (_event, { zaloId }) => {
         try {
             if (isEmployeeMode()) return { success: true };
-            const contacts = DatabaseService.getInstance().getContacts(zaloId);
+            const contacts = await DatabaseService.getInstance().getContactsAsync(zaloId);
             return { success: true, contacts };
         } catch (error: any) {
             return { success: false, error: error.message };
@@ -701,7 +701,7 @@ export function registerDatabaseIpc() {
             if (includePhones === true) {
                 return { success: true, members: await db.getGroupMembersWithPhones(zaloId, groupId), includesPhones: true };
             }
-            return { success: true, members: db.getGroupMembers(zaloId, groupId) };
+            return { success: true, members: await db.getGroupMembersAsync(zaloId, groupId) };
         } catch (error: any) {
             return { success: false, error: error.message };
         }
@@ -745,7 +745,7 @@ export function registerDatabaseIpc() {
 
     ipcMain.handle('db:getAllGroupMembers', async (_event, { zaloId }: { zaloId: string }) => {
         try {
-            const rows = DatabaseService.getInstance().getAllGroupMembers(zaloId);
+            const rows = await DatabaseService.getInstance().getAllGroupMembersAsync(zaloId);
             return { success: true, rows };
         } catch (error: any) {
             return { success: false, error: error.message };
