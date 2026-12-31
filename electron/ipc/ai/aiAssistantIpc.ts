@@ -1030,6 +1030,18 @@ export function registerAIAssistantIpc(): void {
     }
   });
 
+  ipcMain.handle('ai:followup:scanEnroll', async (_e, params?: {
+    ownerZaloId?: string; daysInactiveMinHours?: number; maxDaysOld?: number; limit?: number;
+    careGoal?: 'customer_care' | 'post_purchase' | 'lead_nurture' | 'reactivation';
+  }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:followup:scanEnroll', params || {}, { timeoutMs: 45_000 });
+      return await AIFollowupService.getInstance().scanAndEnrollRecentThreads(params || {});
+    } catch (e: any) {
+      return { success: false, enrolled: 0, scanned: 0, items: [], error: e?.message || String(e) };
+    }
+  });
+
   // ─── Local Official AI CLI (Codex CLI / Claude Code / Gemini CLI — Device Code, zero Cloudflare) ──
   ipcMain.handle('ai:cli:listStatuses', async () => {
     try {

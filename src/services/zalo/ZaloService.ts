@@ -79,7 +79,9 @@ import ConnectionManager from "../../utils/connection/ConnectionManager";
 import {SendLinkOptions, SendLinkResponse} from "zca-js/dist/apis/sendLink";
 import {GetGroupLinkDetailResponse} from "zca-js/dist/apis/getGroupLinkDetail";
 import {imageSize} from "image-size";
-import {convertThreadType, isImageFile} from "../../utils/zalo/Utils";
+import { convertThreadType, isImageFile } from "../../utils/zalo/Utils";
+import { prepareZaloImageAttachment } from "../../utils/zalo/zaloImagePrepare";
+import { classifyPlatformRateLimit } from "../../shared/crm/platformRateLimit";
 import Logger from "../../utils/Logger";
 import DatabaseService from "../database/DatabaseService";
 import EventBroadcaster from "../event/EventBroadcaster";
@@ -1554,36 +1556,19 @@ export default class ZaloService {
     public async sendImage(filePath: string, threadId: string, type: ThreadType = ThreadType.User, caption?: string, quote: any = null): Promise<any> {
         if (!this.api) throw new Error("API not initialized");
         try {
-            if (!filePath || !fs.existsSync(filePath)) {
-                throw new Error(tr('Không tìm thấy tệp ảnh để gửi'));
-            }
             const threadType = convertThreadType(type);
             const normalizedThreadId = String(threadId || '');
             if (!normalizedThreadId) throw new Error(tr('Thiếu hội thoại nhận ảnh'));
 
-            const buffer = fs.readFileSync(filePath);
-            const baseName = path.basename(filePath);
-            const extension = path.extname(baseName).toLowerCase();
-            if (!['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(extension)) {
-                throw new Error(tr('Định dạng {{v1}} không được Zalo gửi dưới dạng ảnh', { v1: extension || tr('không có phần mở rộng') }));
-            }
-
-            // zca-js treats GIF separately. Supplying it as an image Buffer
-            // makes the upload endpoint receive an invalid image payload.
-            if (extension === '.gif') {
-                const content: MessageContent = { msg: caption || '', attachments: [filePath] };
+            const prepared = prepareZaloImageAttachment(filePath);
+            if (prepared.isGif) {
+                const content: MessageContent = { msg: caption || '', attachments: [prepared.resolvedPath] };
                 return await this.sendMessage(content as any, normalizedThreadId, threadType, null, quote);
             }
-
-            let width = 0, height = 0;
-            try { const dim = imageSize(buffer); width = dim.width ?? 0; height = dim.height ?? 0; } catch {}
-            if (!width || !height) {
-                throw new Error('Không đọc được kích thước ảnh. Vui lòng dùng JPG, PNG hoặc WebP hợp lệ');
-            }
             const attachment: any = {
-                data: buffer,
-                filename: baseName,
-                metadata: { totalSize: buffer.length, width, height },
+                data: prepared.data,
+                filename: prepared.filename,
+                metadata: prepared.metadata,
             };
             const content: MessageContent = { msg: caption || '', attachments: [attachment] };
             return await this.sendMessage(content as any, normalizedThreadId, threadType, null, quote);
@@ -1638,29 +1623,27 @@ export default class ZaloService {
         // If there is only 1 image, use the normal sendImage
         if (filePaths.length === 1) return this.sendImage(filePaths[0], normalizedThreadId, threadType, undefined, quote);
         try {
-            // The file-check errors below (raised before upload) are recognized by album forwarding, which then resends
-            // each image one by one; if you change the wording, also update FORWARD_ALBUM_PRECHECK_ERROR_RE in src/ui/lib/chat/forward/forwardSend.ts.
-            const attachments = filePaths.map(filePath => {
-                if (!filePath || !fs.existsSync(filePath)) throw new Error('Không tìm thấy một trong các tệp ảnh để gửi');
-                const buffer = fs.readFileSync(filePath);
-                const baseName = path.basename(filePath);
-                // zca-js requires filename to contain an extension (`${string}.${string}`)
-                const ext = path.extname(baseName) || '.jpg';
-                const safeFilename = (path.extname(baseName) ? baseName : `${baseName}${ext}`) as `${string}.${string}`;
-                if (!['.jpg', '.jpeg', '.png', '.webp'].includes(ext.toLowerCase())) {
-                    throw new Error(`Tệp ${baseName} không phải ảnh JPG, PNG hoặc WebP hợp lệ`);
+            const preparedList = filePaths.map(filePath => prepareZaloImageAttachment(filePath));
+            const attachments = preparedList.map(p => (
+                p.isGif
+                    ? p.resolvedPath
+                    : { data: p.data, filename: p.filename, metadata: p.metadata }
+            ));
+            const content: MessageContent = { msg: '', attachments: attachments as any };
+            try {
+                return await this.sendMessage(content as any, normalizedThreadId, threadType, null, quote);
+            } catch (multiErr: any) {
+                const isLimit = Boolean(classifyPlatformRateLimit({ channel: 'zalo', message: multiErr?.message || String(multiErr) }));
+                if (!isLimit) {
+                    Logger.warn(`[ZaloService] sendImages multi failed (${multiErr?.message || multiErr}) — falling back to 1-by-1`);
+                    const results: any[] = [];
+                    for (const fp of filePaths) {
+                        results.push(await this.sendImage(fp, normalizedThreadId, threadType, undefined, quote));
+                    }
+                    return results;
                 }
-                let width = 0, height = 0;
-                try { const dim = imageSize(buffer); width = dim.width ?? 0; height = dim.height ?? 0; } catch {}
-                if (!width || !height) throw new Error(`Không đọc được kích thước ảnh ${baseName}`);
-                return {
-                    data: buffer,
-                    filename: safeFilename,
-                    metadata: { totalSize: buffer.length, width, height },
-                };
-            });
-            const content: MessageContent = { msg: '', attachments };
-            return await this.sendMessage(content as any, normalizedThreadId, threadType, null, quote);
+                throw multiErr;
+            }
         } catch (error: any) {
             throw this.wrapError('sendImages error: ', error);
         }

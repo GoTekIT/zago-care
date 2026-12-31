@@ -464,6 +464,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     cloneCampaign: (params: any) => ipcRenderer.invoke('crm:cloneCampaign', params),
     updateCampaignStatus: (params: any) => ipcRenderer.invoke('crm:updateCampaignStatus', params),
     addCampaignContacts: (params: any) => ipcRenderer.invoke('crm:addCampaignContacts', params),
+    resolveCampaignNames: (params: any) => ipcRenderer.invoke('crm:resolveCampaignNames', params),
     getCampaignContacts: (params: any) => ipcRenderer.invoke('crm:getCampaignContacts', params),
     getCampaignEngagement: (params: any) => ipcRenderer.invoke('crm:getCampaignEngagement', params),
     deleteCampaignContacts: (params: any) => ipcRenderer.invoke('crm:deleteCampaignContacts', params),
@@ -714,6 +715,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     followupCancelStep:      (params: any) => ipcRenderer.invoke('ai:followup:cancelStep', params),
     followupCancelSequence:  (params: any) => ipcRenderer.invoke('ai:followup:cancelSequence', params),
     followupSendNow:         (params: any) => ipcRenderer.invoke('ai:followup:sendNow', params),
+    followupScanEnroll:      (params?: any) => ipcRenderer.invoke('ai:followup:scanEnroll', params || {}),
   },
 
   // ─── Growth & Automation Suite (AI Lead Scoring, Kanban, Warm-up, Dedup, Smart Spin, GoTek Leads) ─

@@ -74,6 +74,9 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
     const [followupItems, setFollowupItems] = useState<any[]>([]);
     const [loadingFollowups, setLoadingFollowups] = useState(false);
     const [busyFollowupId, setBusyFollowupId] = useState<number | null>(null);
+    const [scanningFollowups, setScanningFollowups] = useState(false);
+    const [followupNotice, setFollowupNotice] = useState<string | null>(null);
+    const [followupPreviews, setFollowupPreviews] = useState<Record<number, { message: string; contextSnapshot: string; usedAi: boolean }>>({});
     const [learningStats, setLearningStats] = useState<any>(null);
     const [usageDashboard, setUsageDashboard] = useState<any>(null);
     const [usageChannel, setUsageChannel] = useState<'all' | 'zalo' | 'facebook' | 'telegram' | 'system'>('all');
@@ -751,16 +754,54 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                         AI tự đọc lịch sử chat, nhãn CRM & Kho tri thức trước khi gửi từng mốc để chăm sóc tự nhiên, tự dừng nếu khách đã trả lời hoặc từ chối.
                                     </p>
                                 </div>
-                                <button
-                                    type="button"
-                                    disabled={loadingFollowups}
-                                    onClick={() => void loadFollowups()}
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-input bg-muted/50 hover:bg-muted text-xs font-medium shrink-0"
-                                >
-                                    <RefreshIcon className={`h-3.5 w-3.5 ${loadingFollowups ? 'animate-spin' : ''}`} />
-                                    Làm mới
-                                </button>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                        type="button"
+                                        disabled={scanningFollowups}
+                                        onClick={async () => {
+                                            setScanningFollowups(true);
+                                            setFollowupNotice(null);
+                                            try {
+                                                const res = await ipc.ai?.followupScanEnroll?.({ ownerZaloId: activeAccountId || undefined, limit: 20 });
+                                                if (res?.success) {
+                                                    setFollowupNotice(
+                                                        res.enrolled > 0
+                                                            ? `Đã quét ${res.scanned} hội thoại 1-1 và tạo lịch AI Follow-up cho ${res.enrolled} khách hàng.`
+                                                            : `Đã quét ${res.scanned} hội thoại — chưa có khách mới đủ điều kiện hẹn lịch.`
+                                                    );
+                                                    await loadFollowups();
+                                                } else {
+                                                    setFollowupNotice(res?.error || 'Không quét được hội thoại.');
+                                                }
+                                            } catch (err: any) {
+                                                setFollowupNotice(err?.message || 'Lỗi quét hội thoại');
+                                            } finally {
+                                                setScanningFollowups(false);
+                                            }
+                                        }}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium disabled:opacity-50"
+                                    >
+                                        <SparklesIcon className={`h-3.5 w-3.5 ${scanningFollowups ? 'animate-spin' : ''}`} />
+                                        {scanningFollowups ? 'Đang quét...' : 'Quét hội thoại & Tạo lịch AI'}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={loadingFollowups}
+                                        onClick={() => void loadFollowups()}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-input bg-muted/50 hover:bg-muted text-xs font-medium"
+                                    >
+                                        <RefreshIcon className={`h-3.5 w-3.5 ${loadingFollowups ? 'animate-spin' : ''}`} />
+                                        Làm mới
+                                    </button>
+                                </div>
                             </div>
+
+                            {followupNotice && (
+                                <div className="rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3 py-2 text-[11px] text-indigo-300 flex items-center justify-between gap-2">
+                                    <span>{followupNotice}</span>
+                                    <button type="button" onClick={() => setFollowupNotice(null)} className="text-indigo-200 hover:text-white text-[10px]">Đóng</button>
+                                </div>
+                            )}
 
                             {loadingFollowups && followupItems.length === 0 ? (
                                 <p className="text-center text-muted-foreground py-10 animate-pulse">Đang tải danh sách lịch Follow-up...</p>
@@ -809,6 +850,37 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                                                 onClick={async () => {
                                                                     setBusyFollowupId(it.id);
                                                                     try {
+                                                                        const prev = await ipc.ai?.followupPreview?.({
+                                                                            ownerZaloId: it.owner_zalo_id,
+                                                                            contactId: String(it.contact_id),
+                                                                            displayName: it.display_name,
+                                                                            stepDay: Number(it.step_day) || 1,
+                                                                            careGoal: it.care_goal || 'customer_care',
+                                                                            templateMessage: it.template_message,
+                                                                            useAiContext: true,
+                                                                        });
+                                                                        if (prev?.success) {
+                                                                            setFollowupPreviews((cur) => ({
+                                                                                ...cur,
+                                                                                [it.id]: {
+                                                                                    message: prev.shouldCancelOptOut ? '[Khách từ chối nhận tin — nên huỷ]' : prev.message,
+                                                                                    contextSnapshot: prev.contextSnapshot,
+                                                                                    usedAi: prev.usedAi,
+                                                                                },
+                                                                            }));
+                                                                        }
+                                                                    } finally { setBusyFollowupId(null); }
+                                                                }}
+                                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-500/15 text-purple-300 hover:bg-purple-500/25 text-[10px] font-semibold disabled:opacity-40"
+                                                            >
+                                                                <SparklesIcon className="h-3 w-3" /> Xem trước AI soạn
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                disabled={busyFollowupId !== null}
+                                                                onClick={async () => {
+                                                                    setBusyFollowupId(it.id);
+                                                                    try {
                                                                         await ipc.ai?.followupSendNow?.({ id: it.id });
                                                                         await loadFollowups();
                                                                     } finally { setBusyFollowupId(null); }
@@ -835,10 +907,19 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                                     )}
                                                 </div>
                                             </div>
-                                            <p className="text-[11px] text-muted-foreground line-clamp-2">
-                                                {String(it.generated_message || it.template_message || it.step_label || '')
-                                                    .replace(/\{name\}|\{ten\}|\{\{name\}\}/gi, it.display_name || 'bạn')}
-                                            </p>
+                                            {followupPreviews[it.id] ? (
+                                                <div className="rounded-lg border border-purple-500/30 bg-purple-500/10 p-2 space-y-1">
+                                                    <p className="text-[11px] text-foreground whitespace-pre-wrap">{followupPreviews[it.id].message}</p>
+                                                    <p className="text-[10px] text-purple-300/90">
+                                                        {followupPreviews[it.id].usedAi ? 'AI đã soạn từ lịch sử tin nhắn' : 'Mẫu gợi ý'} · {followupPreviews[it.id].contextSnapshot}
+                                                    </p>
+                                                </div>
+                                            ) : (
+                                                <p className="text-[11px] text-muted-foreground line-clamp-2">
+                                                    {String(it.generated_message || it.template_message || it.step_label || '')
+                                                        .replace(/\{name\}|\{ten\}|\{\{name\}\}/gi, it.display_name || 'bạn')}
+                                                </p>
+                                            )}
                                             {it.context_snapshot && (
                                                 <p className="text-[10px] text-purple-300/80">{it.context_snapshot}</p>
                                             )}

@@ -268,32 +268,32 @@ class LarkAlertService {
     }
 
     /** Find 1-on-1 conversations whose last message is from a customer and unanswered for > slaMinutes (within last 24h). */
-    public getOverdueSlaThreads(slaMinutes: number): Array<{
+    public async getOverdueSlaThreads(slaMinutes: number): Promise<Array<{
         owner_zalo_id: string;
         thread_id: string;
         display_name: string;
         last_msg_ts: number;
         wait_minutes: number;
         assignee_name: string;
-    }> {
+    }>> {
         const db = DatabaseService.getInstance();
         const now = Date.now();
         const cutoffMs = now - Math.max(1, slaMinutes) * 60 * 1000;
         const floorMs = now - 24 * 60 * 60 * 1000;
         try {
-            const rows = (db as any).query(
-                `SELECT c.owner_zalo_id, c.zalo_id AS thread_id,
-                        COALESCE(NULLIF(c.alias, ''), NULLIF(c.display_name, ''), c.zalo_id) AS display_name,
+            const rows = await db.queryAsync<any>(
+                `SELECT c.owner_zalo_id, c.contact_id AS thread_id,
+                        COALESCE(NULLIF(c.alias, ''), NULLIF(c.display_name, ''), c.contact_id) AS display_name,
                         m.timestamp AS last_msg_ts,
                         COALESCE(ca.assignee_name, '') AS assignee_name
                  FROM contacts c
                  JOIN messages m ON m.id = (
                      SELECT m2.id FROM messages m2
-                     WHERE m2.owner_zalo_id = c.owner_zalo_id AND CAST(m2.thread_id AS TEXT) = CAST(c.zalo_id AS TEXT)
+                     WHERE m2.owner_zalo_id = c.owner_zalo_id AND CAST(m2.thread_id AS TEXT) = CAST(c.contact_id AS TEXT)
                      ORDER BY m2.timestamp DESC, m2.id DESC LIMIT 1
                  )
                  LEFT JOIN conversation_assignments ca
-                   ON ca.owner_zalo_id = c.owner_zalo_id AND ca.thread_id = CAST(c.zalo_id AS TEXT)
+                   ON ca.owner_zalo_id = c.owner_zalo_id AND ca.thread_id = CAST(c.contact_id AS TEXT)
                  WHERE COALESCE(c.contact_type, 'user') != 'group'
                    AND m.is_sent = 0
                    AND m.timestamp <= ?
@@ -301,7 +301,7 @@ class LarkAlertService {
                  ORDER BY m.timestamp ASC
                  LIMIT 25`,
                 [cutoffMs, floorMs],
-            ) as any[];
+            );
             return (rows || []).map((r) => ({
                 owner_zalo_id: String(r.owner_zalo_id || ''),
                 thread_id: String(r.thread_id || ''),
@@ -317,7 +317,7 @@ class LarkAlertService {
     }
 
     private async checkSlaBreaches(cfg: LarkAlertsConfig): Promise<void> {
-        const overdue = this.getOverdueSlaThreads(cfg.slaMinutes);
+        const overdue = await this.getOverdueSlaThreads(cfg.slaMinutes);
         const fresh = overdue.filter((item) => {
             const k = `${item.owner_zalo_id}:${item.thread_id}:${item.last_msg_ts}`;
             return !this.alertedSlaKeys.has(k);
@@ -345,7 +345,7 @@ class LarkAlertService {
         });
     }
 
-    public collectDailyKpiSnapshot(): {
+    public async collectDailyKpiSnapshot(): Promise<{
         dateLabel: string;
         incomingMessages: number;
         outgoingMessages: number;
@@ -354,7 +354,7 @@ class LarkAlertService {
         rateLimitHits: number;
         overdueSlaCount: number;
         activeAccounts: number;
-    } {
+    }> {
         const db = DatabaseService.getInstance();
         const now = new Date();
         const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
@@ -399,7 +399,7 @@ class LarkAlertService {
             Logger.warn(`[LarkAlert] collectDailyKpiSnapshot: ${err?.message || err}`);
         }
 
-        const overdueSlaCount = this.getOverdueSlaThreads(cfg.slaMinutes).length;
+        const overdueSlaCount = (await this.getOverdueSlaThreads(cfg.slaMinutes)).length;
 
         return {
             dateLabel: localDateKey(now),
@@ -413,10 +413,10 @@ class LarkAlertService {
         };
     }
 
-    public async sendDailyKpiReport(manual = false, targetWebhookUrl?: string): Promise<{ success: boolean; error?: string; snapshot?: ReturnType<LarkAlertService['collectDailyKpiSnapshot']> }> {
+    public async sendDailyKpiReport(manual = false, targetWebhookUrl?: string): Promise<{ success: boolean; error?: string; snapshot?: Awaited<ReturnType<LarkAlertService['collectDailyKpiSnapshot']>> }> {
         const cfg = this.getConfig();
         const url = String(targetWebhookUrl || cfg.webhookUrl || '').trim();
-        const snap = this.collectDailyKpiSnapshot();
+        const snap = await this.collectDailyKpiSnapshot();
         if (!url) {
             return { success: false, error: 'Chưa chọn tài khoản/nhóm Lark nhận (chưa có Webhook URL).', snapshot: snap };
         }

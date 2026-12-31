@@ -779,6 +779,7 @@ declare global {
         cloneCampaign: (params: CampaignCloneParams) => Promise<CampaignCloneResponse>;
         updateCampaignStatus: (params: { campaignId: number; status: string }) => Promise<{ success: boolean; error?: string }>;
         addCampaignContacts: (params: { zaloId: string; campaignId: number; contacts: any[] }) => Promise<{ success: boolean; error?: string }>;
+        resolveCampaignNames?: (params: { zaloId: string; campaignId: number }) => Promise<{ success: boolean; resolvedFromDb?: number; resolvedFromApi?: number; remaining?: number; rateLimited?: boolean; error?: string }>;
         getCampaignContacts: (params: { campaignId: number }) => Promise<{ success: boolean; contacts: any[] }>;
         /** Contacts sent to → received / seen / replied (shared/analytics/messageEngagement). */
         getCampaignEngagement: (params: { campaignId: number }) => Promise<CampaignEngagementResponse>;
@@ -1138,6 +1139,7 @@ declare global {
         followupCancelStep:      (params: { id: number }) => Promise<{ success: boolean; error?: string }>;
         followupCancelSequence:  (params: { ownerZaloId: string; contactId: string; sequenceKey: string }) => Promise<{ success: boolean; cancelled: number; error?: string }>;
         followupSendNow:         (params: { id: number }) => Promise<{ success: boolean; message?: string; status?: string; error?: string }>;
+        followupScanEnroll?:     (params?: { ownerZaloId?: string; daysInactiveMinHours?: number; maxDaysOld?: number; limit?: number; careGoal?: 'customer_care' | 'post_purchase' | 'lead_nurture' | 'reactivation' }) => Promise<{ success: boolean; enrolled: number; scanned: number; items: any[]; error?: string }>;
       };
       collab: {
         setPresence: (params: { zaloId: string; threadId: string; state: 'viewing' | 'typing' | 'leave'; agentId?: string; agentName?: string }) => Promise<{ success: boolean; agents: any[] }>;

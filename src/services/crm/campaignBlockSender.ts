@@ -9,6 +9,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import imageSize from 'image-size';
 import Logger from '../../utils/Logger';
+import { prepareZaloImageAttachment, resolveMediaFilePath } from '../../utils/zalo/zaloImagePrepare';
+import { classifyPlatformRateLimit } from '../../shared/crm/platformRateLimit';
 import { parseMarkup } from './message-markup';
 import * as TelegramUser from '../telegram/TelegramUserListener';
 import * as TelegramBot from '../telegram/bot/TelegramBotChannelService';
@@ -91,23 +93,26 @@ async function sendFacebookAttachment(
  * because Zalo's video metadata needs a real dimension probe (ffprobe) the campaign send does not run.
  */
 function readZaloAttachments(paths: string[], kind: 'image' | 'video' | 'file' = 'image'): any[] {
-  return paths.map(filePath => {
+  return paths.map(rawPath => {
     try {
-      const buffer = fs.readFileSync(filePath);
-      const baseName = path.basename(filePath);
+      if (kind === 'image') {
+        const prepared = prepareZaloImageAttachment(rawPath);
+        if (prepared.isGif) {
+          return prepared.resolvedPath;
+        }
+        return { data: prepared.data, filename: prepared.filename, metadata: prepared.metadata };
+      }
+      const resolvedPath = resolveMediaFilePath(rawPath);
+      const buffer = fs.readFileSync(resolvedPath);
+      const baseName = path.basename(resolvedPath);
       const ext = path.extname(baseName) || (kind === 'video' ? '.mp4' : '.bin');
       const safeFilename = (path.extname(baseName) ? baseName : `${baseName}${ext}`) as `${string}.${string}`;
-      let width = 0;
-      let height = 0;
-      if (kind === 'image') {
-        try { const dim = imageSize(buffer); width = dim.width ?? 0; height = dim.height ?? 0; } catch { /* metadata optional */ }
-      }
-      return { data: buffer, filename: safeFilename, metadata: { totalSize: buffer.length, width, height } };
+      return { data: buffer, filename: safeFilename, metadata: { totalSize: buffer.length, width: 0, height: 0 } };
     } catch (readErr: any) {
-      const label = kind === 'image' ? tr('Không đọc được ảnh: {{filePath}} - {{message}}', { filePath, message: readErr.message })
-        : kind === 'video' ? tr('Không đọc được video: {{filePath}} - {{message}}', { filePath, message: readErr.message })
-        : tr('Không đọc được tệp: {{filePath}} - {{message}}', { filePath, message: readErr.message });
-      Logger.error(`[CRMQueue] ${kind} read failed: ${filePath} → ${readErr.message}`);
+      const label = kind === 'image' ? tr('Không đọc được ảnh: {{filePath}} - {{message}}', { filePath: rawPath, message: readErr.message })
+        : kind === 'video' ? tr('Không đọc được video: {{filePath}} - {{message}}', { filePath: rawPath, message: readErr.message })
+        : tr('Không đọc được tệp: {{filePath}} - {{message}}', { filePath: rawPath, message: readErr.message });
+      Logger.error(`[CRMQueue] ${kind} read failed: ${rawPath} → ${readErr.message}`);
       throw new Error(label);
     }
   });
@@ -142,9 +147,9 @@ export async function sendCampaignBlock(
   const { text: cleanText, styles } = channel === 'zalo'
     ? parseMarkup(substitutedText)
     : { text: substitutedText, styles: [] as any[] };
-  const images = (block.images || []).filter(Boolean);
-  const videos = (block.videos || []).filter(Boolean);
-  const files = (block.files || []).filter(Boolean);
+  const images = (block.images || []).filter(Boolean).map(resolveMediaFilePath);
+  const videos = (block.videos || []).filter(Boolean).map(resolveMediaFilePath);
+  const files = (block.files || []).filter(Boolean).map(resolveMediaFilePath);
   const plan = planBlockSend({ text: cleanText, images, videos, files, channel, options: target.options });
   if (plan.fallback) {
     Logger.log(`[CRMQueue] Gộp ảnh + chữ không áp dụng (${plan.fallback}: ${COMBINE_FALLBACK_LABEL[plan.fallback]}) → ${threadId}`);
@@ -264,17 +269,45 @@ export async function sendCampaignBlock(
         }
       }
     } else if (step.kind === 'images') {
-      responses.push(await api.sendMessage({ msg: '', attachments: readZaloAttachments(step.images) }, threadId, threadType));
+      const atts = readZaloAttachments(step.images);
+      try {
+        responses.push(await api.sendMessage({ msg: '', attachments: atts }, threadId, threadType));
+      } catch (imgErr: any) {
+        const isLimit = Boolean(classifyPlatformRateLimit({ channel: 'zalo', message: imgErr?.message || String(imgErr) }));
+        if (atts.length > 1 && !isLimit) {
+          Logger.warn(`[CRMQueue] Zalo multi-image failed (${imgErr?.message || imgErr}) — falling back to 1-by-1 → ${threadId}`);
+          for (let i = 0; i < atts.length; i++) {
+            if (i > 0) await sleep(700);
+            responses.push(await api.sendMessage({ msg: '', attachments: [atts[i]] }, threadId, threadType));
+          }
+        } else {
+          throw imgErr;
+        }
+      }
     } else if (step.kind === 'videos') {
       // No caption: Zalo only shows a description on photos, so the video goes alone.
       responses.push(await api.sendMessage({ msg: '', attachments: readZaloAttachments(step.videos, 'video') }, threadId, threadType));
     } else if (step.kind === 'files') {
       responses.push(await api.sendMessage({ msg: '', attachments: readZaloAttachments(step.files, 'file') }, threadId, threadType));
     } else {
-      // Image + text = 1 message: the text becomes the image description. Zalo does not apply formatting (bold, colour…) to descriptions,
-      // so only plain text is sent; @all still works (mention on a single image in a group).
+      // Image + text = 1 message: fallback to text → 700ms → image(s) if Zalo rejects combined payload
       const caption = zaloTextContent(block, cleanText, [], threadType);
-      responses.push(await api.sendMessage({ ...caption, attachments: readZaloAttachments(step.images) }, threadId, threadType));
+      const atts = readZaloAttachments(step.images);
+      try {
+        responses.push(await api.sendMessage({ ...caption, attachments: atts }, threadId, threadType));
+      } catch (combinedErr: any) {
+        const isLimit = Boolean(classifyPlatformRateLimit({ channel: 'zalo', message: combinedErr?.message || String(combinedErr) }));
+        if (!isLimit) {
+          Logger.warn(`[CRMQueue] Zalo image+text combined failed (${combinedErr?.message || combinedErr}) — falling back to text then image(s) → ${threadId}`);
+          responses.push(await sendZaloTextStep());
+          for (let i = 0; i < atts.length; i++) {
+            await sleep(700);
+            responses.push(await api.sendMessage({ msg: '', attachments: [atts[i]] }, threadId, threadType));
+          }
+        } else {
+          throw combinedErr;
+        }
+      }
     }
   }
   return responses;

@@ -204,7 +204,11 @@ export function classifyPlatformRateLimit(input: {
       lower.includes('giới hạn') ||
       lower.includes('tìm kiếm') ||
       lower.includes('limit') ||
-      lower.includes('too many'));
+      lower.includes('too many') ||
+      lower.includes('vượt quá số request') ||
+      lower.includes('vượt quá yêu cầu') ||
+      lower.includes('quá số request') ||
+      (lower.includes('vượt quá') && lower.includes('request')));
   if (isPhoneLimit) {
     const isExact = waitSec != null && waitSec > 0;
     return {
@@ -244,10 +248,16 @@ export function classifyPlatformRateLimit(input: {
     };
   }
 
+  const isBurstRequestLimit =
+    lower.includes('vượt quá số request') ||
+    lower.includes('vượt quá yêu cầu') ||
+    lower.includes('quá số request') ||
+    (lower.includes('vượt quá') && lower.includes('request'));
   const isGenericSpamOrRateLimit =
     codeNum === 429 ||
     codeNum === 215 ||
     codeNum === 222 ||
+    isBurstRequestLimit ||
     lower.includes('rate limit') ||
     lower.includes('too many requests') ||
     lower.includes('quá nhiều yêu cầu') ||
@@ -258,11 +268,12 @@ export function classifyPlatformRateLimit(input: {
     lower.includes('spam');
   if (isGenericSpamOrRateLimit) {
     const isExact = waitSec != null && waitSec > 0;
+    const defaultCooldownMs = isBurstRequestLimit ? 15 * 60 * 1000 : 60 * 60 * 1000;
     return {
       limit_type: 'platform_spam_block',
       error_code: codeStr,
       message: msg,
-      reset_at: isExact ? now + waitSec * 1000 : now + 60 * 60 * 1000,
+      reset_at: isExact ? now + waitSec * 1000 : now + defaultCooldownMs,
       reset_exact: isExact ? 1 : 0,
     };
   }

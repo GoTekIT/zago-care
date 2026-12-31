@@ -69,6 +69,9 @@ class CRMQueueService {
     private failoverAttemptsByContact: Map<number, number> = new Map();
     /** Tracks consecutive "Không thể nhận tin nhắn từ bạn." errors per (zaloId:campaignId) to detect Zalo soft-throttle early. */
     private strangerSoftBlockStreak: Map<string, number> = new Map();
+    /** Tracks consecutive rate-limit / burst errors per (zaloId:campaignId) to pause cleanly before burning contacts. */
+    private rateLimitStreakByCampaign: Map<string, number> = new Map();
+    private campaignRatePauseUntil: Map<number, number> = new Map();
     // Auto follow-up drip scheduler
     private followupTimer: ReturnType<typeof setInterval> | null = null;
     private followupRunning = false;
@@ -306,9 +309,35 @@ class CRMQueueService {
                         if (!fb?.isConnected?.()) continue;
                     }
 
+                    let messageToSend = f.message;
+                    if (ch === 'zalo' || ch === 'facebook' || ch.startsWith('telegram')) {
+                        try {
+                            const AIFollowupService = require('../ai/AIFollowupService').default;
+                            const stepDay = Math.max(1, Math.round((Date.now() - (Number(f.trigger_sent_at) || Date.now())) / 86_400_000));
+                            const drafted = await AIFollowupService.getInstance().draftContextualMessage({
+                                ownerZaloId: f.owner_zalo_id,
+                                contactId: f.contact_id,
+                                displayName: f.display_name,
+                                stepDay,
+                                templateMessage: f.message,
+                                useAiContext: true,
+                                allowWebAi: false,
+                            });
+                            if (drafted?.shouldCancelOptOut) {
+                                db.updateCRMFollowupStatus(f.id, 'skipped_replied', 'Khách từ chối nhận tin');
+                                mutated = true;
+                                Logger.log(`[CRMQueue] Follow-up #${f.id} cancelled (customer ${f.contact_id} opted out)`);
+                                continue;
+                            }
+                            if (drafted?.message && drafted.message.trim().length >= 8) {
+                                messageToSend = drafted.message.trim();
+                            }
+                        } catch { /* fallback to static template */ }
+                    }
+
                     await sendCampaignBlock(
-                        { text: f.message, images: [], videos: [], files: [] },
-                        f.message,
+                        { text: messageToSend, images: [], videos: [], files: [] },
+                        messageToSend,
                         {
                             channel: ch,
                             accountId: f.owner_zalo_id,
@@ -327,7 +356,7 @@ class CRMQueueService {
                         phone: '',
                         contact_type: 'user',
                         campaign_id: f.campaign_id,
-                        message: `[Follow-up] ${f.message}`,
+                        message: `[Follow-up] ${messageToSend}`,
                         status: 'sent',
                         error: '',
                         send_type: 'followup',
@@ -426,6 +455,10 @@ class CRMQueueService {
         this.inFlightByCampaign.delete(campaignId);
         this.dailyPausedCampaigns.delete(campaignId);
         this.dailyLimitBypassUntil.delete(campaignId);
+        this.campaignRatePauseUntil.delete(campaignId);
+        for (const key of Array.from(this.rateLimitStreakByCampaign.keys())) {
+            if (key.endsWith(`:${campaignId}`)) this.rateLimitStreakByCampaign.delete(key);
+        }
         this.rotationCursorByCampaign.delete(campaignId);
     }
 
@@ -985,31 +1018,76 @@ class CRMQueueService {
                 Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Phone ${phoneToResolve} → UID ${resolved.uid} (${resolved.name})`);
             }
 
-            // ── UID resolution at send time ────────────────────────────────
-            if (channel === 'zalo' && !effectiveDisplayName && /^\d{5,}$/.test(effectiveContactId)) {
-                Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] Resolving UID ${effectiveContactId} via getUserInfo...`);
+            // ── UID resolution at send time (DB first → getMiniProfiles → getUserInfo fallback) ──
+            const isNumericName = (v?: string | null) => {
+                const s = String(v ?? '').trim();
+                return !s || /^\d{6,}$/.test(s);
+            };
+            if (channel === 'zalo' && isNumericName(effectiveDisplayName) && /^\d{5,}$/.test(effectiveContactId)) {
+                // 1. Instant local DB lookup (contacts + page_group_member)
                 try {
-                    const infoRes = await (liveZaloApi() as any).getUserInfo(effectiveContactId);
-                    const profile = infoRes?.response?.changed_profiles?.[effectiveContactId]
-                        ?? infoRes?.changed_profiles?.[effectiveContactId];
-                    if (profile) effectiveDisplayName = profile.displayName || profile.zaloName || profile.name || '';
-                    if (profile) {
-                        profilePhone = String(profile.phoneNumber ?? profile.phone ?? '').trim();
-                        profileGender = genderTextFromProfile(profile.gender);
+                    const localContact = (db as any).queryOne?.(
+                        `SELECT COALESCE(NULLIF(TRIM(alias), ''), NULLIF(TRIM(display_name), '')) AS name, phone, gender FROM contacts WHERE owner_zalo_id = ? AND contact_id = ? LIMIT 1`,
+                        [zaloId, effectiveContactId],
+                    );
+                    if (localContact?.name && !isNumericName(localContact.name)) {
+                        effectiveDisplayName = String(localContact.name).trim();
+                        if (!profilePhone && localContact.phone) profilePhone = String(localContact.phone).trim();
+                        if (!profileGender && localContact.gender != null) profileGender = genderTextFromProfile(localContact.gender);
                     }
-                    if (effectiveDisplayName) {
-                        try { db.updateCampaignContactId(item.id!, effectiveContactId, effectiveDisplayName); } catch { /* */ }
-                        Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] UID ${effectiveContactId} → "${effectiveDisplayName}"`);
-                    } else Logger.warn(`[CRMQueue] UID ${effectiveContactId}: getUserInfo returned no name`);
-                } catch (uidErr: any) {
-                    Logger.warn(`[CRMQueue] UID ${effectiveContactId} getUserInfo failed: ${uidErr.message}`);
+                    if (isNumericName(effectiveDisplayName)) {
+                        const localMember = (db as any).queryOne?.(
+                            `SELECT display_name FROM page_group_member WHERE owner_zalo_id = ? AND member_id = ? AND display_name IS NOT NULL AND TRIM(display_name) != '' LIMIT 1`,
+                            [zaloId, effectiveContactId],
+                        );
+                        if (localMember?.display_name && !isNumericName(localMember.display_name)) {
+                            effectiveDisplayName = String(localMember.display_name).trim();
+                        }
+                    }
+                } catch {}
+
+                // 2. Fast getMiniProfiles API (lightweight)
+                if (isNumericName(effectiveDisplayName) && typeof (liveZaloApi() as any)?.getMiniProfiles === 'function') {
+                    try {
+                        const mp = await (liveZaloApi() as any).getMiniProfiles([effectiveContactId]);
+                        const mapObj = mp?.data ?? mp ?? {};
+                        const profile = mapObj[effectiveContactId] ?? mapObj[`${effectiveContactId}_0`];
+                        const cand = String(profile?.displayName || profile?.zaloName || profile?.name || '').trim();
+                        if (cand && !isNumericName(cand)) effectiveDisplayName = cand;
+                    } catch (mpErr: any) {
+                        Logger.warn(`[CRMQueue] UID ${effectiveContactId} getMiniProfiles failed: ${mpErr?.message || mpErr}`);
+                    }
+                }
+
+                // 3. Fallback getUserInfo only if getMiniProfiles still didn't yield a real name
+                if (isNumericName(effectiveDisplayName) && typeof (liveZaloApi() as any)?.getUserInfo === 'function') {
+                    try {
+                        const infoRes = await (liveZaloApi() as any).getUserInfo(effectiveContactId);
+                        const profile = infoRes?.response?.changed_profiles?.[effectiveContactId]
+                            ?? infoRes?.changed_profiles?.[effectiveContactId];
+                        const cand = profile ? String(profile.displayName || profile.zaloName || profile.name || '').trim() : '';
+                        if (cand && !isNumericName(cand)) effectiveDisplayName = cand;
+                        if (profile) {
+                            profilePhone = profilePhone || String(profile.phoneNumber ?? profile.phone ?? '').trim();
+                            profileGender = profileGender || genderTextFromProfile(profile.gender);
+                        }
+                    } catch (uidErr: any) {
+                        Logger.warn(`[CRMQueue] UID ${effectiveContactId} getUserInfo failed: ${uidErr.message}`);
+                    }
+                }
+
+                if (!isNumericName(effectiveDisplayName)) {
+                    try { db.updateCampaignContactId(item.id!, effectiveContactId, effectiveDisplayName); } catch { /* */ }
+                    Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] UID ${effectiveContactId} → "${effectiveDisplayName}"`);
                 }
             }
 
             // ── Template preparation ───────────────────────────────────────
             let crmContact: { phone?: string | null; gender?: number | null } | undefined;
             try { crmContact = db.getContactById(zaloId, effectiveContactId) as any; } catch { /* CRM row is optional */ }
-            templateVars.name = effectiveDisplayName || item.contact_id;
+            // Never substitute a raw numeric UID into {name}
+            const cleanRecipientName = !isNumericName(effectiveDisplayName) ? effectiveDisplayName.trim() : '';
+            templateVars.name = cleanRecipientName || (!/^\d{5,}$/.test(String(item.contact_id || '').trim()) ? item.contact_id : 'bạn');
             templateVars.userId = effectiveContactId;
             templateVars.phone = resolveCampaignPhone({
                 filePhone: recipientPhone(item.contact_id, (item as any).phone),
@@ -1443,7 +1521,38 @@ class CRMQueueService {
                         this.broadcastProgress(zaloId, campaignId, effectiveContactId, 'pending', `Đổi nick dự phòng (${sendingZaloId} chạm giới hạn)`);
                         return;
                     }
+                    // Single-account or all backups cooling down → protect remaining contacts!
+                    const rlKey = `${zaloId}:${campaignId}`;
+                    const rlStreak = (this.rateLimitStreakByCampaign.get(rlKey) || 0) + 1;
+                    this.rateLimitStreakByCampaign.set(rlKey, rlStreak);
+                    db.updateCampaignContactStatus(item.id!, 'pending');
+                    db.save();
+                    refundToken = true;
+                    const immediatePause = detected.limit_type !== 'platform_spam_block' || rlStreak >= 2;
+                    if (immediatePause) {
+                        this.rateLimitStreakByCampaign.delete(rlKey);
+                        const resumeAt = detected.reset_at || Date.now() + 15 * 60 * 1000;
+                        const reason = tr('Tài khoản tạm chạm giới hạn tốc độ ({{err}}). Đã tự tạm dừng để bảo vệ nick và giữ nguyên liên hệ chờ gửi.', { err: detected.message || outcomeError });
+                        if (db.autoStopCRMCampaign(campaignId, reason, resumeAt)) {
+                            db.save();
+                            Logger.warn(`[CRMQueue] 🛡️ Campaign ${campaignId} auto-paused on rate limit (streak=${rlStreak}): ${reason}`);
+                            EventBroadcaster.emit('crm:campaignChanged', { action: 'status', ownerZaloId: zaloId, campaignId, status: 'paused' });
+                            EventBroadcaster.emit('crm:campaignAutoStopped', {
+                                zaloId, campaignId, name: campaignData?.name || '', failures: rlStreak, reason, strangersOnly: false, resumeAt,
+                            });
+                            this.checkAndStopIfIdle(zaloId);
+                            this.scheduleAutoResume();
+                        }
+                        return;
+                    }
+                    this.campaignRatePauseUntil.set(campaignId, Date.now() + 90_000);
+                    this.broadcastProgress(zaloId, campaignId, effectiveContactId, 'pending', 'Zalo tạm giới hạn tốc độ — tự chờ 90s rồi gửi tiếp');
+                    return;
                 }
+            }
+
+            if (outcomeStatus === 'sent') {
+                this.rateLimitStreakByCampaign.delete(`${zaloId}:${campaignId}`);
             }
 
             Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] ${outcomeStatus === 'failed' ? '❌ Failed' : outcomeError ? '⚠️ Partly sent' : '✅ Sent'} to ${effectiveContactId}`);
@@ -1503,6 +1612,32 @@ class CRMQueueService {
                     this.broadcastProgress(zaloId, campaignId, effectiveContactId, 'pending', `Đổi nick dự phòng (${sendingZaloId} chạm giới hạn)`);
                     return;
                 }
+                const rlKey = `${zaloId}:${campaignId}`;
+                const rlStreak = (this.rateLimitStreakByCampaign.get(rlKey) || 0) + 1;
+                this.rateLimitStreakByCampaign.set(rlKey, rlStreak);
+                db.updateCampaignContactStatus(item.id!, 'pending');
+                db.save();
+                refundToken = true;
+                const immediatePause = detectedLimit.limit_type !== 'platform_spam_block' || rlStreak >= 2;
+                if (immediatePause) {
+                    this.rateLimitStreakByCampaign.delete(rlKey);
+                    const resumeAt = detectedLimit.reset_at || Date.now() + 15 * 60 * 1000;
+                    const reason = tr('Tài khoản tạm chạm giới hạn tốc độ ({{err}}). Đã tự tạm dừng để bảo vệ nick và giữ nguyên liên hệ chờ gửi.', { err: detectedLimit.message || errMsg });
+                    if (db.autoStopCRMCampaign(campaignId, reason, resumeAt)) {
+                        db.save();
+                        Logger.warn(`[CRMQueue] 🛡️ Campaign ${campaignId} auto-paused on rate limit (streak=${rlStreak}): ${reason}`);
+                        EventBroadcaster.emit('crm:campaignChanged', { action: 'status', ownerZaloId: zaloId, campaignId, status: 'paused' });
+                        EventBroadcaster.emit('crm:campaignAutoStopped', {
+                            zaloId, campaignId, name: campaignData?.name || '', failures: rlStreak, reason, strangersOnly: false, resumeAt,
+                        });
+                        this.checkAndStopIfIdle(zaloId);
+                        this.scheduleAutoResume();
+                    }
+                    return;
+                }
+                this.campaignRatePauseUntil.set(campaignId, Date.now() + 90_000);
+                this.broadcastProgress(zaloId, campaignId, effectiveContactId, 'pending', 'Zalo tạm giới hạn tốc độ — tự chờ 90s rồi gửi tiếp');
+                return;
             }
             this.lastSentAt.set(zaloId, Date.now());
             this.broadcastProgress(zaloId, campaignId, effectiveContactId, 'failed', errMsg);
@@ -1519,7 +1654,9 @@ class CRMQueueService {
 
             const slots = this.campaignSlotReadyAt.get(campaignId);
             if (slots && slotIdx < slots.length) {
-                slots[slotIdx] = skipCooldown ? 0 : Date.now() + this.computeContactDelayMs(item, campaignData);
+                const ratePauseUntil = this.campaignRatePauseUntil.get(campaignId) || 0;
+                const baseNext = skipCooldown ? 0 : Date.now() + this.computeContactDelayMs(item, campaignData);
+                slots[slotIdx] = Math.max(baseNext, ratePauseUntil);
             }
 
             const nextCampInFlight = Math.max(0, (this.inFlightByCampaign.get(campaignId) ?? 1) - 1);

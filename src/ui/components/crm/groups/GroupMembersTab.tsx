@@ -900,11 +900,16 @@ function ZaloGroupMembersTab() {
     try {
       const contacts = members
         .filter(m => selectedMemberIds.has(m.member_id))
-        .map(m => ({
-          contactId: m.member_id,
-          displayName: m.display_name || m.member_id,
-          avatar: m.avatar || '',
-        }));
+        .map(m => {
+          const cleanName = (m.display_name && m.display_name.trim() !== m.member_id && !/^\d{6,}$/.test(m.display_name.trim()))
+            ? m.display_name.trim()
+            : '';
+          return {
+            contactId: m.member_id,
+            displayName: cleanName,
+            avatar: m.avatar || '',
+          };
+        });
       const res: any = await DataAccessor.addCampaignContacts({ zaloId: activeAccountId, campaignId: pickedCampaignId, contacts });
       if (res?.success === false) {
         // Write error (employee: lost connection to BOSS) → show the error + keep the window / selection so the user can retry (before, it closed as if it had been added)

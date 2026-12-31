@@ -131,6 +131,18 @@ function applyNameVars(tpl: string, displayName: string): string {
         .trim();
 }
 
+function isNumericOnly(value?: string | null): boolean {
+    const clean = String(value ?? '').trim();
+    return !clean || /^\d{6,}$/.test(clean);
+}
+
+function channelDisplayName(channel?: string): string {
+    const c = String(channel || 'zalo').toLowerCase();
+    if (c === 'facebook') return 'Facebook Messenger';
+    if (c.startsWith('telegram')) return 'Telegram';
+    return 'Zalo';
+}
+
 export interface EnrollFollowupParams {
     ownerZaloId: string;
     contactId: string;
@@ -339,26 +351,63 @@ class AIFollowupService {
         const careGoal: FollowupCareGoal = params.careGoal && CARE_GOAL_META[params.careGoal] ? params.careGoal : 'customer_care';
         const stage = getStageMeta(params.stepDay, careGoal);
         const contact = db.getContactById(params.ownerZaloId, String(params.contactId));
-        const displayName = (params.displayName || contact?.alias || contact?.display_name || '').trim();
+        const threadChannel = db.normalizeAIChannel(undefined, params.ownerZaloId);
+        let displayName = [params.displayName, contact?.alias, contact?.display_name]
+            .map((x) => String(x || '').trim())
+            .find((x) => x && !isNumericOnly(x)) || '';
+        if (!displayName && threadChannel === 'zalo') {
+            try {
+                const mbr = (db as any).queryOne?.(
+                    `SELECT display_name FROM page_group_member WHERE owner_zalo_id = ? AND member_id = ? AND display_name IS NOT NULL AND TRIM(display_name) != '' LIMIT 1`,
+                    [params.ownerZaloId, String(params.contactId)],
+                );
+                if (mbr?.display_name && !isNumericOnly(mbr.display_name)) {
+                    displayName = String(mbr.display_name).trim();
+                }
+            } catch {}
+        }
 
-        // Read recent 12 messages + notes + labels
+        // Read recent 12 messages across Zalo, Telegram, AND Facebook (`fb_messages`)
         let recentMsgs: Array<{ is_sent: number; content: string; timestamp: number }> = [];
         try {
-            const rows = (db as any).query(
-                `SELECT is_sent, content, timestamp FROM messages
-                 WHERE owner_zalo_id = ? AND thread_id = ?
-                 ORDER BY timestamp DESC, msg_id DESC LIMIT 18`,
-                [params.ownerZaloId, String(params.contactId)],
-            ) as any[];
-            recentMsgs = (rows || [])
-                .filter((r) => typeof r?.content === 'string' && r.content.trim().length > 0)
-                .slice(0, 12)
-                .reverse()
-                .map((r) => ({
-                    is_sent: Number(r.is_sent) || 0,
-                    content: String(r.content || '').trim(),
-                    timestamp: Number(r.timestamp) || 0,
-                }));
+            if (threadChannel === 'facebook') {
+                const fbAcc = (db as any).queryOne?.(
+                    `SELECT id FROM fb_accounts WHERE facebook_id = ? OR id = ? LIMIT 1`,
+                    [params.ownerZaloId, params.ownerZaloId],
+                );
+                const fbAccId = fbAcc?.id ? String(fbAcc.id) : params.ownerZaloId;
+                const fbRows = (db as any).query(
+                    `SELECT is_self AS is_sent, body AS content, timestamp FROM fb_messages
+                     WHERE account_id IN (?, ?) AND thread_id = ?
+                     ORDER BY timestamp DESC LIMIT 18`,
+                    [params.ownerZaloId, fbAccId, String(params.contactId)],
+                ) as any[];
+                recentMsgs = (fbRows || [])
+                    .filter((r) => typeof r?.content === 'string' && r.content.trim().length > 0)
+                    .slice(0, 12)
+                    .reverse()
+                    .map((r) => ({
+                        is_sent: Number(r.is_sent) || 0,
+                        content: String(r.content || '').trim(),
+                        timestamp: Number(r.timestamp) || 0,
+                    }));
+            } else {
+                const rows = (db as any).query(
+                    `SELECT is_sent, content, timestamp FROM messages
+                     WHERE owner_zalo_id = ? AND thread_id = ?
+                     ORDER BY timestamp DESC, msg_id DESC LIMIT 18`,
+                    [params.ownerZaloId, String(params.contactId)],
+                ) as any[];
+                recentMsgs = (rows || [])
+                    .filter((r) => typeof r?.content === 'string' && r.content.trim().length > 0)
+                    .slice(0, 12)
+                    .reverse()
+                    .map((r) => ({
+                        is_sent: Number(r.is_sent) || 0,
+                        content: String(r.content || '').trim(),
+                        timestamp: Number(r.timestamp) || 0,
+                    }));
+            }
         } catch {}
 
         // Safety check: did the customer opt out?
@@ -374,6 +423,8 @@ class AIFollowupService {
 
         let crmNotes: string[] = [];
         let localLabels: string[] = [];
+        let leadSummary = '';
+        let leadStage = '';
         try {
             crmNotes = (db.getCRMNotes(params.ownerZaloId, String(params.contactId)) || [])
                 .slice(0, 3)
@@ -389,8 +440,15 @@ class AIFollowupService {
             ) as any[];
             localLabels = (lblRows || []).map((r) => String(r.name || '')).filter(Boolean);
         } catch {}
+        try {
+            const lead = (db as any).queryOne?.(
+                `SELECT stage, intent_summary FROM crm_lead_scores WHERE owner_zalo_id = ? AND contact_id = ? LIMIT 1`,
+                [params.ownerZaloId, String(params.contactId)],
+            );
+            if (lead?.stage) leadStage = String(lead.stage);
+            if (lead?.intent_summary) leadSummary = String(lead.intent_summary).trim();
+        } catch {}
 
-        const threadChannel = db.normalizeAIChannel(undefined, params.ownerZaloId);
         const queryText = lastCustomerMsgs.map((m) => m.content).join(' ') || recentMsgs.slice(-3).map((m) => m.content).join(' ');
         const kbSnippets = queryText
             ? KnowledgeRagService.getInstance().retrieveForQuery(queryText, { topK: 2, maxChars: 1400, channel: threadChannel })
@@ -399,6 +457,7 @@ class AIFollowupService {
         const fallbackMsg = applyNameVars(params.templateMessage || stage.defaultTemplate, displayName);
         const contextSummaryShort = [
             `Mốc Ngày ${params.stepDay} (${CARE_GOAL_META[careGoal].label})`,
+            leadStage ? `Pipeline: ${leadStage}` : '',
             localLabels.length ? `Nhãn: ${localLabels.join(', ')}` : '',
             lastCustomerMsgs.length ? `Tin khách gần nhất: "${lastCustomerMsgs[lastCustomerMsgs.length - 1].content.slice(0, 90)}"` : 'Chưa có phản hồi mới từ khách',
         ].filter(Boolean).join(' · ');
@@ -426,18 +485,20 @@ class AIFollowupService {
                       kbSnippets.map((s, idx) => `[${idx + 1}] ${s.title}: ${s.excerpt}`).join('\n')
                     : '';
 
+                const chLabel = channelDisplayName(threadChannel);
                 const systemPrompt =
-                    `Bạn là chuyên viên Chăm sóc Khách hàng tận tâm của doanh nghiệp trên Zalo.\n` +
+                    `Bạn là chuyên viên Chăm sóc Khách hàng tận tâm của doanh nghiệp trên ${chLabel}.\n` +
                     `Hãy viết DUY NHẤT 1 tin nhắn Follow-up chăm sóc khách hàng cho mốc **Ngày ${params.stepDay}** (${stage.label}).\n` +
                     `Mục tiêu chăm sóc: ${stage.objective}\n` +
                     `Nguyên tắc bắt buộc:\n` +
                     `- Ưu tiên chăm sóc khách hàng, tối ưu công việc của khách, thái độ ấm áp chân thành, KHÔNG ép mua, KHÔNG văn mẫu cứng nhắc.\n` +
-                    `- Dựa sát vào lịch sử chat / ghi chú CRM / nhãn của khách để cá nhân hoá tự nhiên.\n` +
+                    `- Dựa sát vào lịch sử chat / nhu cầu khách đang tìm hiểu / ghi chú CRM / nhãn để cá nhân hoá tự nhiên.\n` +
                     `- Độ dài 2–4 câu ngắn gọn (khoảng 180–420 ký tự), xưng "em" - "anh/chị ${displayName || ''}".\n` +
                     `- Chỉ trả về nội dung tin nhắn thuần để gửi ngay (không thêm tiêu đề, dấu ngoặc kép hay giải thích).`;
 
                 const userContent =
                     `Khách hàng: ${displayName || 'Anh/Chị'}\n` +
+                    (leadSummary ? `Tóm tắt nhu cầu khách: ${leadSummary}\n` : '') +
                     (localLabels.length ? `Nhãn hiện tại: ${localLabels.join(', ')}\n` : '') +
                     (crmNotes.length ? `Ghi chú CRM: ${crmNotes.join(' | ')}\n` : '') +
                     (params.templateMessage ? `Gợi ý khung nội dung: ${params.templateMessage}\n` : '') +
@@ -496,6 +557,175 @@ class AIFollowupService {
         } finally {
             this.running = false;
         }
+    }
+
+    /**
+     * Scan recent 1:1 non-muted, non-"Khác" conversations across Zalo, Telegram & Facebook
+     * that have gone quiet and enroll them into contextual 1-3-7-30 day AI Follow-up sequences.
+     */
+    public async scanAndEnrollRecentThreads(opts: {
+        ownerZaloId?: string;
+        daysInactiveMinHours?: number;
+        maxDaysOld?: number;
+        limit?: number;
+        careGoal?: FollowupCareGoal;
+    } = {}): Promise<{
+        success: boolean;
+        enrolled: number;
+        scanned: number;
+        items: Array<{ ownerZaloId: string; contactId: string; displayName: string; channel: string; lastMsg: string }>;
+    }> {
+        const db = DatabaseService.getInstance();
+        const now = Date.now();
+        const minQuietMs = Math.max(1, Number(opts.daysInactiveMinHours) || 6) * 3_600_000;
+        const maxAgeMs = Math.max(1, Number(opts.maxDaysOld) || 14) * 86_400_000;
+        const limit = Math.max(1, Math.min(50, Number(opts.limit) || 20));
+        const cutoffMaxTs = now - minQuietMs;
+        const cutoffMinTs = now - maxAgeMs;
+        const careGoal: FollowupCareGoal = opts.careGoal && CARE_GOAL_META[opts.careGoal] ? opts.careGoal : 'customer_care';
+
+        const pendingSet = new Set<string>();
+        try {
+            const pRows = await db.queryAsync<{ owner_zalo_id: string; contact_id: string }>(
+                `SELECT DISTINCT owner_zalo_id, contact_id FROM ai_followup_sequences WHERE status = 'pending'`,
+                [],
+            );
+            for (const r of pRows || []) pendingSet.add(`${r.owner_zalo_id}::${r.contact_id}`);
+        } catch {}
+
+        const candidates: Array<{ ownerZaloId: string; contactId: string; displayName: string; channel: string; lastMsg: string; lastMsgTs: number }> = [];
+
+        // 1. Zalo & Telegram 1:1 chats from contacts table (async worker read)
+        try {
+            const params: any[] = [cutoffMinTs, cutoffMaxTs];
+            const ownerClause = opts.ownerZaloId ? 'AND owner_zalo_id = ?' : '';
+            if (opts.ownerZaloId) params.push(opts.ownerZaloId);
+            params.push(limit * 3);
+            const rows = await db.queryAsync<any>(
+                `SELECT owner_zalo_id, contact_id, COALESCE(NULLIF(TRIM(alias), ''), NULLIF(TRIM(display_name), '')) AS name,
+                        channel, last_message, last_message_time
+                 FROM contacts
+                 WHERE COALESCE(contact_type, 'user') != 'group'
+                   AND COALESCE(is_in_others, 0) = 0
+                   AND COALESCE(is_muted, 0) = 0
+                   AND COALESCE(telegram_archived, 0) = 0
+                   AND COALESCE(telegram_peer_type, '') NOT IN ('channel', 'bot')
+                   AND last_message_time >= ? AND last_message_time <= ?
+                   ${ownerClause}
+                 ORDER BY last_message_time DESC
+                 LIMIT ?`,
+                params,
+            );
+            for (const r of rows || []) {
+                const lastMsg = String(r.last_message || '').trim();
+                if (!lastMsg || isCustomerOptOut(lastMsg)) continue;
+                const owner = String(r.owner_zalo_id || '');
+                const cid = String(r.contact_id || '');
+                if (!owner || !cid || pendingSet.has(`${owner}::${cid}`)) continue;
+                candidates.push({
+                    ownerZaloId: owner,
+                    contactId: cid,
+                    displayName: !isNumericOnly(r.name) ? String(r.name).trim() : '',
+                    channel: db.normalizeAIChannel(r.channel, owner) === 'telegram' ? 'telegram_user' : 'zalo',
+                    lastMsg,
+                    lastMsgTs: Number(r.last_message_time) || now,
+                });
+            }
+        } catch {}
+
+        // 2. Facebook Messenger 1:1 threads from fb_threads
+        try {
+            const fbParams: any[] = [cutoffMinTs, cutoffMaxTs];
+            let fbOwnerClause = '';
+            if (opts.ownerZaloId) {
+                const fbAcc = (db as any).queryOne?.(
+                    `SELECT id, facebook_id FROM fb_accounts WHERE facebook_id = ? OR id = ? LIMIT 1`,
+                    [opts.ownerZaloId, opts.ownerZaloId],
+                );
+                if (fbAcc) {
+                    fbOwnerClause = 'AND account_id IN (?, ?)';
+                    fbParams.push(String(fbAcc.id), String(fbAcc.facebook_id || fbAcc.id));
+                } else {
+                    fbOwnerClause = 'AND account_id = ?';
+                    fbParams.push(opts.ownerZaloId);
+                }
+            }
+            fbParams.push(limit * 2);
+            const fbRows = await db.queryAsync<any>(
+                `SELECT account_id, thread_id, name, last_message, last_message_at
+                 FROM fb_threads
+                 WHERE COALESCE(is_group, 0) = 0
+                   AND last_message_at >= ? AND last_message_at <= ?
+                   ${fbOwnerClause}
+                 ORDER BY last_message_at DESC
+                 LIMIT ?`,
+                fbParams,
+            );
+            for (const r of fbRows || []) {
+                const lastMsg = String(r.last_message || '').trim();
+                if (!lastMsg || isCustomerOptOut(lastMsg)) continue;
+                const owner = String(r.account_id || '');
+                const cid = String(r.thread_id || '');
+                if (!owner || !cid || pendingSet.has(`${owner}::${cid}`)) continue;
+                candidates.push({
+                    ownerZaloId: owner,
+                    contactId: cid,
+                    displayName: String(r.name || '').trim(),
+                    channel: 'facebook',
+                    lastMsg,
+                    lastMsgTs: Number(r.last_message_at) || now,
+                });
+            }
+        } catch {}
+
+        const selected = candidates
+            .sort((a, b) => b.lastMsgTs - a.lastMsgTs)
+            .slice(0, limit);
+
+        let enrolled = 0;
+        const enrolledItems: Array<{ ownerZaloId: string; contactId: string; displayName: string; channel: string; lastMsg: string }> = [];
+        for (const c of selected) {
+            try {
+                const res = this.enrollSequence({
+                    ownerZaloId: c.ownerZaloId,
+                    contactId: c.contactId,
+                    displayName: c.displayName,
+                    channel: c.channel,
+                    days: [...DEFAULT_FOLLOWUP_DAYS],
+                    careGoal,
+                    useAiContext: true,
+                    stopOnReply: true,
+                    triggerSentAt: c.lastMsgTs,
+                });
+                if (res.success && res.scheduledCount > 0) {
+                    enrolled++;
+                    enrolledItems.push({
+                        ownerZaloId: c.ownerZaloId,
+                        contactId: c.contactId,
+                        displayName: c.displayName || c.contactId,
+                        channel: c.channel,
+                        lastMsg: c.lastMsg.slice(0, 120),
+                    });
+                }
+            } catch {}
+        }
+
+        if (enrolled > 0) {
+            AIActivityService.getInstance().record({
+                kind: 'followup',
+                status: 'success',
+                title: `Đã lên lịch AI Follow-up cho ${enrolled} khách từ lịch sử chat`,
+                detail: enrolledItems.slice(0, 3).map((x) => x.displayName).join(', '),
+                channel: opts.ownerZaloId ? db.normalizeAIChannel(undefined, opts.ownerZaloId) : 'system',
+            });
+        }
+
+        return {
+            success: true,
+            enrolled,
+            scanned: candidates.length,
+            items: enrolledItems,
+        };
     }
 
     /** Send a specific scheduled step immediately (manual trigger from UI or scheduler). */

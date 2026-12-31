@@ -234,6 +234,7 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
   const [showEdit, setShowEdit] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [resolvingNames, setResolvingNames] = useState(false);
   const [resettingLimit, setResettingLimit] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<ContactFilter>('all');
@@ -530,6 +531,39 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
     }
   }, [zaloId, campaign.id, retrying, loadContacts]);
 
+  const numericNameCount = useMemo(() => {
+    if (String((campaign as any).channel || 'zalo').toLowerCase() !== 'zalo') return 0;
+    return contacts.filter((c: any) => {
+      const cid = String(c?.contact_id || '').trim();
+      const name = String(c?.display_name || '').trim();
+      return /^\d{5,}$/.test(cid) && (!name || /^\d{6,}$/.test(name) || name === cid);
+    }).length;
+  }, [contacts, campaign]);
+
+  const handleResolveZaloNames = useCallback(async () => {
+    if (resolvingNames || !ipc.crm?.resolveCampaignNames) return;
+    setResolvingNames(true);
+    try {
+      const res = await ipc.crm.resolveCampaignNames({ zaloId, campaignId: campaign.id });
+      const total = (res?.resolvedFromDb || 0) + (res?.resolvedFromApi || 0);
+      if (res?.success) {
+        useAppStore.getState().showNotification(
+          total > 0
+            ? `Đã lấy được ${total} họ tên Zalo (${res.resolvedFromDb || 0} từ DB, ${res.resolvedFromApi || 0} từ Zalo API)`
+            : res.rateLimited
+              ? 'Zalo tạm giới hạn tốc độ lấy tên — thử lại sau ít phút'
+              : 'Chưa tìm thấy thêm họ tên mới cho các UID này',
+          total > 0 ? 'success' : 'info',
+        );
+        await loadContacts();
+      } else {
+        useAppStore.getState().showNotification(res?.error || 'Không lấy được tên Zalo', 'error');
+      }
+    } finally {
+      setResolvingNames(false);
+    }
+  }, [resolvingNames, zaloId, campaign.id, loadContacts]);
+
   const handleResetLimitAndContinue = useCallback(async () => {
     if (resettingLimit) return;
     setResettingLimit(true);
@@ -785,6 +819,19 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
             <h4 className="truncate text-sm font-semibold text-foreground">{tr('Danh sách liên hệ')}</h4>
             <Badge size="sm" className="shrink-0">{(contactsReady ? contacts.length : stats.total).toLocaleString(appLocale())}</Badge>
             <div className="flex flex-1 items-center justify-end gap-1.5">
+              {contactsReady && numericNameCount > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  leftIcon={<UsersIcon className="h-3.5 w-3.5" />}
+                  disabled={resolvingNames}
+                  onClick={() => void handleResolveZaloNames()}
+                  className="h-8 border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 text-xs shrink-0"
+                  title="Tự động tra họ tên Zalo thật cho các UID số trong chiến dịch (DB + getMiniProfiles theo lô)"
+                >
+                  {resolvingNames ? 'Đang lấy tên...' : `Lấy tên Zalo (${numericNameCount})`}
+                </Button>
+              )}
               {contactsReady && (stats.failed > 0 || stats.partial > 0) && (
                 <Button
                   variant="outline"

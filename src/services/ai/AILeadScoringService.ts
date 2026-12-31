@@ -1030,7 +1030,7 @@ class AILeadScoringService {
             };
         }
 
-        const kpi = LarkAlertService.getInstance().collectDailyKpiSnapshot();
+        const kpi = await LarkAlertService.getInstance().collectDailyKpiSnapshot();
         const pipeline = this.listPipelineLeads({ limit: 300 });
         const antiDrop = this.getAntiDropLeads({ limit: 8 });
 

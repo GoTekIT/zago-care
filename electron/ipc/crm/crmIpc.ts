@@ -8,6 +8,7 @@ import Logger from '../../../src/utils/Logger';
 import { proxyToBossWithResult, uploadEmployeeMedia } from '../network/proxyHelper';
 import { getCRMChannelDecision, validateCampaignForChannel } from '../../../src/services/crm/CRMChannelCapabilityService';
 import { cloneCampaignToAccounts } from '../../../src/services/crm/campaignClone';
+import { resolveZaloCampaignNames } from '../../../src/services/crm/zaloCampaignNameResolver';
 import { campaignMissingInviteGroups, type CampaignCloneParams } from '../../../src/shared/crm/campaignCopy';
 import { tr } from '../../../src/shared/i18n';
 
@@ -181,7 +182,12 @@ export function registerCRMIpc(): void {
             // Start/stop queue
             const campaign = db.getCRMCampaign(campaignId);
             if (campaign) {
-                if (status === 'active') CRMQueueService.getInstance().startForAccount(campaign.owner_zalo_id);
+                if (status === 'active') {
+                    if (String((campaign as any).channel || 'zalo').toLowerCase() === 'zalo') {
+                        void resolveZaloCampaignNames(campaign.owner_zalo_id, campaignId).catch(() => {});
+                    }
+                    CRMQueueService.getInstance().startForAccount(campaign.owner_zalo_id);
+                }
                 else if (status === 'paused' || status === 'done') CRMQueueService.getInstance().checkAndStopIfIdle(campaign.owner_zalo_id);
                 EventBroadcaster.emit('crm:campaignChanged', { action: 'status', ownerZaloId: campaign.owner_zalo_id, campaignId, status });
             }
@@ -198,9 +204,25 @@ export function registerCRMIpc(): void {
             if (!capability.allowed) return { success: false, error: capability.reason };
             DatabaseService.getInstance().addCampaignContacts(campaignId, zaloId, contacts);
             DatabaseService.getInstance().save();
+            // Auto-resolve real Zalo names via DB + batched getMiniProfiles (capped wait so small adds return already named)
+            if (String((campaign as any).channel || 'zalo').toLowerCase() === 'zalo') {
+                const contactIds = (contacts || []).map((c: any) => String(c?.contactId ?? c?.contact_id ?? '')).filter(Boolean);
+                const resolvePromise = resolveZaloCampaignNames(zaloId, campaignId, { contactIds }).catch(() => null);
+                await Promise.race([resolvePromise, new Promise((r) => setTimeout(r, 4_000))]);
+            }
             EventBroadcaster.emit('crm:campaignChanged', { action: 'contactsAdded', ownerZaloId: zaloId, campaignId });
             return { success: true };
         } catch (e: any) { return { success: false, error: e.message }; }
+    });
+
+    ipcMain.handle('crm:resolveCampaignNames', async (_e, { zaloId, campaignId }: { zaloId: string; campaignId: number }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:resolveCampaignNames', { zaloId, campaignId }, { timeoutMs: 60_000 });
+            const campaign = DatabaseService.getInstance().getCRMCampaign(campaignId);
+            if (!campaign || campaign.owner_zalo_id !== zaloId) return { success: false, error: tr('Không tìm thấy chiến dịch') };
+            const res = await resolveZaloCampaignNames(zaloId, campaignId, { maxApiIds: 1200 });
+            return { success: true, ...res };
+        } catch (e: any) { return { success: false, error: e?.message || String(e) }; }
     });
 
     ipcMain.handle('crm:getCampaignContacts', async (_e, { campaignId }: { campaignId: number }) => {

@@ -20,6 +20,34 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.2.9',
+    date: '01/2027',
+    type: 'minor',
+    highlights: [
+      tr('**Tự động lấy họ tên Zalo thật cho UID / thành viên nhóm trong chiến dịch**: Khi thêm thành viên nhóm hoặc dán danh sách UID vào chiến dịch, Zago Care tự tra DB cục bộ + gọi `getMiniProfiles` theo lô 150 ID/lượt và không bao giờ chèn mã UID thô vào `{name}`.'),
+      tr('**Sửa lỗi `"Vượt quá số request cho phép"` & gửi ảnh thất bại**: Nhận diện đúng giới hạn tốc độ burst để tự giữ khách ở trạng thái chờ/tạm dừng an toàn thay vì đánh lỗi hàng loạt; tự chuyển đổi/nén ảnh `.heic`/`.bmp`/`.webp`/>8 MB về JPEG chuẩn Zalo kèm fallback tách ảnh+chữ và gửi từng ảnh.'),
+      tr('**Hoàn thiện AI Follow-up theo ngữ cảnh tin nhắn thật (Zalo · Telegram · Facebook)**: AI đọc lịch sử chat thực tế (`messages` + `fb_messages`), điểm tiềm năng `crm_lead_scores` và kho tri thức trước khi gửi; thêm nút **"Quét hội thoại & Tạo lịch AI"** và **"Xem trước AI soạn"** ngay trong AI Hub.'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('Tự động lấy họ tên & avatar Zalo (`src/services/crm/zaloCampaignNameResolver.ts`) qua `contacts`, `page_group_member` và API lô `getMiniProfiles` (150 ID/lượt) khi thêm liên hệ, bật chiến dịch hoặc bấm nút **"Lấy tên Zalo"** trên chi tiết chiến dịch.'),
+          tr('Thêm nút **"Quét hội thoại & Tạo lịch AI"** và **"Xem trước AI soạn"** trong tab Follow-up 1-3-7-30 ngày của AI Hub (`ai:followup:scanEnroll`), tự động tìm các hội thoại 1-1 đã im lặng ở cả Zalo, Telegram và Facebook Messenger.'),
+        ],
+      },
+      {
+        category: 'fixed',
+        items: [
+          tr('Sửa bộ phân loại giới hạn tốc độ (`platformRateLimit.ts`) nhận diện `"Vượt quá số request cho phép"`; trong `CRMQueueService.ts`, khi chạm giới hạn mà không có nick dự phòng, giữ liên hệ về `pending` + chờ 90s ở lần đầu và tự tạm dừng an toàn ở lần thứ 2 (không đốt danh sách liên hệ lỗi).'),
+          tr('Sửa lỗi gửi ảnh (`zaloImagePrepare.ts`, `campaignBlockSender.ts`, `ZaloService.ts`): giải mã đường dẫn `local-media://`/`file://`/tương đối, tự chuyển đổi định dạng lỗi & nén ảnh > 8 MB về JPEG chuẩn bằng `nativeImage`, tự fallback `ảnh+chữ → chữ rồi ảnh` và `album → từng ảnh` khi Zalo từ chối.'),
+          tr('Sửa lỗi SQL `no such column: c.zalo_id` trong `LarkAlertService.ts` (đổi sang `c.contact_id` và chuyển sang `queryAsync` không chặn luồng chính).'),
+          tr('Nâng cấp `AIFollowupService.ts` đọc tin nhắn thật của Facebook (`fb_messages`), kết hợp `crm_lead_scores`, không đưa UID số thô vào prompt và kiểm tra khách từ chối nhận tin (opt-out) trước khi gửi cả lịch drip `CRMQueueService`.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.2.8',
     date: '12/2026',
     type: 'hotfix',
