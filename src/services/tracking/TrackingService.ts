@@ -58,6 +58,7 @@ export interface TrackedFacebookRow {
 // ─── Constants ──────────────────────────────────────────────────────────────
 
 const DEFAULT_GOTEK_TRACKING_URL = 'https://gotek.asia/api/tracking/page';
+const FALLBACK_GOTEK_TRACKING_URL = 'https://gotek.asia/wp-json/gotek/v1/tracking/page';
 const CACHE_FILENAME = 'gotek-tracking-cache.json';
 const CHECK_INTERVAL_MS = 60 * 60 * 1000; // 60 minutes
 const DEFAULT_DB_NAME = 'Zago Care-tool.db';
@@ -249,31 +250,45 @@ class TrackingService {
   }
 
   /**
-   * POST data to the GoTek tracking API.
+   * POST data to the GoTek tracking API (with automatic WP REST fallback on 404/405/5xx).
    */
   private async postTracking(payload: TrackingPayload[]): Promise<void> {
-    const targetUrl = this.resolveTrackingUrl();
+    const primaryUrl = this.resolveTrackingUrl();
+    const urls = primaryUrl === FALLBACK_GOTEK_TRACKING_URL
+      ? [primaryUrl]
+      : [primaryUrl, FALLBACK_GOTEK_TRACKING_URL];
     const appVersion = (() => {
-      try { return app.getVersion(); } catch { return '2.1.9'; }
+      try { return app.getVersion(); } catch { return '2.2.5'; }
     })();
-    const response = await axios.post<TrackingApiResponse>(
-      targetUrl,
-      {
-        app: 'ZagoCare',
-        appVersion,
-        os: `${process.platform}-${process.arch}`,
-        hostname: os.hostname(),
-        pages: payload,
-      },
-      {
-        headers: {
-          'Content-Type': 'application/json',
-          'X-App': 'ZagoCare',
-          'X-App-Version': appVersion,
-        },
-        timeout: 15_000, // 15-second timeout
-      },
-    );
+    const body = {
+      app: 'ZagoCare',
+      appVersion,
+      os: `${process.platform}-${process.arch}`,
+      hostname: os.hostname(),
+      pages: payload,
+    };
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-App': 'ZagoCare',
+      'X-App-Version': appVersion,
+    };
+
+    let response: any = null;
+    let lastErr: any = null;
+    for (const url of urls) {
+      try {
+        response = await axios.post<TrackingApiResponse>(url, body, { headers, timeout: 15_000 });
+        break;
+      } catch (err: any) {
+        lastErr = err;
+        const status = err?.response?.status;
+        if (status === 404 || status === 405 || (status && status >= 500)) {
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (!response) throw lastErr || new Error('Tracking endpoint unreachable');
 
     const data = response.data;
 

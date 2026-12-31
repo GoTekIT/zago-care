@@ -24,6 +24,9 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 const RECONNECT_DELAY_BASE_MS = 5000; // 5s base, exponential backoff
 /** zca-js reconnects the websocket by itself (retryOnClose): if it cannot reconnect for too long, log in again for the whole session as before. */
 const ZCA_RETRY_WATCHDOG_MS = 90_000;
+/** Per-account rate-limit cooldown & failed-UID negative cache for reaction sender lookups. */
+const reactionUserInfoCooldown = new Map<string, number>();
+const reactionUserInfoFailCache = new Map<string, number>();
 
 class ZaloLoginHelper {
 
@@ -948,28 +951,43 @@ class ZaloLoginHelper {
                     }
 
                     if (!isKnown) {
-                        // The user is not in the system yet → fetch the info and save it to the DB
-                        try {
-                            const userInfoRes = await connection.api.getUserInfo(uidFrom);
-                            const profile = userInfoRes?.changed_profiles?.[uidFrom]
-                                || (userInfoRes as any)?.data?.[uidFrom];
-                            if (profile) {
-                                const { displayName, avatar, phone, gender, birthday } = extractUserProfile(profile);
-                                if (isGroup && threadId) {
-                                    db.upsertGroupMember(zaloId, threadId, {
-                                        memberId: uidFrom,
-                                        displayName,
-                                        avatar,
-                                        role: 0,
-                                    });
-                                    Logger.log(`[ZaloLoginHelper] ✅ Added reaction sender ${uidFrom} (${displayName}) to group members of ${threadId}`);
+                        const nowMs = Date.now();
+                        const rlUntil = reactionUserInfoCooldown.get(zaloId) || 0;
+                        const failKey = `${zaloId}:${uidFrom}`;
+                        const failUntil = reactionUserInfoFailCache.get(failKey) || 0;
+                        if (nowMs >= rlUntil && nowMs >= failUntil) {
+                            // The user is not in the system yet → fetch the info and save it to the DB
+                            try {
+                                const userInfoRes = await connection.api.getUserInfo(uidFrom);
+                                const profile = userInfoRes?.changed_profiles?.[uidFrom]
+                                    || (userInfoRes as any)?.data?.[uidFrom];
+                                if (profile) {
+                                    const { displayName, avatar, phone, gender, birthday } = extractUserProfile(profile);
+                                    if (isGroup && threadId) {
+                                        db.upsertGroupMember(zaloId, threadId, {
+                                            memberId: uidFrom,
+                                            displayName,
+                                            avatar,
+                                            role: 0,
+                                        });
+                                        Logger.log(`[ZaloLoginHelper] ✅ Added reaction sender ${uidFrom} (${displayName}) to group members of ${threadId}`);
+                                    } else {
+                                        db.updateContactProfile(zaloId, uidFrom, displayName, avatar, phone, '', gender, birthday);
+                                        Logger.log(`[ZaloLoginHelper] ✅ Added reaction sender ${uidFrom} (${displayName}) to contacts`);
+                                    }
                                 } else {
-                                    db.updateContactProfile(zaloId, uidFrom, displayName, avatar, phone, '', gender, birthday);
-                                    Logger.log(`[ZaloLoginHelper] ✅ Added reaction sender ${uidFrom} (${displayName}) to contacts`);
+                                    reactionUserInfoFailCache.set(failKey, nowMs + 10 * 60_000);
+                                }
+                            } catch (fetchErr: any) {
+                                const fMsg = String(fetchErr?.message || fetchErr || '');
+                                reactionUserInfoFailCache.set(failKey, nowMs + 10 * 60_000);
+                                if (/vượt quá số request|rate.?limit|too many|quá nhiều/i.test(fMsg)) {
+                                    reactionUserInfoCooldown.set(zaloId, nowMs + 90_000);
+                                    Logger.warn(`[ZaloLoginHelper] Reaction sender fetch tạm nghỉ 90s cho ${zaloId} (${fMsg})`);
+                                } else {
+                                    Logger.warn(`[ZaloLoginHelper] Failed to fetch reaction sender ${uidFrom}: ${fMsg}`);
                                 }
                             }
-                        } catch (fetchErr: any) {
-                            Logger.warn(`[ZaloLoginHelper] Failed to fetch reaction sender ${uidFrom}: ${fetchErr.message}`);
                         }
                     }
                 }

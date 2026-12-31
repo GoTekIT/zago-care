@@ -106,7 +106,70 @@ const CONTACT_REFRESH_MAX_IDS = 500;
 /** Errors that make further calls pointless (session expired, wrong cookie, rate limited, network lost). */
 function isContactRefreshStopError(err: any): boolean {
     const msg = String(err?.message || err || '').toLowerCase();
-    return /rate.?limit|too many|quá nhiều|spam|session|expired|hết hạn|đăng nhập|login|unauthor|forbidden|cookie|not initialized|chưa kết nối|fetch failed|network|econn|timeout|\b(401|403|429)\b/.test(msg);
+    return /vượt quá số request|rate.?limit|too many|quá nhiều|spam|session|expired|hết hạn|đăng nhập|login|unauthor|forbidden|cookie|not initialized|chưa kết nối|fetch failed|network|econn|timeout|\b(401|403|429)\b/.test(msg);
+}
+
+// ─── Per-account getUserInfo rate-limit circuit breaker + TTL cache + dedup ───
+// Prevents UI hydration / reaction lookups from hammering Zalo when Zalo returns
+// "Vượt quá số request cho phép" every few seconds.
+const USER_INFO_CACHE_TTL_MS = 10 * 60_000;
+const USER_INFO_FAIL_TTL_MS = 2 * 60_000;
+const USER_INFO_RATE_LIMIT_COOLDOWN_MS = 90_000;
+const userInfoResultCache = new Map<string, { value: any; expiresAt: number }>();
+const userInfoInFlight = new Map<string, Promise<any>>();
+const userInfoRateLimitUntil = new Map<string, number>();
+
+async function guardedGetUserInfo(service: ZaloService, rawUserId: any): Promise<any> {
+    const ownerId = service.getZaloId() || 'default';
+    const now = Date.now();
+
+    const cooldownUntil = userInfoRateLimitUntil.get(ownerId) || 0;
+    if (now < cooldownUntil) {
+        return { changed_profiles: {}, unchanged_profiles: [], _rateLimited: true };
+    }
+
+    const keyId = Array.isArray(rawUserId)
+        ? rawUserId.map((x) => String(x || '').trim()).filter(Boolean).sort().join(',')
+        : String(rawUserId ?? '').trim();
+    if (!keyId) return { changed_profiles: {}, unchanged_profiles: [] };
+
+    const cacheKey = `${ownerId}::${keyId}`;
+    const cached = userInfoResultCache.get(cacheKey);
+    if (cached && now < cached.expiresAt) {
+        return cached.value;
+    }
+
+    const inflight = userInfoInFlight.get(cacheKey);
+    if (inflight) return inflight;
+
+    const req = (async () => {
+        try {
+            const res = await service.getUserInfo(rawUserId);
+            if (userInfoResultCache.size > 2000) {
+                const firstKey = userInfoResultCache.keys().next().value;
+                if (firstKey) userInfoResultCache.delete(firstKey);
+            }
+            userInfoResultCache.set(cacheKey, { value: res, expiresAt: Date.now() + USER_INFO_CACHE_TTL_MS });
+            return res;
+        } catch (err: any) {
+            const msg = String(err?.message || err || '');
+            if (/vượt quá số request|rate.?limit|too many|quá nhiều|\b429\b/i.test(msg)) {
+                userInfoRateLimitUntil.set(ownerId, Date.now() + USER_INFO_RATE_LIMIT_COOLDOWN_MS);
+                Logger.warn(`[zaloIpc] zalo:getUserInfo tạm nghỉ 90s cho ${ownerId} do Zalo giới hạn tốc độ (${msg})`);
+                return { changed_profiles: {}, unchanged_profiles: [], _rateLimited: true };
+            }
+            userInfoResultCache.set(cacheKey, {
+                value: { changed_profiles: {}, unchanged_profiles: [] },
+                expiresAt: Date.now() + USER_INFO_FAIL_TTL_MS,
+            });
+            throw err;
+        } finally {
+            userInfoInFlight.delete(cacheKey);
+        }
+    })();
+
+    userInfoInFlight.set(cacheKey, req);
+    return req;
 }
 
 /**
@@ -382,7 +445,7 @@ export function registerZaloIpc() {
     );
 
     wrap('zalo:getUserInfo', (s, p) =>
-        s.getUserInfo(p.userId)
+        guardedGetUserInfo(s, p.userId)
     );
 
     // Bulk refresh names/avatars for contacts already in the DB (by UID): see refreshContactsInfo().

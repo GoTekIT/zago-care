@@ -20,6 +20,27 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.2.5',
+    date: '12/2026',
+    type: 'hotfix',
+    highlights: [
+      tr('**Đăng nhập ChatGPT 1 chạm KHÔNG cần cài Node.js/npm trên mọi máy nhân sự Windows & macOS**: Tích hợp sẵn luồng OAuth PKCE chính chủ OpenAI & gọi trực tiếp HTTPS ngay bên trong Zago Care — nhân sự chỉ cần bấm "Đăng nhập ChatGPT" mà không bao giờ báo lỗi "Máy chưa có Node.js/npm".'),
+      tr('**Sửa toàn bộ lỗi log & giật lag trên máy nhân sự Windows**: Vá lỗi SQL `no such column: is_active` trên bảng `fb_accounts`, chặn spam `zalo:getUserInfo` khi Zalo báo *"Vượt quá số request cho phép"* (tự nghỉ 90 giây + cache 10 phút + gộp request trùng), tự động dự phòng API Tracking sang WP REST khi gặp 404, và chia nhỏ giao dịch ghi tin Telegram mỗi 25 tin để không nghẽn luồng chính 11–14 giây trên ổ đĩa Windows.'),
+    ],
+    changes: [
+      {
+        category: 'fixed',
+        items: [
+          tr('**Bỏ hoàn toàn yêu cầu Node.js/npm khi đăng nhập tài khoản ChatGPT**: Zago Care tích hợp sẵn máy chủ OAuth PKCE nội bộ (`http://localhost:1455/auth/callback`) và bộ gọi API ChatGPT trực tiếp qua HTTPS có tự động làm mới `refresh_token`, chạy mượt trên mọi máy nhân sự không cài Node.js.'),
+          tr('**Sửa lỗi lặp SQL `no such column: is_active` trên `fb_accounts`**: Sửa truy vấn nhận diện tài khoản Facebook trong `AILearningService` dùng đúng cột `status`.'),
+          tr('**Chặn spam `zalo:getUserInfo` & reaction sender gây lỗi *"Vượt quá số request cho phép"***: Thêm bộ cache 10 phút, gộp request trùng đang chạy và tự động tạm nghỉ 90 giây cho tài khoản khi Zalo giới hạn tốc độ.'),
+          tr('**Sửa lỗi `TrackingService` HTTP 404**: Tự động chuyển dự phòng sang endpoint WordPress REST `/wp-json/gotek/v1/tracking/page` khi đường dẫn `/api/tracking/page` trả 404.'),
+          tr('**Giảm mạnh tình trạng chặn luồng chính & ghi dồn DB chậm trên Windows**: Chia nhỏ giao dịch ghi lịch sử Telegram (`persistTelegramHistoryMessages`) tối đa 25 tin/lô kèm nhường luồng chính sau mỗi lô để giao diện luôn phản hồi mượt ngay cả khi đồng bộ siêu nhóm lớn.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.2.4',
     date: '12/2026',
     type: 'hotfix',

@@ -6802,14 +6802,19 @@ async function persistTelegramHistoryMessages(
   // a first sync saves tens of thousands of messages, and committing each statement on its own multiplied the disk writes. The loop
   // has no other await, so nothing else writes inside the transaction; it is committed before every rest.
   let endBatch: (() => void) | null = null;
+  let batchCount = 0;
   try {
     for (const msg of messages) {
-      if (paceCatchUp.due()) {
+      // Commit & yield at most every 25 messages (or whenever pacer is due) so slow Windows disks
+      // never stall the Electron main thread for multiple seconds during huge supergroup catch-ups.
+      if (batchCount >= 25 || paceCatchUp.due()) {
         endBatch?.();
         endBatch = null;
+        batchCount = 0;
         await paceCatchUp();
       }
       if (!endBatch) endBatch = db.beginWriteBatch();
+      batchCount++;
       const msgTimestamp = (msg.date || 0) * 1000;
       const messageId = String(msg.id);
       if (!messageId) continue;

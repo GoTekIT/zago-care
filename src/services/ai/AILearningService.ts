@@ -276,7 +276,7 @@ class AILearningService {
             // ONLY train accounts that are currently ACTIVE / LOGGED IN — covers Zalo, Telegram, Facebook Personal (E2EE) & Fanpage!
             if (channel === 'facebook') {
                 const fbRows = (db as any).query(
-                    `SELECT id, facebook_id FROM fb_accounts WHERE status IN ('connected', 'online', 'active') OR COALESCE(is_active, 0) = 1`,
+                    `SELECT id, facebook_id FROM fb_accounts WHERE COALESCE(status, '') NOT IN ('logged_out', 'deleted', 'disabled')`,
                     [],
                 ) as any[];
                 for (const r of fbRows || []) {

@@ -1,10 +1,42 @@
 import { spawn, type ChildProcess } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
+import http from 'http';
 import os from 'os';
 import path from 'path';
 import Logger from '../../utils/Logger';
 import EventBroadcaster from '../event/EventBroadcaster';
 import type { AICompletionResponse, AIProviderMessage } from './AIProviderAdapter';
+
+// Official OpenAI Codex / ChatGPT OAuth PKCE endpoints (pure HTTPS inside Electron — ZERO Node.js/npm required!)
+const OPENAI_CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
+const OPENAI_CODEX_AUTH_URL = 'https://auth.openai.com/oauth/authorize';
+const OPENAI_CODEX_TOKEN_URL = 'https://auth.openai.com/oauth/token';
+const OPENAI_CODEX_REDIRECT_URI = 'http://localhost:1455/auth/callback';
+const OPENAI_CODEX_RESPONSES_URL = 'https://chatgpt.com/backend-api/codex/responses';
+
+function base64Url(buf: Buffer): string {
+    return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function extractChatGptAccountIdFromJwt(jwt?: string): string {
+    if (!jwt || typeof jwt !== 'string') return '';
+    try {
+        const parts = jwt.split('.');
+        if (parts.length < 2) return '';
+        const payload = JSON.parse(Buffer.from(parts[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
+        const authClaim = payload?.['https://api.openai.com/auth'];
+        return String(authClaim?.chatgpt_account_id || payload?.chatgpt_account_id || '').trim();
+    } catch {
+        return '';
+    }
+}
+
+function renderCodexCallbackHtml(ok: boolean, title: string, desc: string): string {
+    const color = ok ? '#10b981' : '#ef4444';
+    const icon = ok ? '✓' : '!';
+    return `<!doctype html><html lang="vi"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${title} — Zago Care</title><style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#0f172a;color:#f8fafc;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}.card{max-width:440px;width:100%;background:#1e293b;border:1px solid #334155;border-radius:18px;padding:32px 28px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.45)}.ic{width:56px;height:56px;border-radius:999px;margin:0 auto 18px;display:flex;align-items:center;justify-content:center;background:${color}22;color:${color};border:2px solid ${color};font-size:26px;font-weight:700}h1{font-size:20px;font-weight:700;margin-bottom:10px}p{font-size:14px;color:#94a3b8;line-height:1.6}</style></head><body><div class="card"><div class="ic">${icon}</div><h1>${title}</h1><p>${desc}</p></div><script>setTimeout(function(){try{window.close()}catch(e){}},4000)</script></body></html>`;
+}
 
 export type AICliProvider = 'codex' | 'claude' | 'gemini';
 
@@ -160,7 +192,7 @@ function detectCliLogin(provider: AICliProvider, _binaryPath: string): { loggedI
             if (fs.existsSync(authPath)) {
                 try {
                     const raw = JSON.parse(fs.readFileSync(authPath, 'utf8'));
-                    const hasToken = !!(raw?.tokens?.access_token || raw?.OPENAI_API_KEY || raw?.access_token);
+                    const hasToken = !!(raw?.tokens?.access_token || raw?.tokens?.refresh_token || raw?.OPENAI_API_KEY || raw?.access_token);
                     if (hasToken) {
                         const mode = raw?.auth_mode || (raw?.OPENAI_API_KEY ? 'API Key' : 'ChatGPT / Codex');
                         return { loggedIn: true, accountHint: `Đã xác thực (${mode})` };
@@ -256,6 +288,8 @@ function formatPromptFromMessages(messages: AIProviderMessage[]): string {
 class AICliService {
     private static instance: AICliService;
     private activeAuthProcs = new Map<AICliProvider, ChildProcess>();
+    private activeCodexOAuthServer: http.Server | null = null;
+    private activeCodexOAuthTimer: ReturnType<typeof setTimeout> | null = null;
     /** Serialize CLI calls per provider so concurrent calls never collide on single-use OAuth refresh token rotation. */
     private providerQueues = new Map<AICliProvider, Promise<void>>();
     /** Non-blocking cached login status for Claude on macOS Keychain (updated via async spawn, never execFileSync). */
@@ -305,7 +339,8 @@ class AICliService {
         return (['codex', 'claude', 'gemini'] as AICliProvider[]).map((provider) => {
             const meta = CLI_META[provider];
             const binaryPath = resolveBinary(meta.bin);
-            const installed = !!binaryPath;
+            // ChatGPT / Codex has built-in native OAuth PKCE + HTTPS client inside Electron (works on Windows/Mac without Node.js/npm!)
+            const installed = provider === 'codex' ? true : !!binaryPath;
             let auth = installed ? detectCliLogin(provider, binaryPath) : { loggedIn: false, accountHint: '' };
             if (provider === 'claude' && installed && !auth.loggedIn) {
                 if (this.claudeKeychainLoggedIn === null) {
@@ -320,7 +355,7 @@ class AICliService {
                 label: meta.label,
                 subtitle: meta.subtitle,
                 installed,
-                binaryPath,
+                binaryPath: binaryPath || (provider === 'codex' ? 'native-oauth' : ''),
                 loggedIn: auth.loggedIn,
                 accountHint: auth.accountHint,
                 defaultModel: meta.defaultModel,
@@ -333,6 +368,9 @@ class AICliService {
 
     /** Clear saved CLI auth credentials cleanly without blocking the main thread. */
     public logout(provider: AICliProvider): { success: boolean; message: string } {
+        if (provider === 'codex') {
+            this.stopNativeCodexOAuthServer();
+        }
         try {
             this.activeAuthProcs.get(provider)?.kill();
         } catch {}
@@ -369,8 +407,166 @@ class AICliService {
         }
     }
 
+    private stopNativeCodexOAuthServer(): void {
+        if (this.activeCodexOAuthTimer) {
+            clearTimeout(this.activeCodexOAuthTimer);
+            this.activeCodexOAuthTimer = null;
+        }
+        if (this.activeCodexOAuthServer) {
+            try { this.activeCodexOAuthServer.close(); } catch {}
+            this.activeCodexOAuthServer = null;
+        }
+    }
+
+    /**
+     * Built-in 1-click ChatGPT / OpenAI OAuth PKCE sign-in using Electron's embedded Node runtime.
+     * Works on EVERY Windows & macOS employee computer with ZERO Node.js/npm or external CLI installation!
+     */
+    private async startNativeCodexOAuth(): Promise<DeviceAuthStartResult> {
+        this.stopNativeCodexOAuthServer();
+        const codeVerifier = base64Url(crypto.randomBytes(32));
+        const codeChallenge = base64Url(crypto.createHash('sha256').update(codeVerifier).digest());
+        const state = base64Url(crypto.randomBytes(16));
+
+        const params = new URLSearchParams({
+            response_type: 'code',
+            client_id: OPENAI_CODEX_CLIENT_ID,
+            redirect_uri: OPENAI_CODEX_REDIRECT_URI,
+            scope: 'openid profile email offline_access',
+            code_challenge: codeChallenge,
+            code_challenge_method: 'S256',
+            state,
+            id_token_add_organizations: 'true',
+            codex_cli_simplified_flow: 'true',
+            originator: 'codex_cli_rs',
+        });
+        const authUrl = `${OPENAI_CODEX_AUTH_URL}?${params.toString()}`;
+
+        return await new Promise<DeviceAuthStartResult>((resolve) => {
+            const server = http.createServer(async (req, res) => {
+                try {
+                    const reqUrl = new URL(req.url || '/', 'http://localhost:1455');
+                    if (reqUrl.pathname === '/' || reqUrl.pathname === '/favicon.ico') {
+                        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                        res.end(renderCodexCallbackHtml(true, 'Đang chờ xác thực ChatGPT', 'Hãy hoàn tất đăng nhập trên tab OpenAI để Zago Care tự động kết nối.'));
+                        return;
+                    }
+                    if (reqUrl.pathname !== '/auth/callback') {
+                        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+                        res.end('Not Found');
+                        return;
+                    }
+                    const errParam = reqUrl.searchParams.get('error');
+                    if (errParam) {
+                        const errDesc = reqUrl.searchParams.get('error_description') || errParam;
+                        res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+                        res.end(renderCodexCallbackHtml(false, 'Đăng nhập chưa hoàn tất', `OpenAI trả về lỗi: ${errDesc}`));
+                        EventBroadcaster.emit('ai:cliAuthUpdated', { provider: 'codex', status: 'error', error: errDesc });
+                        this.stopNativeCodexOAuthServer();
+                        return;
+                    }
+                    const code = reqUrl.searchParams.get('code') || '';
+                    const returnedState = reqUrl.searchParams.get('state') || '';
+                    if (!code || (returnedState && returnedState !== state)) {
+                        res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+                        res.end(renderCodexCallbackHtml(false, 'Mã xác thực không hợp lệ', 'Vui lòng bấm "Đăng nhập ChatGPT" lại trong Zago Care.'));
+                        EventBroadcaster.emit('ai:cliAuthUpdated', { provider: 'codex', status: 'error', error: 'Mã xác thực OAuth không hợp lệ.' });
+                        this.stopNativeCodexOAuthServer();
+                        return;
+                    }
+
+                    const tokenBody = new URLSearchParams({
+                        grant_type: 'authorization_code',
+                        code,
+                        redirect_uri: OPENAI_CODEX_REDIRECT_URI,
+                        client_id: OPENAI_CODEX_CLIENT_ID,
+                        code_verifier: codeVerifier,
+                    });
+                    const tokenRes = await fetch(OPENAI_CODEX_TOKEN_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                        body: tokenBody.toString(),
+                        signal: AbortSignal.timeout(20_000),
+                    });
+                    const tokenJson: any = await tokenRes.json().catch(() => ({}));
+                    if (!tokenRes.ok || !tokenJson?.access_token) {
+                        const errMsg = tokenJson?.error_description || tokenJson?.error || `HTTP ${tokenRes.status}`;
+                        res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
+                        res.end(renderCodexCallbackHtml(false, 'Không thể lấy phiên đăng nhập', errMsg));
+                        EventBroadcaster.emit('ai:cliAuthUpdated', { provider: 'codex', status: 'error', error: errMsg });
+                        this.stopNativeCodexOAuthServer();
+                        return;
+                    }
+
+                    const accountId = extractChatGptAccountIdFromJwt(tokenJson.id_token || tokenJson.access_token);
+                    const codexDir = path.join(os.homedir(), '.codex');
+                    if (!fs.existsSync(codexDir)) fs.mkdirSync(codexDir, { recursive: true });
+                    const authPayload = {
+                        OPENAI_API_KEY: null,
+                        auth_mode: 'chatgpt',
+                        last_refresh: new Date().toISOString(),
+                        tokens: {
+                            id_token: tokenJson.id_token || '',
+                            access_token: tokenJson.access_token,
+                            refresh_token: tokenJson.refresh_token || '',
+                            account_id: accountId,
+                        },
+                    };
+                    fs.writeFileSync(path.join(codexDir, 'auth.json'), JSON.stringify(authPayload, null, 2), 'utf8');
+
+                    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                    res.end(renderCodexCallbackHtml(true, 'Đăng nhập ChatGPT thành công!', 'Zago Care đã tự động kết nối tài khoản ChatGPT của bạn. Bạn có thể đóng tab này và quay lại ứng dụng.'));
+                    EventBroadcaster.emit('ai:cliAuthUpdated', { provider: 'codex', status: 'connected' });
+                    Logger.log('[AICliService] Native ChatGPT/Codex OAuth login completed cleanly (no Node.js/npm needed)');
+                    this.stopNativeCodexOAuthServer();
+                } catch (err: any) {
+                    const msg = err?.message || 'Lỗi xác thực ChatGPT';
+                    try {
+                        res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
+                        res.end(renderCodexCallbackHtml(false, 'Có lỗi xảy ra', msg));
+                    } catch {}
+                    EventBroadcaster.emit('ai:cliAuthUpdated', { provider: 'codex', status: 'error', error: msg });
+                    this.stopNativeCodexOAuthServer();
+                }
+            });
+
+            server.on('error', (err: any) => {
+                Logger.warn(`[AICliService] Native Codex OAuth port 1455 error: ${err?.message || err}`);
+                this.stopNativeCodexOAuthServer();
+                resolve({
+                    success: false,
+                    provider: 'codex',
+                    error: err?.code === 'EADDRINUSE'
+                        ? 'Cổng xác thực nội bộ 1455 đang bận (có thể 1 cửa sổ đăng nhập khác đang mở). Vui lòng đợi vài giây rồi bấm lại.'
+                        : (err?.message || 'Không mở được cổng xác thực ChatGPT nội bộ.'),
+                });
+            });
+
+            server.listen(1455, '127.0.0.1', () => {
+                this.activeCodexOAuthServer = server;
+                this.activeCodexOAuthTimer = setTimeout(() => {
+                    this.stopNativeCodexOAuthServer();
+                }, 5 * 60_000);
+                (this.activeCodexOAuthTimer as any).unref?.();
+                EventBroadcaster.emit('ai:cliAuthUpdated', { provider: 'codex', status: 'waiting' });
+                openExternalSafe(authUrl);
+                resolve({
+                    success: true,
+                    provider: 'codex',
+                    verificationUrl: authUrl,
+                    message: 'Đã mở trình duyệt thật để đăng nhập ChatGPT — hoàn tất trên trình duyệt để tự động kết nối (không cần cài Node.js)!',
+                });
+            });
+        });
+    }
+
     /** Auto-install official CLI if missing, then launch 1-click real-browser account OAuth (zero WebView). */
     public async installAndBrowserLogin(provider: AICliProvider): Promise<DeviceAuthStartResult> {
+        // Built-in pure-Node OAuth PKCE for ChatGPT / Codex — works on EVERY Windows & Mac PC without Node.js/npm!
+        if (provider === 'codex') {
+            return await this.startNativeCodexOAuth();
+        }
+
         const meta = CLI_META[provider];
         let binaryPath = resolveBinary(meta.bin);
 
@@ -380,7 +576,7 @@ class AICliService {
                 return {
                     success: false,
                     provider,
-                    error: `Máy chưa có Node.js/npm để tự cài công cụ đăng nhập ${meta.label}. Bạn có thể cài Node.js (nodejs.org) hoặc dùng "Đăng nhập Google / Email (OpenRouter)" không cần cài đặt.`,
+                    error: `Máy nhân sự chưa cài sẵn ${meta.label}. Bạn hãy bấm "Đăng nhập ChatGPT" (tích hợp sẵn, không cần cài gì) hoặc "Đăng nhập 1 chạm Google / Email (OpenRouter)" để dùng ngay GPT, Gemini & Claude miễn phí!`,
                 };
             }
             const pkg = provider === 'codex'
@@ -440,6 +636,9 @@ class AICliService {
 
     /** 1-Click official browser OAuth login (ChatGPT / Claude / Google Gemini) — opens real browser, zero WebView, zero API Key! */
     public async startBrowserLogin(provider: AICliProvider): Promise<DeviceAuthStartResult> {
+        if (provider === 'codex') {
+            return await this.startNativeCodexOAuth();
+        }
         const meta = CLI_META[provider];
         const binaryPath = resolveBinary(meta.bin);
         if (!binaryPath) {
@@ -795,6 +994,193 @@ class AICliService {
         }
     }
 
+    /**
+     * Direct pure-HTTPS ChatGPT / Codex completion using ~/.codex/auth.json OAuth tokens
+     * with automatic refresh_token rotation — ZERO external Node.js/npm or codex CLI binary needed!
+     */
+    private async completeViaNativeCodexHttp(
+        model: string,
+        messages: AIProviderMessage[],
+    ): Promise<AICompletionResponse> {
+        const authPath = path.join(os.homedir(), '.codex', 'auth.json');
+        if (!fs.existsSync(authPath)) {
+            const err: any = new Error('Chưa đăng nhập tài khoản ChatGPT. Hãy vào "Tài khoản AI" và bấm "Đăng nhập ChatGPT".');
+            err.code = 'AI_AUTH_EXPIRED';
+            throw err;
+        }
+
+        let authData: any = {};
+        try {
+            authData = JSON.parse(fs.readFileSync(authPath, 'utf8')) || {};
+        } catch {
+            const err: any = new Error('Phiên đăng nhập ChatGPT bị lỗi định dạng. Vui lòng bấm "Đăng nhập lại".');
+            err.code = 'AI_AUTH_EXPIRED';
+            throw err;
+        }
+
+        const refreshTokens = async (): Promise<boolean> => {
+            const rt = String(authData?.tokens?.refresh_token || '').trim();
+            if (!rt) return false;
+            try {
+                const body = new URLSearchParams({
+                    grant_type: 'refresh_token',
+                    refresh_token: rt,
+                    client_id: OPENAI_CODEX_CLIENT_ID,
+                });
+                const res = await fetch(OPENAI_CODEX_TOKEN_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: body.toString(),
+                    signal: AbortSignal.timeout(20_000),
+                });
+                const json: any = await res.json().catch(() => ({}));
+                if (!res.ok || !json?.access_token) return false;
+                authData.tokens = {
+                    ...(authData.tokens || {}),
+                    access_token: json.access_token,
+                    refresh_token: json.refresh_token || rt,
+                    id_token: json.id_token || authData.tokens?.id_token || '',
+                    account_id:
+                        extractChatGptAccountIdFromJwt(json.id_token || json.access_token)
+                        || authData.tokens?.account_id
+                        || '',
+                };
+                authData.last_refresh = new Date().toISOString();
+                fs.writeFileSync(authPath, JSON.stringify(authData, null, 2), 'utf8');
+                return true;
+            } catch {
+                return false;
+            }
+        };
+
+        let accessToken = String(authData?.tokens?.access_token || authData?.access_token || '').trim();
+        if (!accessToken) {
+            const refreshed = await refreshTokens();
+            accessToken = String(authData?.tokens?.access_token || '').trim();
+            if (!refreshed || !accessToken) {
+                const err: any = new Error('Phiên đăng nhập ChatGPT đã hết hạn. Vui lòng bấm "Đăng nhập lại".');
+                err.code = 'AI_AUTH_EXPIRED';
+                throw err;
+            }
+        }
+
+        const systemPrompt = messages
+            .filter((m) => m.role === 'system' && m.content?.trim())
+            .map((m) => m.content.trim())
+            .join('\n\n') || 'Bạn là trợ lý AI chuyên nghiệp của Zago Care. Trả lời trực tiếp, súc tích, đúng trọng tâm bằng tiếng Việt.';
+        const inputItems = messages
+            .filter((m) => m.role !== 'system' && m.content?.trim())
+            .map((m) => ({
+                role: m.role === 'assistant' || m.role === 'model' ? 'assistant' : 'user',
+                content: [{ type: m.role === 'assistant' || m.role === 'model' ? 'output_text' : 'input_text', text: m.content.trim() }],
+            }));
+        if (inputItems.length === 0) {
+            inputItems.push({ role: 'user', content: [{ type: 'input_text', text: 'Xin chào' }] });
+        }
+
+        const resolvedModel = model && model !== 'auto' ? model.trim() : 'gpt-5.3-codex';
+
+        const doRequest = async (token: string, reqModel: string) => {
+            const accountId = String(authData?.tokens?.account_id || extractChatGptAccountIdFromJwt(authData?.tokens?.id_token || token) || '').trim();
+            const headers: Record<string, string> = {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+                Accept: 'text/event-stream',
+                'OpenAI-Beta': 'responses=experimental',
+                originator: 'codex_cli_rs',
+            };
+            if (accountId) headers['chatgpt-account-id'] = accountId;
+
+            return await fetch(OPENAI_CODEX_RESPONSES_URL, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                    model: reqModel,
+                    instructions: systemPrompt,
+                    input: inputItems,
+                    store: false,
+                    stream: true,
+                }),
+                signal: AbortSignal.timeout(75_000),
+            });
+        };
+
+        let resp = await doRequest(accessToken, resolvedModel);
+        if (resp.status === 401) {
+            const ok = await refreshTokens();
+            if (ok) {
+                accessToken = String(authData?.tokens?.access_token || '').trim();
+                resp = await doRequest(accessToken, resolvedModel);
+            }
+        }
+        // Fallback model if account tier doesn't include gpt-5.3-codex
+        if (resp.status === 400 || resp.status === 404) {
+            const fallbackModel = resolvedModel === 'gpt-5.1-codex-mini' ? 'gpt-5.2-codex' : 'gpt-5.1-codex-mini';
+            resp = await doRequest(accessToken, fallbackModel);
+        }
+
+        if (resp.status === 401 || resp.status === 403) {
+            const err: any = new Error('Phiên đăng nhập ChatGPT đã hết hạn. Vui lòng vào "Tài khoản AI" và bấm "Đăng nhập lại" (10 giây).');
+            err.code = 'AI_AUTH_EXPIRED';
+            throw err;
+        }
+        if (!resp.ok) {
+            const errTxt = (await resp.text().catch(() => '')).slice(0, 300);
+            throw new Error(`ChatGPT phản hồi lỗi HTTP ${resp.status}: ${errTxt || resp.statusText}`);
+        }
+
+        const rawSse = await resp.text();
+        let textOut = '';
+        let finalModel = resolvedModel;
+        let inputTokens = 0;
+        let outputTokens = 0;
+
+        for (const line of rawSse.split('\n')) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) continue;
+            const payloadStr = trimmed.slice(5).trim();
+            if (!payloadStr || payloadStr === '[DONE]') continue;
+            try {
+                const ev = JSON.parse(payloadStr);
+                if (ev.type === 'response.output_text.delta' && typeof ev.delta === 'string') {
+                    textOut += ev.delta;
+                } else if (ev.type === 'response.completed' && ev.response) {
+                    if (ev.response.model) finalModel = String(ev.response.model);
+                    if (ev.response.usage) {
+                        inputTokens = Number(ev.response.usage.input_tokens || 0);
+                        outputTokens = Number(ev.response.usage.output_tokens || 0);
+                    }
+                    if (!textOut && Array.isArray(ev.response.output)) {
+                        for (const item of ev.response.output) {
+                            for (const c of item?.content || []) {
+                                if (typeof c?.text === 'string') textOut += c.text;
+                            }
+                        }
+                    }
+                } else if (ev.type === 'error' || ev.type === 'response.failed') {
+                    const m = ev.error?.message || ev.response?.error?.message || 'Lỗi từ máy chủ ChatGPT';
+                    throw new Error(String(m));
+                }
+            } catch (e: any) {
+                if (e?.message && !/JSON/i.test(e.message)) throw e;
+            }
+        }
+
+        const finalResult = textOut.trim();
+        if (!finalResult) {
+            throw new Error('ChatGPT không trả về nội dung — vui lòng thử lại hoặc đăng nhập lại.');
+        }
+        const estIn = inputTokens || Math.max(10, Math.ceil(formatPromptFromMessages(messages).length / 4));
+        const estOut = outputTokens || Math.max(8, Math.ceil(finalResult.length / 4));
+        return {
+            result: finalResult,
+            model: finalModel,
+            promptTokens: estIn,
+            completionTokens: estOut,
+            totalTokens: estIn + estOut,
+        };
+    }
+
     private async runCliOnce(
         provider: AICliProvider,
         model: string,
@@ -802,6 +1188,20 @@ class AICliService {
     ): Promise<AICompletionResponse> {
         const meta = CLI_META[provider];
         const binaryPath = resolveBinary(meta.bin);
+
+        // For ChatGPT / Codex: run pure-HTTPS native client directly when CLI binary is absent (all employee Windows PCs!),
+        // or as instant fast-path with automatic fallback to CLI if present.
+        if (provider === 'codex') {
+            try {
+                return await this.completeViaNativeCodexHttp(model, messages);
+            } catch (nativeErr: any) {
+                if (!binaryPath || nativeErr?.code === 'AI_AUTH_EXPIRED') {
+                    throw nativeErr;
+                }
+                Logger.warn(`[AICliService] Native Codex HTTP fallback to local CLI: ${nativeErr?.message || nativeErr}`);
+            }
+        }
+
         if (!binaryPath) {
             throw new Error(`${meta.label} chưa được cài đặt (${meta.installCmd})`);
         }

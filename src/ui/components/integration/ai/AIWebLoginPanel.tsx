@@ -919,9 +919,9 @@ export default function AIWebLoginPanel({ onAssistantSynced }: { onAssistantSync
                                     <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                                         codexCli?.loggedIn
                                             ? 'bg-emerald-500/20 text-emerald-500'
-                                            : 'bg-muted text-muted-foreground'
+                                            : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
                                     }`}>
-                                        {codexCli?.loggedIn ? 'Đã nhận tài khoản' : 'Chưa đăng nhập'}
+                                        {codexCli?.loggedIn ? 'Đã nhận tài khoản' : 'Không cần cài đặt'}
                                     </span>
                                 </div>
                                 <p className="text-sm font-bold text-foreground">Tài khoản ChatGPT</p>
