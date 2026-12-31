@@ -1,3 +1,4 @@
+import { readZaloRoster } from '../../../../../gotek-backend/zaloRoster.mjs';
 /**
  * Group photos in the conversation list: only loaded for the groups CURRENTLY SHOWN (ConversationGroupAvatar reports when a row enters the
  * visible area, so loading follows the scroll).
@@ -58,22 +59,6 @@ export function groupAvatarSatisfied(avatarUrl: string | null | undefined, info:
 export function groupNameMissing(contact: Pick<ContactItem, 'contact_id' | 'display_name'> | null | undefined): boolean {
   const name = String(contact?.display_name || '');
   return !name || name === contact?.contact_id || /^\d+$/.test(name);
-}
-
-/** memVerList "uid_version" / memberIds / currentMems of Zalo getGroupInfo → list of uids. */
-export function parseZaloMemberIds(gi: any): string[] {
-  const parseMemVerList = (list: string[]): string[] => list.map(entry => {
-    if (typeof entry !== 'string') return String(entry || '');
-    const lastUnder = entry.lastIndexOf('_');
-    if (lastUnder <= 0) return entry;
-    const possibleVer = entry.substring(lastUnder + 1);
-    if (/^\d+$/.test(possibleVer) && possibleVer.length < entry.substring(0, lastUnder).length) return entry.substring(0, lastUnder);
-    return entry;
-  });
-  const raw: string[] = gi?.memberIds?.length > 0 ? gi.memberIds.map(String)
-    : gi?.currentMems?.length > 0 ? gi.currentMems.map((member: any) => String(member?.id || ''))
-      : parseMemVerList(gi?.memVerList || []);
-  return [...new Set(raw.map(id => String(id).replace(/_0$/, '').trim()).filter(id => /^\d+$/.test(id)))];
 }
 
 /** Merges the new member list into the existing cache entry (keeps the settings / admin info / known group name). */
@@ -295,7 +280,8 @@ async function loadZaloBatch(accountId: string, groupIds: string[]): Promise<voi
     }
 
     // Missing member photos → add member names + photos (as before, but only for the group on screen)
-    const memberIds = parseZaloMemberIds(gi);
+    const roster = readZaloRoster(gi, accountId);
+    const memberIds = roster.members.map(member => member.memberId);
     if (memberIds.length === 0) { finish(accountId, groupId); continue; }
     const creatorId = String(gi.creatorId || gi.creator || '').replace(/_0$/, '');
     const adminIds = (gi.adminIds || gi.subAdmins || []).map((id: string) => String(id).replace(/_0$/, ''));

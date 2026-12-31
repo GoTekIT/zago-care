@@ -1,3 +1,4 @@
+import { readZaloRoster } from '../../../../../gotek-backend/zaloRoster.mjs';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useChatStore } from '@/store/chat/chatStore';
 import { useShallow } from 'zustand/react/shallow';
@@ -529,7 +530,7 @@ export default function GroupInfoPanel() {
       }
 
       const gridMap = res?.response?.gridInfoMap || res?.response?.changed_groups || {};
-      const gData: any = gridMap[threadId] || (Object.values(gridMap)[0] as any);
+      const gData: any = gridMap[threadId];
       if (!gData) {
         showNotification(tr('Không lấy được thông tin nhóm, vui lòng thử lại'), 'error');
         return false;
@@ -547,38 +548,9 @@ export default function GroupInfoPanel() {
       });
 
       // Parse member IDs (same multi-source logic as before)
-      const parseMemVerList = (list: string[]): string[] =>
-        list.map(entry => {
-          const lastUnder = entry.lastIndexOf('_');
-          if (lastUnder <= 0) return entry;
-          const possibleVer = entry.substring(lastUnder + 1);
-          if (/^\d+$/.test(possibleVer) && possibleVer.length < entry.substring(0, lastUnder).length)
-            return entry.substring(0, lastUnder);
-          return entry;
-        }).filter(Boolean);
-
-      const currentMemMap = new Map<string, any>();
-      for (const cm of (gData.currentMems || [])) {
-        const id = String(cm?.id || '').replace(/_0$/, '').trim();
-        if (id) currentMemMap.set(id, cm);
-      }
-      const memVerIds = parseMemVerList(gData.memVerList || []);
-
-      // Merge ALL sources of member IDs instead of picking one
-      const idsFromMemberIds: string[] = (gData.memberIds || []).map(id => String(id).replace(/_0$/, '').trim()).filter(id => /^\d+$/.test(id));
-      const idsFromCurrentMems: string[] = Array.from(currentMemMap.keys()).filter(id => /^\d+$/.test(id));
-      const idsFromMemVer: string[] = memVerIds.map(id => id.replace(/_0$/, '').trim()).filter(id => /^\d+$/.test(id));
-
-      console.log('[GroupInfoPanel] Group sources - memberIds:', idsFromMemberIds.length,
-        'currentMems:', idsFromCurrentMems.length,
-        'memVerList:', idsFromMemVer.length,
-        'hasMoreMember:', gData.hasMoreMember,
-        'totalMember:', gData.totalMember,
-        'lockViewMember:', gData.setting?.lockViewMember);
-
-      const allRawIds = [...new Set([...idsFromMemberIds, ...idsFromCurrentMems, ...idsFromMemVer])];
-      const memberIds: string[] = allRawIds;
-      console.log('[GroupInfoPanel] memberIds union:', memberIds.length, 'first5:', memberIds.slice(0, 5));
+      const roster = readZaloRoster(gData, accountId);
+      const memberIds = roster.members.map(member => member.memberId);
+      const currentMemMap = new Map(roster.members.map(member => [member.memberId, member]));
 
       // Name / avatar already in DB (hidden-member scan, earlier sync): the placeholder would overwrite the whole row (INSERT OR REPLACE)
       // so it must carry them along. Before, an empty name was saved → the list lost names until each person was re-fetched
@@ -597,7 +569,7 @@ export default function GroupInfoPanel() {
         const c = contactMap.get(memberId);
         return {
           memberId,
-          displayName: previous?.display_name || cm?.dName || cm?.zaloName || c?.display_name || '',
+          displayName: previous?.display_name || cm?.displayName || c?.display_name || '',
           avatar: previous?.avatar || cm?.avatar || c?.avatar_url || '',
           role: roleOf(memberId),
         };
@@ -1139,7 +1111,7 @@ function MembersPanel({ groupInfo, groupId, onBack, onRefresh, onApiSync, myAcco
   const channel = channelCap?.id || CHANNEL.ZALO;
   const reloadRef = useRef<() => Promise<void>>(async () => {});
   // ── Hidden-member scan is a Zalo-only capability ──────────────────────
-  // Scan through the Zago Care server, sending Zalo cookies to deplaoapp.com: only once the user has agreed (off by default). The reload button
+  // Scan through the Zago Care server, sending Zalo cookies to gotek.asia: only once the user has agreed (off by default). The reload button
   // only scans after agreement; until then show the "Quét đủ thành viên" (Scan all members) row (click → a dialog asks for consent before sending).
   const { syncMembers } = useGroupMemberSync({
     accountId: myAccountId,

@@ -477,6 +477,9 @@ export class DataAccessor {
       limit: pageSize + 1,
       offset: Math.max(Math.floor(Number(offset) || 0), 0),
     });
+    if (ipcRes?.success === false) {
+      return { success: false, error: ipcRes.error || tr('Không đọc được hội thoại'), items: [] as any[], total: 0, hasMore: false };
+    }
     const contactList = ipcRes?.contacts ?? [];
     const hasMore = contactList.length > pageSize;
     return {
@@ -504,8 +507,8 @@ export class DataAccessor {
       const res = await rest().get(`/api/query/conversations/${contactId}`, { zaloId });
       return res.success ? (res.data ?? null) : null; // same as IPC: a conversation row or null
     }
-    const allRes = await window.electronAPI.db.getContacts(zaloId); const all = allRes?.contacts ?? allRes ?? [];
-    return (all || []).find((c: any) => c.contact_id === contactId) || null;
+    const result = await window.electronAPI.db.getContactsFiltered({ zaloId, contactIds: [contactId], limit: 1 });
+    return result?.contacts?.[0] ?? null;
   }
 
   static async setContactFlags(params: {
@@ -594,13 +597,31 @@ export class DataAccessor {
   // GROUPS
   // ═════════════════════════════════════════════════════════════════
 
-  static async getGroupMembers(params: { zaloId: string; groupId: string }) {
+  static async getGroupMembers(params: { zaloId: string; groupId: string; includePhones?: boolean }) {
     if (isEmployee()) {
       const res = await rest().get('/api/query/groups/members', params);
-      if (!res.success) return { ...restFail(res), members: [] as any[] };
-      return { success: true, members: restItems(res) };
+      if (!res.success) return { ...restFail(res), members: [] as any[], includesPhones: false };
+      return { success: true, members: restItems(res), includesPhones: res.data?.includesPhones === true };
     }
     return window.electronAPI.db.getGroupMembers(params);
+  }
+
+  static async saveZaloGroupContacts(params: Parameters<Window['electronAPI']['db']['saveZaloGroupContacts']>[0]) {
+    if (!isEmployee()) return window.electronAPI.db.saveZaloGroupContacts(params);
+    const result = await rest().post('/api/command/groups/contacts', params);
+    // Boss builds that predate this command still accept the original contact writes.
+    if (!result.success && !result.error?.startsWith('Unknown command: POST /api/command/groups/contacts')) {
+      return restWriteResult(result);
+    }
+    if (result.success) return restWriteResult(result);
+    for (const group of params.groups) {
+      const saved = await this.updateContactProfile({
+        zaloId: params.zaloId, contactId: group.contactId, displayName: group.displayName || '',
+        avatarUrl: group.avatarUrl || '', contactType: 'group',
+      });
+      if (isReadFailure(saved)) return saved;
+    }
+    return { success: true };
   }
 
   /** A page of group members + the total (the "Thành viên" (Members) panel): searches by name / @username / id in the DB, ignoring diacritics. */
@@ -1476,6 +1497,15 @@ export class DataAccessor {
       return { success: true, isFriend: res.data?.isFriend || false };
     }
     return window.electronAPI.db.isFriend(params);
+  }
+
+  static async getGroupOverview(zaloId: string) {
+    if (isEmployee()) {
+      const res = await rest().get('/api/query/groups/overview', { zaloId });
+      if (!res.success) return { ...restFail(res), items: [] as any[] };
+      return { success: true, items: restItems(res) };
+    }
+    return window.electronAPI.db.getGroupOverview({ zaloId });
   }
 
   static async getAllGroupMembers(zaloId: string) {

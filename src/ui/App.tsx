@@ -9,14 +9,10 @@ import MessageInput from './components/chat/composer/MessageInput';
 import { TelegramPostDiscussionHost } from './components/chat/telegram/posts/TelegramPostDiscussion';
 import { TelegramMiniAppHost } from './components/chat/telegram/miniapp/TelegramMiniApp';
 import { ChatLinkHost } from './components/chat/links/ChatLinkHost';
-import ConversationInfo from './components/chat/info/ConversationInfo';
 import { RenderErrorBoundary } from './components/app/RenderErrorBoundary';
-import GroupBoardPanel from './components/chat/groups/GroupBoardPanel';
-import IntegrationQuickPanel from './components/integration/IntegrationQuickPanel';
 import PluginPagesHost from './components/plugins/runtime/PluginPagesHost';
 import PluginChatPanel from './components/plugins/contributions/PluginChatPanel';
 import { initPluginStore } from './store/plugins/pluginStore';
-import AIQuickPanel from './components/integration/ai/AIQuickPanel';
 import ReminderNotification, { type ReminderData } from './components/chat/reminders/ReminderNotification';
 import {
   ERP_EVENT_EMOJI, erpReminderHeading, erpReminderNote, erpReminderWhen, isErpReminderForMe, isMissedErpReminder,
@@ -29,7 +25,6 @@ import FriendRequestNotification, { FriendRequestNotifData } from './components/
 import InAppMessageToasts from './components/common/notifications/InAppMessageToasts';
 import GlobalNotificationToast from './components/common/notifications/GlobalNotificationToast';
 import { useInAppNotifyStore } from './store/chat/inAppNotifyStore';
-import QuickChatModal from './components/chat/quick/QuickChatModal';
 import AccountInitPanel from './components/common/accounts/AccountInitPanel';
 import AccountSwitcherOverlay from './components/common/accounts/AccountSwitcherOverlay';
 import TelegramIncomingCall from './components/chat/telegram/quick/TelegramIncomingCall';
@@ -85,6 +80,12 @@ const IntegrationPage = React.lazy(() => import('./components/integration/Integr
 const AnalyticsPage = React.lazy(() => import('./components/analytics/AnalyticsPage'));
 const ErpPage = React.lazy(() => import('./components/erp/ErpPage'));
 const AIHubPage = React.lazy(() => import('./components/ai/GlobalAICopilotDrawer'));
+const ConversationInfo = React.lazy(() => import('./components/chat/info/ConversationInfo'));
+const GroupBoardPanel = React.lazy(() => import('./components/chat/groups/GroupBoardPanel'));
+const IntegrationQuickPanel = React.lazy(() => import('./components/integration/IntegrationQuickPanel'));
+const AIQuickPanel = React.lazy(() => import('./components/integration/ai/AIQuickPanel'));
+const QuickChatModal = React.lazy(() => import('./components/chat/quick/QuickChatModal'));
+const EnvironmentSetupModal = React.lazy(() => import('./components/onboarding/EnvironmentSetupModal'));
 
 const HEALTH_CHECK_INTERVAL_MS = 60 * 1000; // 1 minute
 const NETWORK_RECONNECT_COOLDOWN_MS = 15 * 1000; // 15 seconds
@@ -1857,27 +1858,29 @@ export default function App() {
                         <div className="absolute inset-y-0 right-0 z-50 w-80 max-w-[92vw] border-l border-border bg-card flex flex-col overflow-hidden shadow-2xl"
                               onClick={(e) => e.stopPropagation()}>
                           <RenderErrorBoundary name="group-board" variant="panel" resetKeys={chatResetKeys} onClose={closeRightInfoOverlay}>
-                            <GroupBoardPanel
-                              zaloId={activeAccountId}
-                              threadId={activeThreadId}
-                              onBack={() => setShowGroupBoard(false)}
-                              onCreateNote={() => {
-                                window.dispatchEvent(new CustomEvent('groupinfo:createNote', { detail: { groupId: activeThreadId } }));
-                              }}
-                              onScrollToMsg={async (msgId) => {
-                                setShowGroupBoard(false);
-                                window.dispatchEvent(new CustomEvent('chat:jumpToMessage', {
-                                  detail: {
-                                    accountId: activeAccountId,
-                                    threadId: activeThreadId,
-                                    messageId: msgId,
-                                  },
-                                }));
-                              }}
-                              onNoteClick={(note) => {
-                                window.dispatchEvent(new CustomEvent('groupinfo:viewNote', { detail: note }));
-                              }}
-                            />
+                            <Suspense fallback={null}>
+                              <GroupBoardPanel
+                                zaloId={activeAccountId}
+                                threadId={activeThreadId}
+                                onBack={() => setShowGroupBoard(false)}
+                                onCreateNote={() => {
+                                  window.dispatchEvent(new CustomEvent('groupinfo:createNote', { detail: { groupId: activeThreadId } }));
+                                }}
+                                onScrollToMsg={async (msgId) => {
+                                  setShowGroupBoard(false);
+                                  window.dispatchEvent(new CustomEvent('chat:jumpToMessage', {
+                                    detail: {
+                                      accountId: activeAccountId,
+                                      threadId: activeThreadId,
+                                      messageId: msgId,
+                                    },
+                                  }));
+                                }}
+                                onNoteClick={(note) => {
+                                  window.dispatchEvent(new CustomEvent('groupinfo:viewNote', { detail: note }));
+                                }}
+                              />
+                            </Suspense>
                           </RenderErrorBoundary>
                         </div>
                       ) : null;
@@ -1887,7 +1890,9 @@ export default function App() {
                         <div className="absolute inset-y-0 right-0 z-40 max-w-[92vw] overflow-hidden"
                             onClick={(e) => e.stopPropagation()}>
                           <RenderErrorBoundary name="conversation-info" variant="panel" resetKeys={chatResetKeys} onClose={closeRightInfoOverlay}>
-                            <ConversationInfo />
+                            <Suspense fallback={null}>
+                              <ConversationInfo />
+                            </Suspense>
                           </RenderErrorBoundary>
                         </div>
                     )}
@@ -1898,21 +1903,23 @@ export default function App() {
                             onClick={(e) => e.stopPropagation()}
                         >
                           <RenderErrorBoundary name="integration-panel" variant="panel" resetKeys={chatResetKeys} onClose={closeRightInfoOverlay}>
-                            <IntegrationQuickPanel
-                                onClose={toggleIntegrationQuickPanel}
-                                contextPhone={(() => {
-                                  const c = activeContact;
-                                  const raw = c?.phone || '';
-                                  if (!raw) return '';
-                                  const digits = raw.startsWith('+') ? raw.slice(1) : raw;
-                                  if (digits.startsWith('84') && digits.length >= 11) return '0' + digits.slice(2);
-                                  return raw;
-                                })()}
-                                contextName={(() => {
-                                  const c = activeContact;
-                                  return c?.alias || c?.display_name || '';
-                                })()}
-                            />
+                            <Suspense fallback={null}>
+                              <IntegrationQuickPanel
+                                  onClose={toggleIntegrationQuickPanel}
+                                  contextPhone={(() => {
+                                    const c = activeContact;
+                                    const raw = c?.phone || '';
+                                    if (!raw) return '';
+                                    const digits = raw.startsWith('+') ? raw.slice(1) : raw;
+                                    if (digits.startsWith('84') && digits.length >= 11) return '0' + digits.slice(2);
+                                    return raw;
+                                  })()}
+                                  contextName={(() => {
+                                    const c = activeContact;
+                                    return c?.alias || c?.display_name || '';
+                                  })()}
+                              />
+                            </Suspense>
                           </RenderErrorBoundary>
                         </div>
                     )}
@@ -1923,7 +1930,9 @@ export default function App() {
                             onClick={(e) => e.stopPropagation()}
                         >
                           <RenderErrorBoundary name="ai-panel" variant="panel" resetKeys={chatResetKeys} onClose={closeRightInfoOverlay}>
-                            <AIQuickPanel onClose={toggleAIQuickPanel} />
+                            <Suspense fallback={null}>
+                              <AIQuickPanel onClose={toggleAIQuickPanel} />
+                            </Suspense>
                           </RenderErrorBoundary>
                         </div>
                     )}
@@ -2059,7 +2068,7 @@ export default function App() {
       )}
 
       {/* Quick Chat Modal */}
-      {quickChatOpen && <QuickChatModal />}
+      {quickChatOpen && <Suspense fallback={null}><QuickChatModal /></Suspense>}
 
       {/* Account Init Panel - shown once for new/uninitialized accounts */}
       {accountInitId && (
@@ -2072,6 +2081,11 @@ export default function App() {
       {/* Auto-update notification - bottom-right corner */}
       <RenderErrorBoundary name="update-notification" variant="inline">
         <UpdateNotification />
+      </RenderErrorBoundary>
+      <RenderErrorBoundary name="environment-setup" variant="inline">
+        <Suspense fallback={null}>
+          <EnvironmentSetupModal />
+        </Suspense>
       </RenderErrorBoundary>
       <RenderErrorBoundary name="onboarding-tour" variant="inline">
         <OnboardingTourModal />

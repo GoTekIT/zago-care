@@ -2,12 +2,15 @@ import express from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Zalo } from 'zca-js';
+import { readZaloRoster, zaloId } from './zaloRoster.mjs';
 
 const app = express();
 app.use(express.json({ limit: '5mb' }));
 
 const PORT = Number(process.env.PORT || 3100);
+const HOST = process.env.ZAGO_BIND_HOST || '127.0.0.1';
 const SECRET_KEY = process.env.ZAGO_API_SECRET || 'fb7457b7a39bdc9e742f08b657a8059a5e6a8fda6e32bfe0bfecf37eadf519eb';
 const LARK_WEBHOOK_URL = process.env.LARK_WEBHOOK_URL || 'https://open.larksuite.com/open-apis/bot/v2/hook/9dfd9c8d-6625-4f04-90f4-d96503556a72';
 const DATA_DIR = path.resolve(process.env.DATA_DIR || './data');
@@ -98,74 +101,139 @@ app.post('/api/tracking/page', async (req, res) => {
   }
 });
 
-// 3. POST /api/scan/group — Scan Zalo group members (never stores cookies)
-app.post('/api/scan/group', async (req, res) => {
+// 3. Scan an authenticated membership without storing session credentials.
+const SCAN_DEADLINE_MS = 32_000;
+const UPSTREAM_TIMEOUT_MS = 10_000;
+const BUSY_RETRY_SECONDS = 10;
+let scanActive = false;
+const scanRoute = async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (req.headers['x-api-key'] !== SECRET_KEY) {
+    return res.status(401).json({ success: false, code: 'UNAUTHORIZED', error: 'Unauthorized' });
+  }
+  if (scanActive) {
+    res.set('Retry-After', String(BUSY_RETRY_SECONDS));
+    return res.status(429).json({
+      success: false, code: 'BUSY', retryAfterSeconds: BUSY_RETRY_SECONDS, error: 'Máy chủ đang quét nhóm khác',
+    });
+  }
+  let body;
   try {
-    const apiKey = req.headers['x-api-key'];
-    if (apiKey !== SECRET_KEY) return res.status(401).json({ success: false, error: 'Unauthorized' });
+    body = typeof req.body?.body === 'string' ? decryptBody(req.body.body) : req.body;
+  } catch {
+    return res.status(400).json({ success: false, code: 'INVALID_REQUEST', error: 'Dữ liệu yêu cầu không hợp lệ' });
+  }
+  const { cookie, imei, groupId, userAgent } = body || {};
+  if (groupId !== zaloId(groupId) || !groupId || typeof imei !== 'string' || !imei || !cookie) {
+    return res.status(400).json({ success: false, code: 'INVALID_REQUEST', error: 'Thiếu phiên hoặc ID nhóm không hợp lệ' });
+  }
+  let parsedCookie;
+  try {
+    parsedCookie = typeof cookie === 'string' ? JSON.parse(cookie) : cookie;
+  } catch {
+    return res.status(400).json({ success: false, code: 'INVALID_REQUEST', error: 'Định dạng phiên Zalo không hợp lệ' });
+  }
+  if (!parsedCookie || typeof parsedCookie !== 'object') {
+    return res.status(400).json({ success: false, code: 'INVALID_REQUEST', error: 'Định dạng phiên Zalo không hợp lệ' });
+  }
 
-    const body = typeof req.body?.body === 'string' ? decryptBody(req.body.body) : req.body;
-    const { cookie, imei, groupId, userAgent } = body || {};
-    if (!cookie || !imei || !groupId) {
-      return res.status(400).json({ success: false, groupId: groupId || '', totalMembers: 0, members: [], error: 'Missing cookie, imei or groupId' });
-    }
-
-    let parsedCookie = cookie;
-    if (typeof cookie === 'string') {
-      try { parsedCookie = JSON.parse(cookie); } catch {}
-    }
-
-    const zalo = new Zalo({ selfListen: false, logging: false });
+  scanActive = true;
+  const disconnected = new AbortController();
+  const disconnect = () => { if (!res.writableEnded) disconnected.abort(); };
+  res.once('close', disconnect);
+  const deadline = AbortSignal.timeout(SCAN_DEADLINE_MS);
+  const signal = AbortSignal.any([deadline, disconnected.signal]);
+  try {
+    const zalo = new Zalo({
+      selfListen: false, logging: false, checkUpdate: false,
+      polyfill: (url, options) => {
+        const signals = [signal, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)];
+        if (options?.signal) signals.push(options.signal);
+        return fetch(url, { ...options, signal: AbortSignal.any(signals) });
+      },
+    });
     const api = await zalo.login({
       cookie: parsedCookie,
-      imei: String(imei),
-      userAgent: userAgent || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36',
+      imei,
+      userAgent: typeof userAgent === 'string' && userAgent ? userAgent
+        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/138.0.0.0 Safari/537.36',
     });
-
-    const groupInfo = await api.getGroupInfo(String(groupId));
-    const gMap = groupInfo?.gridInfoMap || {};
-    const g = gMap[String(groupId)] || Object.values(gMap)[0];
-    if (!g) {
-      return res.status(404).json({ success: false, groupId: String(groupId), totalMembers: 0, members: [], error: 'Không tìm thấy nhóm Zalo' });
+    signal.throwIfAborted();
+    const ownId = String(api.getOwnId() || '');
+    const inventory = await api.getAllGroups();
+    signal.throwIfAborted();
+    if (!inventory?.gridVerMap || !Object.hasOwn(inventory.gridVerMap, groupId)) {
+      return res.status(403).json({ success: false, code: 'NOT_MEMBER', groupId, error: 'Tài khoản chưa tham gia nhóm này' });
+    }
+    const groupInfo = await api.getGroupInfo(groupId);
+    signal.throwIfAborted();
+    const group = groupInfo?.gridInfoMap?.[groupId];
+    if (!group) {
+      return res.status(404).json({ success: false, code: 'GROUP_UNAVAILABLE', groupId, error: 'Zalo không trả thông tin nhóm' });
     }
 
-    const rawIds = Array.isArray(g.memberIds) && g.memberIds.length > 0
-      ? g.memberIds.map(String)
-      : (Array.isArray(g.memVerList) ? g.memVerList.map((v) => String(v).split('_')[0]) : []);
-    const uniqueIds = Array.from(new Set(rawIds.filter(Boolean)));
+    const roster = readZaloRoster(group, ownId);
+    if (roster.restricted) {
+      return res.status(403).json({ success: false, code: 'MEMBERS_RESTRICTED', groupId, error: 'Zalo giới hạn danh sách cho quản trị viên nhóm' });
+    }
 
-    const members = [];
-    for (let i = 0; i < uniqueIds.length; i += 50) {
-      const batch = uniqueIds.slice(i, i + 50);
-      const info = await api.getGroupMembersInfo(batch);
-      const profiles = info?.profiles || {};
-      for (const uid of batch) {
-        const p = profiles[uid] || {};
-        members.push({
-          userId: uid,
-          displayName: String(p.displayName || p.zaloName || uid),
-          zaloName: String(p.zaloName || p.displayName || ''),
-          avatar: String(p.avatar || ''),
-          accountStatus: Number(p.accountStatus || 0),
-          type: Number(p.type || 0),
-          lastUpdateTime: Number(p.lastUpdateTime || 0),
-          globalId: String(p.globalId || ''),
-          id: uid,
-        });
+    const profiles = new Map();
+    const missing = roster.members.filter(member => !member.displayName || !member.avatar);
+    for (let offset = 0; offset < missing.length && !signal.aborted; offset += 50) {
+      const batch = missing.slice(offset, offset + 50);
+      try {
+        const response = await api.getGroupMembersInfo(batch.map(member => member.memberId));
+        for (const [key, profile] of Object.entries(response?.profiles || {})) {
+          profiles.set(zaloId(key), profile);
+        }
+      } catch {
+        // Preserve the roster Zalo already returned if profile lookup is temporarily unavailable.
+        break;
+      }
+      if (offset + 50 < missing.length && !signal.aborted) {
+        // The roster is already authorized. Return it with any profiles that arrived before the deadline.
+        await delay(250, undefined, { signal }).catch(() => {});
       }
     }
 
-    res.json({ success: true, groupId: String(groupId), totalMembers: members.length, members });
-  } catch (err) {
-    res.status(500).json({
-      success: false,
-      groupId: String(req.body?.groupId || ''),
-      totalMembers: 0,
-      members: [],
-      error: err?.message || 'Scan group failed',
+    if (disconnected.signal.aborted || res.destroyed) return;
+    const members = roster.members.map(member => {
+      const profile = profiles.get(member.memberId);
+      return {
+        userId: member.memberId,
+        id: member.memberId,
+        role: member.role,
+        displayName: String(profile?.displayName || profile?.zaloName || member.displayName || ''),
+        zaloName: String(profile?.zaloName || ''),
+        avatar: String(profile?.avatar || member.avatar || ''),
+        accountStatus: Number(profile?.accountStatus || 0),
+        type: Number(profile?.type || 0),
+        lastUpdateTime: Number(profile?.lastUpdateTime || 0),
+        globalId: String(profile?.globalId || ''),
+      };
     });
+    return res.json({
+      success: true, groupId, totalMembers: members.length, expectedCount: roster.expectedCount,
+      complete: roster.complete, detailedMembers: members.filter(member => member.displayName).length, members,
+    });
+  } catch (err) {
+    if (disconnected.signal.aborted || res.destroyed) return;
+    if (deadline.aborted || err?.name === 'TimeoutError') {
+      return res.status(504).json({
+        success: false, code: 'SCAN_TIMEOUT', groupId, error: 'Zalo phản hồi quá chậm. Vui lòng thử lại sau.',
+      });
+    }
+    return res.status(502).json({
+      success: false, code: 'ZALO_UNAVAILABLE', groupId,
+      error: 'Không đọc được dữ liệu Zalo. Kiểm tra phiên đăng nhập hoặc thử lại sau.',
+    });
+  } finally {
+    res.removeListener('close', disconnect);
+    scanActive = false;
   }
-});
+};
+app.post('/api/scan/group', scanRoute);
+app.post('/api/zalo/v1/groups/members', scanRoute);
 
 // 4. Shared Groups Library (submit + list)
 app.post('/api/shared-groups/submit', (req, res) => {
@@ -298,6 +366,6 @@ app.get('/api/pipeline/list', (req, res) => {
   res.json({ success: true, snapshot: readJson(PIPELINE_FILE, { updatedAt: '', count: 0, leads: [] }) });
 });
 
-app.listen(PORT, () => {
-  console.log(`[GoTek Zago Backend] Listening on http://127.0.0.1:${PORT}`);
+app.listen(PORT, HOST, () => {
+  console.log(`[GoTek Zago Backend] Listening on http://${HOST}:${PORT}`);
 });

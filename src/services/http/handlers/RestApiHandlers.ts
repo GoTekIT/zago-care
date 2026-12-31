@@ -527,10 +527,13 @@ export const handlers = {
   // GROUPS
   // ═══════════════════════════════════════════════════════════════
 
-  getGroupMembers(employee: RegisteredEmployee, params: any): JsonResponse {
+  async getGroupMembers(employee: RegisteredEmployee, params: any): Promise<JsonResponse> {
     const zaloId = params.zaloId || employee.assigned_accounts[0];
     if (!zaloId || !params.groupId) return error('Missing zaloId or groupId');
 
+    if (params.includePhones === true || params.includePhones === 'true') {
+      return success({ items: await db().getGroupMembersWithPhones(zaloId, params.groupId), includesPhones: true });
+    }
     const members = db().getGroupMembers(zaloId, params.groupId) || [];
     return success({ items: members });
   },

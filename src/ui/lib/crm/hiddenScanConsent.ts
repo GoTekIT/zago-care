@@ -1,25 +1,7 @@
-/**
- * Consent to "Quét thành viên nhóm ẩn qua máy chủ Zago Care" (Hidden group member scan via the Zago Care server) (Zalo). Saved per machine (localStorage), OFF by default from 26.11.0.
- *
- * Why consent is needed: the hidden group member scan runs on the deplaoapp.com server (kept private, not in the app's open source code),
- * so the app must send the ZALO LOGIN SESSION (cookie + IMEI) of the account being scanned to the server
- * (`scanGroupViaBackend`, lib/crm/backendService.ts). Anyone with that cookie can use the Zalo account, so it is only sent when the user
- * has clearly agreed:
- *   - Not agreed yet: every scan place asks with a dialog (components/crm/groups/HiddenScanConsentDialog.tsx) BEFORE sending;
- *     "Không đồng ý" (Do not agree) = nothing is sent, the other features still work (refreshing groups through the Zalo API on the machine is still allowed).
- *     Scan places: CRM → "Nhóm" → "Quét thành viên" (the "Quét" (Scan) button), CRM → "Nhóm" → "Thành viên nhóm" ("Tải thông tin thành viên" (Load member info)),
- *     the group member panel in the conversation (the "Quét đủ thành viên" (Scan all members) button; the reload button only scans when agreed),
- *     bulk group import into the shared group library (counts members).
- *   - Agreeing (in the dialog or the CRM → "Nhóm" → "Quét thành viên" switch) is remembered on this machine; it can be turned off at any time,
- *     turning it off stops sending at once.
- *   - `scanGroupViaBackend` checks `hasHiddenScanConsent()` again itself: not agreed → it returns an error and makes no network call. A new call site
- *     that forgets to ask also does not expose the cookie.
- * The server only uses the cookie during that scan and does not store it; the server log only has the account ID, group ID, IP, user agent,
- * time, and result code (dep-lao-backend-payment: scan.controller.ts, middleware/publicApiLogger.ts).
- */
+/** Explicit opt-in for sending a Zalo session to the GoTek roster endpoint. */
 import { useSyncExternalStore } from 'react';
 
-const STORAGE_KEY = 'deplao.crm.hiddenScanConsent';
+const STORAGE_KEY = 'zago.crm.gotekRosterConsent.v1';
 
 export interface HiddenScanConsent {
   granted: boolean;

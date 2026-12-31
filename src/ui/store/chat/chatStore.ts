@@ -320,6 +320,7 @@ interface ChatStore {
   replaceTempMessage: (zaloId: string, threadId: string, tempContent: string, realMsg: Partial<MessageItem>) => void;
   prependMessages: (zaloId: string, threadId: string, messages: MessageItem[], topicRootMessageId?: string | null) => void;
   updateContact: (zaloId: string, contact: Partial<ContactItem> & { contact_id: string }) => void;
+  applyContactProfiles: (zaloId: string, profiles: ReadonlyMap<string, Partial<Pick<ContactItem, 'avatar_url' | 'display_name' | 'phone'>>>) => void;
   setActiveThread: (threadId: string | null, type?: number) => void;
   incrementUnread: (zaloId: string, contactId: string) => void;
   /** Read in Zago Care: unread 0 and the "chưa đọc" mark removed. keepMark (read elsewhere / my own message): a marked conversation stays at 1. */
@@ -728,6 +729,20 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       return changed ? { messages: updatedMessages } : state;
     });
   },
+
+  applyContactProfiles: (zaloId, profiles) =>
+    set((state) => {
+      const list = state.contacts[zaloId];
+      if (!list?.length || !profiles.size) return state;
+      let changed = false;
+      const contacts = list.map(contact => {
+        const patch = profiles.get(contact.contact_id);
+        if (!patch || (Object.keys(patch) as Array<keyof typeof patch>).every(key => patch[key] === contact[key])) return contact;
+        changed = true;
+        return { ...contact, ...patch };
+      });
+      return changed ? { contacts: { ...state.contacts, [zaloId]: contacts } } : state;
+    }),
 
   updateContact: (zaloId, contact) =>
     set((state) => {

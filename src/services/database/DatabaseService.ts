@@ -796,6 +796,46 @@ class DatabaseService {
         return conn().transaction(fn)();
     }
 
+    /** Background imports give up the SQLite write lock quickly, then retry outside the main thread slice. */
+    public backgroundHistoryTransaction<T>(fn: () => T): T {
+        const c = conn();
+        const previousTimeout = c.pragma('busy_timeout', { simple: true });
+        c.pragma('busy_timeout = 15');
+        try {
+            return c.transaction(fn).immediate();
+        } finally {
+            c.pragma(`busy_timeout = ${previousTimeout}`);
+        }
+    }
+
+    private static readonly telegramHistoryInsert = new WeakMap<BetterSqlite3.Database, BetterSqlite3.Statement>();
+
+    /** Insert history without updating an existing live, edited, or recalled row. */
+    public insertTelegramHistoryMessage(values: {
+        messageId: string; accountId: string; chatId: string; senderId: string;
+        content: string; type: string; timestamp: number; sent: boolean;
+        attachments: unknown[]; reactions: unknown; replyToId?: string; topicId?: string;
+    }): boolean {
+        const c = conn();
+        let statement = DatabaseService.telegramHistoryInsert.get(c);
+        if (!statement) {
+            statement = c.prepare(`
+                INSERT INTO messages
+                  (msg_id, owner_zalo_id, thread_id, thread_type, sender_id, content, msg_type, timestamp,
+                   is_sent, attachments, reactions, status, channel, reply_to_id, topic_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'telegram_user', ?, ?)
+                ON CONFLICT DO NOTHING
+            `);
+            DatabaseService.telegramHistoryInsert.set(c, statement);
+        }
+        return statement.run(
+            values.messageId, values.accountId, values.chatId, values.chatId.startsWith('-') ? 1 : 0,
+            values.senderId, values.content, values.type, values.timestamp, values.sent ? 1 : 0,
+            JSON.stringify(values.attachments), JSON.stringify(values.reactions),
+            values.sent ? 'sent' : 'received', values.replyToId || null, values.topicId || null,
+        ).changes > 0;
+    }
+
     /**
      * Groups the synchronous writes of a bulk loop (history import) into one transaction: one commit, one WAL append and one search
      * index segment for the whole group instead of one per statement. Returns the function that commits; call it BEFORE the next
@@ -4388,6 +4428,14 @@ class DatabaseService {
      *    storage (fb_cookie_<id>, encrypted) if there is no readable copy yet, then deleted; a removed account (accounts.is_active = 0) is just deleted.
      */
     private encryptStoredCredentials(): void {
+        const rows = this.query<{ zalo_id: string; cookies: string; channel: string | null }>(
+            `SELECT zalo_id, cookies, channel FROM accounts WHERE cookies IS NOT NULL AND cookies <> ''`,
+        );
+        const fbRows = this.query<{ id: string; facebook_id: string | null; cookie_encrypted: string }>(
+            `SELECT id, facebook_id, cookie_encrypted FROM fb_accounts WHERE cookie_encrypted IS NOT NULL AND cookie_encrypted <> ''`,
+        );
+        // A fresh workspace has nothing to migrate. Checking safeStorage can prompt for Keychain access on macOS.
+        if (rows.length === 0 && fbRows.length === 0) return;
         try {
             if (!safeStorage.isEncryptionAvailable()) return;
         } catch {
@@ -4396,9 +4444,6 @@ class DatabaseService {
         let encrypted = 0;
         let cleared = 0;
         try {
-            const rows = this.query<{ zalo_id: string; cookies: string; channel: string | null }>(
-                `SELECT zalo_id, cookies, channel FROM accounts WHERE cookies IS NOT NULL AND cookies <> ''`,
-            );
             for (const row of rows) {
                 if (row.channel === 'facebook') {
                     this.run(`UPDATE accounts SET cookies = '' WHERE zalo_id = ?`, [row.zalo_id]);
@@ -4415,9 +4460,6 @@ class DatabaseService {
             Logger.warn(`[DatabaseService] encryptStoredCredentials (accounts): ${err.message}`);
         }
         try {
-            const fbRows = this.query<{ id: string; facebook_id: string | null; cookie_encrypted: string }>(
-                `SELECT id, facebook_id, cookie_encrypted FROM fb_accounts WHERE cookie_encrypted IS NOT NULL AND cookie_encrypted <> ''`,
-            );
             if (fbRows.length) {
                 // Lazy require: SecureSettingsService import DatabaseService
                 const { secureGet, secureSet } = require('../secure/SecureSettingsService');
@@ -8234,6 +8276,51 @@ class DatabaseService {
         );
     }
 
+    public async getGroupMembersWithPhones(ownerZaloId: string, groupId: string) {
+        const sql = `SELECT m.member_id, m.display_name, m.avatar, m.role, m.username, m.updated_at,
+                            COALESCE(c.phone, '') AS phone
+                     FROM page_group_member m
+                     LEFT JOIN contacts c ON c.owner_zalo_id = m.owner_zalo_id AND c.contact_id = m.member_id
+                     WHERE m.owner_zalo_id = ? AND m.group_id = ?
+                     ORDER BY m.role DESC`;
+        const params = [ownerZaloId, groupId];
+        const connection = conn();
+        const dbPath = this.readDbPath();
+        const result = dbPath && await dbReads.run({ op: 'all', dbPath, sql, params });
+        type Row = ReturnType<DatabaseService['getGroupMembers']>[number] & { phone: string };
+        // A failed read must reach the caller so it can keep the previous list.
+        return (result ? result.value : connection.prepare(sql).all(...params)) as Row[];
+    }
+
+    /** Saves a bounded batch of Zalo group contacts without rewriting unchanged rows. */
+    public saveZaloGroupContacts(ownerZaloId: string, groups: Array<{
+        contactId: string; displayName?: string; avatarUrl?: string;
+    }>) {
+        if (!/^\d+$/.test(ownerZaloId) || !Array.isArray(groups) || groups.length > 50
+            || groups.some(group => !group || typeof group.contactId !== 'string' || !/^\d+$/.test(group.contactId)
+                || (group.displayName != null && typeof group.displayName !== 'string')
+                || (group.avatarUrl != null && typeof group.avatarUrl !== 'string'))) {
+            throw new Error(tr('Danh sách nhóm Zalo không hợp lệ'));
+        }
+        const connection = conn();
+        const stmt = connection.prepare(`
+            INSERT INTO contacts (owner_zalo_id, contact_id, display_name, avatar_url, phone, contact_type, is_friend, channel)
+            VALUES (@ownerZaloId, @contactId, COALESCE(NULLIF(@name, ''), @contactId), @avatar, '', 'group', 0, 'zalo')
+            ON CONFLICT(owner_zalo_id, contact_id) DO UPDATE SET
+                display_name = COALESCE(NULLIF(@name, ''), contacts.display_name),
+                avatar_url = COALESCE(NULLIF(@avatar, ''), contacts.avatar_url),
+                contact_type = 'group'
+            WHERE COALESCE(contacts.channel, 'zalo') = 'zalo'
+                AND (contacts.contact_type IS NOT 'group'
+                    OR (@name != '' AND contacts.display_name IS NOT @name)
+                    OR (@avatar != '' AND contacts.avatar_url IS NOT @avatar))
+            RETURNING contact_id AS contactId, display_name AS displayName, avatar_url AS avatarUrl, phone, gender, birthday`);
+        return connection.transaction(() => groups.flatMap(group => {
+            const changed = stmt.get({ ownerZaloId, contactId: group.contactId, name: group.displayName || '', avatar: group.avatarUrl || '' });
+            return changed ? [changed as { contactId: string; displayName: string; avatarUrl: string; phone: string; gender: number | null; birthday: string | null }] : [];
+        }))();
+    }
+
     /**
      * WHERE part of a conversation search by name, alias, phone or code (the conversation list, the search box, the employee REST
      * API, Public API): accent- and case-insensitive (deplao_fold: "Đ" = "d", uppercase Vietnamese letters too), word by word in any
@@ -8352,6 +8439,27 @@ class DatabaseService {
             tables.set(name, exists);
         }
         return exists;
+    }
+
+    /** One row per cached group, with counts computed on the indexed member table. */
+    public getGroupOverview(ownerZaloId: string): Promise<Array<{
+        contact_id: string; contact_type: string; display_name: string; avatar_url: string;
+        last_message_time: number; member_count: number;
+    }>> {
+        return this.runReadPlanAsync((function* (): ReadPlan<Array<{
+            contact_id: string; contact_type: string; display_name: string; avatar_url: string;
+            last_message_time: number; member_count: number;
+        }>> {
+            return yield readAll(`
+                SELECT c.contact_id, c.contact_type, c.display_name, c.avatar_url, c.last_message_time,
+                    (SELECT COUNT(*) FROM page_group_member m
+                     WHERE m.owner_zalo_id = c.owner_zalo_id AND m.group_id = c.contact_id
+                         AND m.member_id != '') AS member_count
+                FROM contacts c
+                WHERE c.owner_zalo_id = ? AND c.contact_type = 'group'
+                ORDER BY c.last_message_time DESC, c.contact_id
+            `, [ownerZaloId]);
+        })());
     }
 
     /** Get all group members of all groups of an account (bulk load) */

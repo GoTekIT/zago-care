@@ -2186,7 +2186,7 @@ export function telegramStickerFile(msg: any, realtime: Record<string, string> |
  */
 function TelegramVideoSticker({src, onError}: { src: string; onError: (event: React.SyntheticEvent<HTMLVideoElement>) => void }) {
     const boxRef = React.useRef<HTMLDivElement>(null);
-    const visible = useInView(boxRef, {rootMargin: '300px'});
+    const visible = useInView(boxRef);
     return (
         <div ref={boxRef} className="w-28 h-28">
             {visible && <ReleasingVideoSticker src={src} onError={onError}/>}
@@ -2207,11 +2207,17 @@ function ReleasingVideoSticker({src, onError}: { src: string; onError: (event: R
         <video
             ref={ref}
             autoPlay
-            loop
             muted
             playsInline
             aria-label={tr('Telegram animated sticker')}
             className="w-28 h-28 object-contain rounded-xl"
+            onPointerEnter={(event) => {
+                const video = event.currentTarget;
+                if (video.ended) {
+                    video.currentTime = 0;
+                    void video.play().catch(() => {});
+                }
+            }}
             onError={onError}
         />
     );

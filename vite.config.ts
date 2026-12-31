@@ -49,10 +49,7 @@ const config: UserConfig = {
         main: resolve(__dirname, 'index.html'),
       },
       output: {
-        // Tách vendor chunk để obfuscator không xử lý node_modules
-        manualChunks(id: string) {
-          if (id.includes('node_modules')) return 'vendor';
-        },
+        // Let Rollup keep dependencies of lazy panels out of the startup bundle.
         chunkFileNames: 'assets/[name]-[hash].js',
         entryFileNames: 'assets/index-[hash].js',
       },

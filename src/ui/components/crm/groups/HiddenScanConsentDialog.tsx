@@ -28,9 +28,9 @@ export function HiddenScanConsentDialog({ accountName, mode = 'ask', confirmLabe
   const who = accountName ? tr('tài khoản {{accountName}}', { accountName }) : tr('tài khoản đang quét');
   const points: Array<[string, string]> = [
     [tr('Gửi gì'), tr('Phiên đăng nhập Zalo (cookie + IMEI) của {{who}} và ID nhóm, gửi lên gotek.asia qua HTTPS.', { who })],
-    [tr('Vì sao'), tr('Cách quét nhóm ẩn thành viên chạy trên máy chủ để giữ kín, không nằm trong mã nguồn mở của app.')],
-    [tr('Máy chủ giữ gì'), tr('Chỉ dùng phiên này gọi Zalo lấy danh sách thành viên rồi trả về máy bạn, không lưu cookie. Nhật ký chỉ có ID tài khoản, ID nhóm, IP, thời gian.')],
-    [tr('Rủi ro'), tr('Ai có cookie có thể dùng tài khoản Zalo đó. Chỉ đồng ý nếu bạn tin Deplao.')],
+    [tr('Vì sao'), tr('GoTek dùng phiên để đọc danh sách nhóm và thành viên mà Zalo cấp cho tài khoản.')],
+    [tr('Máy chủ giữ gì'), tr('Dịch vụ dùng phiên cho yêu cầu hiện tại và trả danh sách về máy. Dịch vụ GoTek không lưu cookie vào dữ liệu ứng dụng.')],
+    [tr('Rủi ro'), tr('Ai có cookie có thể dùng tài khoản Zalo đó. Chỉ đồng ý nếu bạn tin GoTek.')],
   ];
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onAnswer(false); }} size="md">
@@ -56,7 +56,7 @@ export function HiddenScanConsentDialog({ accountName, mode = 'ask', confirmLabe
           ))}
         </dl>
         <p className="rounded-lg bg-muted px-3 py-2 text-xs leading-relaxed text-foreground/90">
-          {tr('Bạn có quyền không đồng ý: không quét nhóm ẩn, mọi tính năng khác vẫn dùng bình thường. Bật / tắt lúc nào cũng được ở CRM → Nhóm → Quét thành viên.')}
+          {tr('Bạn có thể từ chối gửi phiên. Đồng bộ nhóm trên máy vẫn sử dụng được. Bật hoặc tắt tại CRM → Nhóm → Quét thành viên.')}
         </p>
       </DialogBody>
       <DialogFooter>

@@ -9,7 +9,7 @@ import { useAppStore } from '@/store/app/appStore';
 import { useChatStore } from '@/store/chat/chatStore';
 import GroupAvatar from '../../common/avatars/GroupAvatar';
 import { groupAvatarSatisfied } from '@/lib/chat/conversations/groupAvatarLoader';
-import { isFacebook } from '@/lib/channels/channelHelper';
+import { isFacebook, isTelegramUser } from '@/lib/channels/channelHelper';
 
 function ConversationGroupAvatar({ accountId, groupId, avatarUrl, name, observer, channel }: {
   accountId: string;
@@ -31,7 +31,7 @@ function ConversationGroupAvatar({ accountId, groupId, avatarUrl, name, observer
     return () => observer.unobserve(el);
   }, [observer, needsData]);
 
-  const refetchPhoto = isFacebook(channel) ? () => {
+  const refetchPhoto = (isFacebook(channel) || isTelegramUser(channel)) ? () => {
     import('@/lib/contacts/avatarRetry')
       .then(({ handleAvatarError }) => handleAvatarError({ ownerId: accountId, contactId: groupId, channel }))
       .then(newUrl => { if (newUrl) useChatStore.getState().updateContact(accountId, { contact_id: groupId, avatar_url: newUrl }); })

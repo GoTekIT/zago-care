@@ -208,6 +208,9 @@ export const TELEGRAM_USER_CHANNEL_ROUTES: Readonly<Record<string, EmployeeChann
   'telegramUser:setDialogArchived': proxy(),
   'telegramUser:setDialogPin': proxy(),
   'telegramUser:getPinnedDialogs': proxy(), // pinned chats of the main list (read)
+  'telegramUser:bulkHistoryStatus': BOSS_ONLY,
+  'telegramUser:startBulkHistory': BOSS_ONLY,
+  'telegramUser:pauseBulkHistory': BOSS_ONLY,
   'telegramUser:refreshMessages': proxy(), // Boss runs the background sync (TopBar "Đồng bộ" / Sync), then replies right away
   // ── Groups / forum ────────────────────────────────────────────────────
   'telegramUser:getGroupInfo': proxy(),

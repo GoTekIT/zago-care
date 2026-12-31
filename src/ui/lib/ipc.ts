@@ -1,3 +1,4 @@
+import type { TelegramHistoryImportResponse, TelegramHistoryImportTarget } from '../../shared/telegram/telegramHistoryImport';
 // Typed wrappers quanh window.electronAPI
 // Used in React components instead of calling directly
 
@@ -639,7 +640,7 @@ declare global {
         /** Messages after a timestamp, oldest first (scrolling down a window that does not reach the newest message) */
         getMessagesAfter: (params: { zaloId: string; threadId: string; after: number; limit?: number }) => Promise<{ success: boolean; error?: string; messages?: any[] }>;
         getContacts: (zaloId: string) => Promise<any>;
-        getContactsFiltered: (params: { zaloId: string; channel?: string; search?: string; othersOnly?: boolean; excludeOthers?: boolean; unreadOnly?: boolean; unrepliedOnly?: boolean; fromTs?: number; toTs?: number; contactIds?: string[]; limit?: number; offset?: number }) => Promise<{ success: boolean; contacts: any[] }>;
+        getContactsFiltered: (params: { zaloId: string; channel?: string; search?: string; othersOnly?: boolean; excludeOthers?: boolean; unreadOnly?: boolean; unrepliedOnly?: boolean; fromTs?: number; toTs?: number; contactIds?: string[]; limit?: number; offset?: number }) => Promise<{ success: boolean; contacts?: any[]; error?: string }>;
         /** Workflow contact picker: accent-insensitive search + type filter + paging in the main process */
         searchContactsForPicker: (params: { zaloId: string; search?: string; type?: 'user' | 'group' | 'all'; limit?: number; offset?: number; ids?: string[] }) => Promise<{
           success: boolean;
@@ -692,9 +693,14 @@ declare global {
         deleteConversation: (params: { zaloId: string; contactId: string }) => Promise<{ success: boolean; error?: string }>;
         getLinks: (params: { zaloId: string; threadId: string; limit?: number; offset?: number }) => Promise<{ success: boolean; links: any[] }>;
         saveLink: (params: any) => Promise<{ success: boolean }>;
-        getGroupMembers: (params: { zaloId: string; groupId: string }) => Promise<{ success: boolean; members: Array<{ member_id: string; display_name: string; avatar: string; role: number; username?: string; updated_at: number }> }>;
+        getGroupMembers: (params: { zaloId: string; groupId: string; includePhones?: boolean }) => Promise<{ success: boolean; includesPhones?: boolean; members: Array<{ member_id: string; display_name: string; avatar: string; role: number; username?: string; updated_at: number; phone?: string }> }>;
+        saveZaloGroupContacts: (params: { zaloId: string; groups: Array<{ contactId: string; displayName?: string; avatarUrl?: string }> }) => Promise<{ success: boolean; error?: string }>;
         /** One page of group members + the total (filtered by `query`, accent-insensitive); `ownerRole` = the channel's group owner role. */
         getGroupMembersPage: (params: { zaloId: string; groupId: string; query?: string; limit?: number; offset?: number; ownerRole?: number; namedOnly?: boolean }) => Promise<{ success: boolean; members: Array<{ member_id: string; display_name: string; avatar: string; role: number; username?: string; updated_at: number }>; total: number; error?: string }>;
+        getGroupOverview: (params: { zaloId: string }) => Promise<{ success: boolean; items?: Array<{
+          contact_id: string; contact_type: string; display_name: string; avatar_url: string;
+          last_message_time: number; member_count: number;
+        }>; error?: string }>;
         getAllGroupMembers: (params: { zaloId: string }) => Promise<{ success: boolean; rows: Array<{ group_id: string; member_id: string; display_name: string; avatar: string; role: number; updated_at: number }> }>;
         saveGroupMembers: (params: { zaloId: string; groupId: string; members: Array<{ memberId: string; displayName: string; avatar: string; role: number }> }) => Promise<{ success: boolean }>;
         upsertGroupMember: (params: { zaloId: string; groupId: string; member: { memberId: string; displayName: string; avatar: string; role: number } }) => Promise<{ success: boolean }>;
@@ -1395,10 +1401,14 @@ declare global {
         sendMessage:    (params: { accountId: string; chatId: string; text: string; mentions?: Array<{ uid: string; pos: number; len: number }> }) => Promise<{ success: boolean; messageId?: string; error?: string }>;
         isConnected:    (accountId: string) => Promise<{ success: boolean; connected: boolean; error?: string }>;
         getActive:      () => Promise<{ success: boolean; listeners: any[]; error?: string }>;
+        bulkHistoryStatus: (params: TelegramHistoryImportTarget) => Promise<TelegramHistoryImportResponse>;
+        startBulkHistory: (params: TelegramHistoryImportTarget) => Promise<TelegramHistoryImportResponse>;
+        pauseBulkHistory: (params: TelegramHistoryImportTarget) => Promise<TelegramHistoryImportResponse>;
         refreshMessages:(params: { accountId: string }) => Promise<{ success: boolean; inserted?: number; pending?: boolean; error?: string }>;
         fetchSelfAvatar:(accountId: string) => Promise<{ success: boolean; avatarUrl?: string; error?: string }>;
-        /** Avatars of 1:1 chats on screen without one: new avatar URLs by chat id; retry = account not connected yet. */
-        hydrateAvatars: (params: { accountId: string; chatIds: string[] }) => Promise<{ success: boolean; avatars?: Record<string, string>; retry?: boolean; error?: string }>;
+        refreshContactAvatar: (params: { accountId: string; chatId: string }) => Promise<{ success: boolean; avatarUrl?: string; error?: string }>;
+        /** On-screen Telegram thumbnails; retry indicates a temporarily unavailable account. */
+        hydrateAvatars: (params: { accountId: string; chatIds: string[] }) => Promise<{ success: boolean; avatars?: Record<string, string>; retry?: boolean; retryChatIds?: string[]; error?: string }>;
         // Message operations
         editMessage:    (params: { accountId: string; chatId: string; messageId: string; text: string }) => Promise<{ success: boolean; error?: string }>;
         deleteMessages: (params: { accountId: string; chatId: string; messageIds: string[] }) => Promise<{ success: boolean; error?: string }>;
@@ -1814,6 +1824,13 @@ export const ipc = {
     routingGet:         () => Promise<any>;
     routingSave:        (patch: any) => Promise<any>;
     healthSnapshot:     () => Promise<any>;
+  } | undefined,
+  env: (window.electronAPI as any)?.env as {
+    checkStatus:              () => Promise<{ success: boolean; status?: any; error?: string }>;
+    acceptTerms:              (opts?: { dismissForCurrentVersion?: boolean }) => Promise<{ success: boolean; termsVersion?: string; error?: string }>;
+    dismissSetup:             () => Promise<{ success: boolean; error?: string }>;
+    installNode:              () => Promise<{ success: boolean; needsManualFinish?: boolean; message?: string; error?: string; status?: any }>;
+    openOfficialNodeDownload: () => Promise<{ success: boolean; error?: string }>;
   } | undefined,
   lark: window.electronAPI?.lark,
   arch: window.electronAPI?.arch,

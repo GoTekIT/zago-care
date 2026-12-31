@@ -377,7 +377,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getLinks: (params: any) => ipcRenderer.invoke('db:getLinks', params),
     saveLink: (params: any) => ipcRenderer.invoke('db:saveLink', params),
     getGroupMembers: (params: any) => ipcRenderer.invoke('db:getGroupMembers', params),
+    saveZaloGroupContacts: (params: any) => ipcRenderer.invoke('db:saveZaloGroupContacts', params),
     getGroupMembersPage: (params: any) => ipcRenderer.invoke('db:getGroupMembersPage', params),
+    getGroupOverview: (params: { zaloId: string }) => ipcRenderer.invoke('db:getGroupOverview', params),
     getAllGroupMembers: (params: any) => ipcRenderer.invoke('db:getAllGroupMembers', params),
     saveGroupMembers: (params: any) => ipcRenderer.invoke('db:saveGroupMembers', params),
     upsertGroupMember: (params: any) => ipcRenderer.invoke('db:upsertGroupMember', params),
@@ -1051,6 +1053,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     refreshReactions: (params: { accountId: string; chatId: string; messageIds: string[] }) => ipcRenderer.invoke('telegramUser:refreshReactions', params),
     isConnected:    (accountId: string) => ipcRenderer.invoke('telegramUser:isConnected', accountId),
     getActive:      () => ipcRenderer.invoke('telegramUser:getActive'),
+    bulkHistoryStatus: (params: { accountId: string; chatId?: string }) => ipcRenderer.invoke('telegramUser:bulkHistoryStatus', params),
+    startBulkHistory: (params: { accountId: string; chatId?: string }) => ipcRenderer.invoke('telegramUser:startBulkHistory', params),
+    pauseBulkHistory: (params: { accountId: string; chatId?: string }) => ipcRenderer.invoke('telegramUser:pauseBulkHistory', params),
     refreshMessages:(params: { accountId: string }) => ipcRenderer.invoke('telegramUser:refreshMessages', params),
     fetchSelfAvatar:(accountId: string) => ipcRenderer.invoke('telegramUser:fetchSelfAvatar', accountId),
     refreshContactAvatar:(params: { accountId: string; chatId: string }) => ipcRenderer.invoke('telegramUser:refreshContactAvatar', params),
@@ -1431,6 +1436,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       'ops:slaEscalation',
       'ops:aiAutoReplySent',
       'ops:fanpageCommentProcessed',
+      // ─── Environment & Terms Setup v2.2.6 ────────────────────────
+      'env:setupProgress',
       // ─── Cloudflare ──────────────────────────────────────────────
       ...CLOUD_EVENT_CHANNELS,
     ];
@@ -1465,6 +1472,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     routingGet:          () => ipcRenderer.invoke('ops:routingGet'),
     routingSave:         (patch: any) => ipcRenderer.invoke('ops:routingSave', patch),
     healthSnapshot:      () => ipcRenderer.invoke('ops:healthSnapshot'),
+  },
+
+  // ─── Terms Agreement & Guided Environment Setup v2.2.6 ────────────────────
+  env: {
+    checkStatus:              () => ipcRenderer.invoke('env:checkStatus'),
+    acceptTerms:              (opts?: { dismissForCurrentVersion?: boolean }) => ipcRenderer.invoke('env:acceptTerms', opts),
+    dismissSetup:             () => ipcRenderer.invoke('env:dismissSetup'),
+    installNode:              () => ipcRenderer.invoke('env:installNode'),
+    openOfficialNodeDownload: () => ipcRenderer.invoke('env:openOfficialNodeDownload'),
   },
 
   // ─── Proxy ───────────────────────────────────────────────────────────────

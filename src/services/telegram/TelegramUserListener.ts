@@ -14,6 +14,11 @@ import { NewMessage, NewMessageEvent, Raw } from 'telegram/events';
 import { getPeerId } from 'telegram/Utils';
 import * as path from 'path';
 import * as fs from 'fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { randomUUID } from 'node:crypto';
+import type { TelegramHistoryImportResponse, TelegramHistoryImportTarget } from '../../shared/telegram/telegramHistoryImport';
+import { TelegramHistorySession } from './messages/TelegramHistorySession';
+import { HISTORY_PAGE_SIZE, importTelegramHistory, type HistoryCursor, type StoredTelegramHistoryImport } from './messages/telegramHistoryImport';
 import Logger from '../../utils/Logger';
 import DatabaseService from '../database/DatabaseService';
 import { TELEGRAM_TOP_MESSAGE_ID_SQL, telegramTopMessageIdParams } from '../database/telegramTopMessage';
@@ -25,6 +30,7 @@ import { onSystemPower } from '../../utils/startup/systemIdle';
 import EventBroadcaster from '../event/EventBroadcaster';
 import FileStorageService from '../file/FileStorageService';
 import { writeMediaFile } from '../file/writeMediaFile';
+import { freeDiskBytes } from '../cloudflare/media/util';
 import { shouldFetchAvatar, markAvatarFetched, markAvatarSuccess, resetAvatarCache } from '../../utils/telegram/avatarFetchCache';
 import type { TelegramPeerType } from '../../models/telegram/telegram';
 import { getTelegramMessagePreview } from './messages/TelegramMessagePreview';
@@ -4104,7 +4110,7 @@ async function connectListenerNow(listener: ActiveListener): Promise<void> {
   clearHealthCheck(listener);
   stopChannelPoller(listener);
 
-  const stringSession = new StringSession(account.stringSession);
+  const stringSession = new TelegramHistorySession(account.stringSession);
   const client = new TelegramClient(stringSession, API_ID, API_HASH, {
     connectionRetries: 5,
   });
@@ -6079,9 +6085,9 @@ async function fetchNewContactAvatar(
       return;
     }
 
-    // Check cache: tried recently, or out of attempts
+    // Hold off duplicate realtime requests; use the longer cache only for a confirmed missing photo.
     if (!shouldFetchAvatar(accountId, chatId)) return;
-    markAvatarFetched(accountId, chatId);
+    markAvatarFetched(accountId, chatId, 20_000);
 
     // Download avatar
     let avatarUrl = '';
@@ -6104,7 +6110,7 @@ async function fetchNewContactAvatar(
       `, [avatarUrl, accountId, chatId]);
 
       markAvatarSuccess(accountId, chatId); // Reset cache on success
-      EventBroadcaster.emit('db:unreadChanged', { zaloId: accountId, source: 'telegram_avatar' });
+      EventBroadcaster.emit('db:contactProfileUpdated', { zaloId: accountId, contactId: chatId, avatarUrl });
     }
 
     // Fetch extra contact info (username, phone) if it is a user
@@ -7155,60 +7161,6 @@ async function fetchMissedMessages(accountId: string, client: TelegramClient): P
 }
 
 /**
- * Fetch avatars for all contacts in the dialogs
- */
-async function fetchContactAvatars(accountId: string, client: TelegramClient, dialogs: any[]): Promise<void> {
-  const db = DatabaseService.getInstance();
-  if (!db) return;
-
-  for (const dialog of dialogs) {
-    const chatId = getCanonicalChatId(dialog.id);
-    if (!chatId) continue;
-
-    try {
-      // Check whether it already has an avatar
-      const existing = db.queryOne<any>(
-        `SELECT avatar_url FROM contacts WHERE owner_zalo_id = ? AND contact_id = ? AND channel = 'telegram_user'`,
-        [accountId, chatId]
-      );
-      if (existing?.avatar_url) continue; // Already has an avatar
-
-      // Get the entity info from the dialog
-      const entity = dialog.entity;
-      if (!entity) continue;
-
-      let avatarUrl = '';
-
-      // Try download avatar photo
-      try {
-        const photo = await downloadProfilePhotoQueued(accountId, client, entity, `chat:${chatId}`, false, { threadId: chatId });
-        if (photo && photo.length > 0) {
-          // Save the avatar to a file and get its URL
-          const avatarPath = `telegram_avatar_${chatId}_${Date.now()}.jpg`;
-          const savedPath = await saveAvatarToDisk(Buffer.from(photo), avatarPath);
-          if (savedPath) {
-            const normalized = savedPath.replace(/\\/g, '/');
-            avatarUrl = 'local-media://' + (normalized.startsWith('/') ? normalized : '/' + normalized);
-          }
-        }
-      } catch {}
-
-      if (avatarUrl) {
-        db.run(`
-          UPDATE contacts SET avatar_url = ?
-          WHERE owner_zalo_id = ? AND contact_id = ? AND channel = 'telegram_user'
-        `, [avatarUrl, accountId, chatId]);
-      }
-    } catch (err: any) {
-      // Silent fail cho avatar
-    }
-  }
-
-  // Broadcast so the UI refreshes avatars
-  EventBroadcaster.emit('db:unreadChanged', { zaloId: accountId });
-}
-
-/**
  * Save the avatar buffer to disk, using the same base dir as FileStorageService
  */
 async function saveAvatarToDisk(buffer: Buffer, filename: string): Promise<string | null> {
@@ -7230,14 +7182,16 @@ async function saveAvatarToDisk(buffer: Buffer, filename: string): Promise<strin
  * Re-download avatar for a specific Telegram contact (user/group/channel).
  */
 export async function refreshContactAvatar(accountId: string, chatId: string): Promise<{ success: boolean; avatarUrl?: string; error?: string }> {
+  if (!/^-?\d{1,20}$/.test(chatId)) return { success: false, error: 'Invalid Telegram chat ID' };
   const conn = ensureConnected(accountId);
   if ('error' in conn) return { success: false, error: conn.error };
   try {
     const entity = await resolvePeerEntity(accountId, conn.client, chatId);
     if (!entity) return { success: false, error: 'Entity not found' };
-    const photo = await downloadProfilePhotoQueued(accountId, conn.client, entity, `refresh:${chatId}`, false, {
+    const photo = await downloadProfilePhotoQueued(accountId, conn.client, entity, `chat:${chatId}`, false, {
       threadId: chatId, urgency: 'visible',
     });
+    if (!isCurrentTelegramClient(accountId, conn.client)) return { success: false, error: 'Telegram connection changed' };
     if (!photo || photo.length === 0) return { success: false, error: 'No photo available' };
     const avatarPath = `telegram_avatar_${chatId}_${Date.now()}.jpg`;
     const savedPath = await saveAvatarToDisk(Buffer.from(photo), avatarPath);
@@ -7247,80 +7201,109 @@ export async function refreshContactAvatar(accountId: string, chatId: string): P
     const db = DatabaseService.getInstance();
     db?.run(`UPDATE contacts SET avatar_url = ? WHERE owner_zalo_id = ? AND contact_id = ? AND channel = 'telegram_user'`, [avatarUrl, accountId, chatId]);
     resetAvatarCache(accountId, chatId);
-    EventBroadcaster.emit('db:unreadChanged', { zaloId: accountId, source: 'telegram_avatar_refresh' });
+    EventBroadcaster.emit('db:contactProfileUpdated', { zaloId: accountId, contactId: chatId, avatarUrl });
     return { success: true, avatarUrl };
   } catch (err: any) {
     return { success: false, error: err.message };
   }
 }
 
-/** 1:1 chats resolved per call (one users.GetUsers request). */
-const AVATAR_HYDRATE_MAX = 30;
+const AVATAR_HYDRATE_MAX = 12;
 
-/**
- * Avatars of the 1:1 chats the conversation list shows without one (a newly added account: the dialog sync downloads no avatars,
- * see fetchMissedMessages). The users are resolved in ONE users.GetUsers call with the access hashes of the peer registry, then each
- * small photo goes through the account's download queue, one at a time. Users without a photo or tried recently are skipped
- * (avatarFetchCache). Returns the new avatar URLs; `retry` = the account is not connected yet.
- */
+/** Look up only visible 1:1 chats and download thumbnails through the existing per-account media queue. */
 export async function hydrateUserAvatars(
   accountId: string,
   chatIds: string[],
-): Promise<{ success: boolean; avatars?: Record<string, string>; retry?: boolean; error?: string }> {
+): Promise<{ success: boolean; avatars?: Record<string, string>; retry?: boolean; retryChatIds?: string[]; error?: string }> {
   const conn = ensureConnected(accountId);
   if ('error' in conn) return { success: false, error: conn.error, retry: true };
   const db = DatabaseService.getInstance();
-  if (!db) return { success: false, error: 'DB not ready' };
-  const wanted = Array.from(new Set((chatIds || []).map(id => String(id ?? '').trim())))
-    .filter(id => /^\d+$/.test(id) && id !== accountId) // users only (groups / channels: getGroupInfo); not Saved Messages
+  if (!db) return { success: false, error: 'DB not ready', retry: true };
+  const wanted = [...new Set(chatIds)]
+    .filter(id => typeof id === 'string' && /^\d{1,20}$/.test(id) && id !== accountId)
     .slice(0, AVATAR_HYDRATE_MAX);
-  const todo = wanted.filter((id) => {
-    const row = db.queryOne<any>(
-      `SELECT avatar_url FROM contacts WHERE owner_zalo_id = ? AND contact_id = ? AND channel = 'telegram_user'`,
-      [accountId, id],
-    );
-    return !!row && !row.avatar_url && shouldFetchAvatar(accountId, id);
-  });
-  if (todo.length === 0) return { success: true, avatars: {} };
-  for (const id of todo) markAvatarFetched(accountId, id);
-
-  const { Api } = require('telegram');
-  const inputs: any[] = [];
-  for (const id of todo) {
-    const accessHash = String(db.getTelegramPeer(accountId, id)?.access_hash || '');
-    if (accessHash) inputs.push(new Api.InputUser({ userId: BigInt(id), accessHash: BigInt(accessHash) }));
-  }
-  if (inputs.length === 0) return { success: true, avatars: {} };
-  let users: any[] = [];
-  try {
-    users = await conn.client.invoke(new Api.users.GetUsers({ id: inputs }));
-  } catch (err: any) {
-    return { success: false, error: err?.message || String(err) };
-  }
-
   const avatars: Record<string, string> = {};
-  for (const user of users || []) {
-    const id = user?.id != null ? String(user.id) : '';
-    if (!id || user.className !== 'User') continue;
-    cacheTelegramPeer(accountId, id, user);
-    if (user.photo?.className !== 'UserProfilePhoto') continue; // no photo: not asked again for a day (avatarFetchCache)
-    try {
-      const photo = await downloadProfilePhotoQueued(accountId, conn.client, user, `chat:${id}`, false, { urgency: 'visible' });
-      if (!photo || photo.length === 0) continue;
-      const savedPath = await saveAvatarToDisk(Buffer.from(photo), `telegram_avatar_${id}_${Date.now()}.jpg`);
-      if (!savedPath) continue;
-      const normalized = savedPath.replace(/\\/g, '/');
-      const avatarUrl = 'local-media://' + (normalized.startsWith('/') ? normalized : '/' + normalized);
-      db.run(
-        `UPDATE contacts SET avatar_url = ?
-         WHERE owner_zalo_id = ? AND contact_id = ? AND channel = 'telegram_user' AND (avatar_url IS NULL OR avatar_url = '')`,
-        [avatarUrl, accountId, id],
-      );
-      markAvatarSuccess(accountId, id);
-      avatars[id] = avatarUrl;
-    } catch { /* one avatar failing does not stop the others */ }
+  const retryChatIds = new Set<string>();
+  const { Api } = require('telegram');
+  const knownUsers: Array<{ id: string; input: any }> = [];
+  const legacyUsers: typeof knownUsers = [];
+
+  for (const id of wanted) {
+    const row = db.getContactById(accountId, id);
+    if (row?.channel !== 'telegram_user') {
+      // The conversation may have appeared in the renderer before its DB row.
+      if (!row) retryChatIds.add(id);
+      continue;
+    }
+    if (row.avatar_url) {
+      avatars[id] = row.avatar_url;
+      continue;
+    }
+    if (!shouldFetchAvatar(accountId, id)) continue;
+    const hash = String(db.getTelegramPeer(accountId, id)?.access_hash ?? '');
+    const hasHash = /^-?\d+$/.test(hash) && hash !== '0';
+    const input = new Api.InputUser({ userId: BigInt(id), accessHash: hasHash ? BigInt(hash) : 0n });
+    // Telegram can resolve contacts without a saved access hash. Keep that
+    // lookup independent so a legacy peer cannot fail the known-user batch.
+    (hasHash ? knownUsers : legacyUsers).push({ id, input });
   }
-  return { success: true, avatars };
+
+  const updated: Array<{ contactId: string; avatarUrl: string }> = [];
+  for (const batch of [knownUsers, legacyUsers]) {
+    if (!batch.length) continue;
+    for (const { id } of batch) retryChatIds.add(id);
+    if (!isCurrentTelegramClient(accountId, conn.client)) continue;
+    let users: any[];
+    try {
+      users = await conn.client.invoke(new Api.users.GetUsers({ id: batch.map(({ input }) => input) }));
+    } catch {
+      continue;
+    }
+    const batchIds = new Set(batch.map(({ id }) => id));
+    for (const user of users) {
+      const id = String(user?.id ?? '');
+      if (!batchIds.has(id) || user.className !== 'User') continue;
+      if (!isCurrentTelegramClient(accountId, conn.client)) break;
+      cacheTelegramPeer(accountId, id, user);
+      if (user.photo?.className !== 'UserProfilePhoto') {
+        if (!user.min) {
+          markAvatarFetched(accountId, id);
+          retryChatIds.delete(id);
+        }
+        continue;
+      }
+      try {
+        const photo = await downloadProfilePhotoQueued(accountId, conn.client, user, `chat:${id}`, false, {
+          threadId: id, urgency: 'visible',
+        });
+        if (!photo?.length || !isCurrentTelegramClient(accountId, conn.client)) continue;
+        const current = db.getContactById(accountId, id);
+        if (current?.channel !== 'telegram_user') continue;
+        if (current.avatar_url) {
+          avatars[id] = current.avatar_url;
+          retryChatIds.delete(id);
+          continue;
+        }
+        const savedPath = await saveAvatarToDisk(Buffer.from(photo), `telegram_avatar_${id}_${Date.now()}.jpg`);
+        if (!savedPath || !isCurrentTelegramClient(accountId, conn.client)) continue;
+        const normalized = savedPath.replace(/\\/g, '/');
+        const avatarUrl = 'local-media://' + (normalized.startsWith('/') ? normalized : '/' + normalized);
+        db.run(
+          `UPDATE contacts SET avatar_url = ?
+           WHERE owner_zalo_id = ? AND contact_id = ? AND channel = 'telegram_user' AND COALESCE(avatar_url, '') = ''`,
+          [avatarUrl, accountId, id],
+        );
+        const stored = db.getContactById(accountId, id)?.avatar_url;
+        if (!stored) continue;
+        markAvatarSuccess(accountId, id);
+        avatars[id] = stored;
+        retryChatIds.delete(id);
+        if (stored === avatarUrl) updated.push({ contactId: id, avatarUrl });
+      } catch { /* Retry only the affected contact. */ }
+    }
+  }
+  if (updated.length) EventBroadcaster.emit('db:contactProfileUpdated', { zaloId: accountId, contacts: updated });
+  return { success: true, avatars, retryChatIds: [...retryChatIds] };
 }
 
 /** Cache for bot commands: `${accountId}_${botId}` → { commands, fetchedAt } */
@@ -8785,6 +8768,289 @@ export async function getMessages(
     return { success: false, error: err.message };
   } finally {
     endBatch?.();
+  }
+}
+
+const BULK_HISTORY_PAGE_DELAY_MS = 1_000;
+const BULK_HISTORY_MIN_DISK_BYTES = 1024 ** 3;
+
+type BulkTelegramHistory = {
+  key: string;
+  dbPath: string;
+  controller: AbortController;
+  status: StoredTelegramHistoryImport;
+};
+
+let activeBulkTelegramHistory: BulkTelegramHistory | undefined;
+let latestPausedBulkHistory: Pick<BulkTelegramHistory, 'key' | 'dbPath' | 'status'> | undefined;
+
+const bulkHistoryKey = ({ accountId, chatId }: TelegramHistoryImportTarget) =>
+  `telegram_history:v1:${accountId}:${chatId || 'account'}`;
+
+function readHistoryImportValue<T>(db: DatabaseService, key: string): T | undefined {
+  const raw = db.getSetting(key);
+  return raw ? JSON.parse(raw) as T : undefined;
+}
+
+export function getBulkHistoryStatus(target: TelegramHistoryImportTarget): TelegramHistoryImportResponse {
+  const db = DatabaseService.getInstance();
+  const key = bulkHistoryKey(target);
+  const dbPath = db.getDbPath();
+  if (activeBulkTelegramHistory?.key === key && activeBulkTelegramHistory.dbPath === dbPath) {
+    return { success: true, status: activeBulkTelegramHistory.status };
+  }
+  const status = latestPausedBulkHistory?.key === key && latestPausedBulkHistory.dbPath === dbPath
+    ? latestPausedBulkHistory.status : readHistoryImportValue<StoredTelegramHistoryImport>(db, key);
+  return { success: true, status: status?.state === 'running' ? { ...status, state: 'paused' } : status };
+}
+
+export function pauseBulkHistory(target: TelegramHistoryImportTarget): TelegramHistoryImportResponse {
+  const active = activeBulkTelegramHistory;
+  if (active?.key === bulkHistoryKey(target) && active.dbPath === DatabaseService.getInstance().getDbPath()) {
+    active.controller.abort();
+  }
+  return getBulkHistoryStatus(target);
+}
+
+export function startBulkHistory(target: TelegramHistoryImportTarget): TelegramHistoryImportResponse {
+  const db = DatabaseService.getInstance();
+  const key = bulkHistoryKey(target);
+  const dbPath = db.getDbPath();
+  if (activeBulkTelegramHistory) {
+    return activeBulkTelegramHistory.key === key && activeBulkTelegramHistory.dbPath === dbPath
+      ? getBulkHistoryStatus(target)
+      : { success: false, error: tr('Máy này đang tải một lượt lịch sử Telegram. Hãy tạm dừng lượt đó trước.') };
+  }
+  const conn = ensureConnected(target.accountId);
+  if ('error' in conn) return { success: false, error: conn.error };
+  const stored = readHistoryImportValue<StoredTelegramHistoryImport>(db, key);
+  const status: StoredTelegramHistoryImport = {
+    ...(stored && stored.state !== 'completed'
+      ? stored
+      : { runId: randomUUID(), read: 0, inserted: 0, completedChats: 0, unavailableChats: 0 }),
+    state: 'running',
+    error: undefined,
+  };
+  db.backgroundHistoryTransaction(() => db.setSetting(key, JSON.stringify(status)));
+  const task: BulkTelegramHistory = { key, dbPath, controller: new AbortController(), status };
+  activeBulkTelegramHistory = task;
+  latestPausedBulkHistory = undefined;
+  setImmediate(() => { void runBulkTelegramHistory(db, target, conn.client, task); });
+  return { success: true, status };
+}
+
+async function runBulkTelegramHistory(
+  db: DatabaseService,
+  target: TelegramHistoryImportTarget,
+  client: TelegramClient,
+  task: BulkTelegramHistory,
+): Promise<void> {
+  const { accountId } = target;
+  const { signal } = task.controller;
+  const sleep = (ms: number) => delay(ms, undefined, { signal, ref: false });
+  const assertCurrent = () => {
+    signal.throwIfAborted();
+    if (db.getDbPath() !== task.dbPath) throw new Error(tr('Đã đổi không gian làm việc. Hãy mở lại để tiếp tục đồng bộ.'));
+    if (!isCurrentTelegramClient(accountId, client) || !client.connected) {
+      throw new Error(tr('Telegram mất kết nối. Hãy kết nối lại để tiếp tục từ lô đã lưu.'));
+    }
+  };
+  let nextDiskCheck = 0;
+  const ready = async () => {
+    assertCurrent();
+    while (db.isBulkSyncActive() || isAccountLockHeld(syncingAccounts, accountId)
+      || isAccountLockHeld(recoveringUpdateAccounts, accountId)) {
+      await sleep(1_000);
+      assertCurrent();
+    }
+    if (Date.now() >= nextDiskCheck) {
+      const free = await freeDiskBytes(path.dirname(task.dbPath));
+      if (free !== null && free < BULK_HISTORY_MIN_DISK_BYTES) {
+        throw new Error(tr('Ổ lưu dữ liệu còn dưới 1 GB. Hãy giải phóng dung lượng rồi tiếp tục.'));
+      }
+      nextDiskCheck = Date.now() + 15_000;
+    }
+    assertCurrent();
+  };
+
+  const updateStatus = (status: StoredTelegramHistoryImport, write?: () => void) => {
+    db.backgroundHistoryTransaction(() => {
+      write?.();
+      db.setSetting(task.key, JSON.stringify(status));
+    });
+    task.status = status;
+  };
+  const retryWrite = async (write: () => void) => {
+    for (let attempt = 0; ; attempt++) {
+      assertCurrent();
+      try {
+        write();
+        return;
+      } catch (err: any) {
+        if (!/^SQLITE_(BUSY|LOCKED)/.test(String(err?.code || '')) || attempt >= 6) throw err;
+        await sleep(50 * 2 ** attempt);
+      }
+    }
+  };
+  const waitForRateLimit = async () => {
+    const waitMs = (task.status.resumeAfter || 0) - Date.now();
+    if (waitMs > 0) await sleep(waitMs);
+    assertCurrent();
+  };
+  const fetchPage = async (peer: any, offsetId: number) => {
+    for (let attempt = 0; ; attempt++) {
+      await waitForRateLimit();
+      try {
+        const page = await client.getMessages(peer, { limit: HISTORY_PAGE_SIZE, offsetId });
+        assertCurrent();
+        return page;
+      } catch (err: any) {
+        assertCurrent();
+        const message = String(err?.errorMessage || err?.message || '');
+        if (/FLOOD_WAIT|FLOOD_PREMIUM_WAIT/i.test(message)) {
+          const waitMs = Number(err?.seconds) > 0 ? Number(err.seconds) * 1_000 : getFloodWaitMs(err);
+          await retryWrite(() => updateStatus({ ...task.status, resumeAfter: Date.now() + waitMs }));
+        } else {
+          if (attempt >= 4 || !/TIMEOUT|ETIMEDOUT|ECONNRESET|NETWORK/i.test(message)) throw err;
+          await sleep(1_000 * 2 ** attempt);
+        }
+      }
+    }
+  };
+
+  let nextContactRefresh = 0;
+  const notifyHistoryChanged = (chatId: string) => {
+    const now = Date.now();
+    if (now < nextContactRefresh && focusedTelegramChat(accountId) !== chatId) return;
+    nextContactRefresh = now + 5_000;
+    noteTelegramHistoryInsert(accountId, chatId);
+  };
+  const importChat = async (chatId: string, dialog?: any, folder?: number) => {
+    const progressKey = `${task.key}:chat:${chatId}`;
+    const previous = readHistoryImportValue<HistoryCursor & { runId: string }>(db, progressKey);
+    const cursor = previous?.runId === task.status.runId ? previous : { offset: 0, done: false };
+    if (cursor.done) return;
+    await ready();
+    const peer = dialog?.inputEntity || (chatId === accountId ? 'me' : await resolveInputPeer(accountId, client, chatId));
+    const peerType = dialog?.entity ? getTelegramPeerType(dialog.entity)
+      : db.getTelegramPeer(accountId, chatId)?.peer_type as TelegramPeerType | undefined;
+
+    if (dialog) {
+      await retryWrite(() => db.backgroundHistoryTransaction(() => {
+        if (dialog.entity) cacheTelegramPeer(accountId, chatId, dialog.entity);
+        persistTelegramDialogState(accountId, chatId, dialog, dialog.entity, undefined, false, folder === 1 ? 1 : undefined);
+      }));
+    }
+    let firstWrite = true;
+    let changed = false;
+    let slowWrite = false;
+    try {
+      await importTelegramHistory({
+        cursor,
+        ready,
+        fetchPage: offset => fetchPage(peer, offset),
+        saveBatch: async (batch: readonly any[], next, scanned) => {
+          await retryWrite(() => {
+            const writeStarted = performance.now();
+            let inserted = 0;
+            const status: StoredTelegramHistoryImport = {
+              ...task.status, activeChatId: chatId, resumeAfter: undefined,
+              read: task.status.read + scanned,
+              completedChats: task.status.completedChats + Number(next.done),
+            };
+            db.backgroundHistoryTransaction(() => {
+              for (const message of batch) {
+                const data = normalizeTelegramMessageMedia(message, peerType);
+                if ((!data.content && data.msgType === 'text') || (!data.content && message.className === 'MessageService')) continue;
+                const timestamp = Number(message.date) * 1_000;
+                if (!Number.isSafeInteger(timestamp) || timestamp <= 0) continue;
+                const isInserted = db.insertTelegramHistoryMessage({
+                  messageId: String(message.id),
+                  accountId, chatId,
+                  senderId: String(message.senderId?.valueOf() || ''),
+                  content: data.content, type: data.msgType, attachments: data.attachments,
+                  timestamp,
+                  sent: isOwnTelegramMessage(message, accountId, chatId),
+                  reactions: normalizeTelegramReactions(message.reactions, accountId),
+                  replyToId: getTelegramReplyToMessageId(message), topicId: getForumTopicId(message),
+                });
+                if (isInserted) inserted++;
+              }
+              if (inserted && firstWrite) {
+                db.run(`
+                  INSERT INTO contacts
+                    (owner_zalo_id, contact_id, display_name, contact_type, channel)
+                  VALUES (?, ?, ?, ?, 'telegram_user')
+                  ON CONFLICT(owner_zalo_id, contact_id) DO NOTHING
+                `, [accountId, chatId, dialog?.title || (chatId === accountId ? tr('Tin nhắn đã lưu') : chatId),
+                  chatId.startsWith('-') ? 'group' : 'user']);
+                refreshTelegramContactLastMessage(accountId, chatId);
+              }
+              status.inserted += inserted;
+              db.setSetting(progressKey, JSON.stringify({ ...next, runId: status.runId }));
+              db.setSetting(task.key, JSON.stringify(status));
+            });
+            slowWrite = performance.now() - writeStarted >= 25;
+            task.status = status;
+            if (inserted) {
+              changed = true;
+              if (firstWrite) notifyHistoryChanged(chatId);
+              firstWrite = false;
+            }
+          });
+        },
+        yieldAfterWrite: () => sleep(slowWrite || ioPressureActive() ? CATCH_UP_PRESSURE_REST_MS : 8),
+        yieldAfterPage: () => sleep(BULK_HISTORY_PAGE_DELAY_MS),
+      });
+    } catch (err: any) {
+      if (!dialog || !/CHANNEL_PRIVATE|USER_BANNED_IN_CHANNEL|CHAT_FORBIDDEN/.test(String(err?.errorMessage || err?.message))) throw err;
+      await retryWrite(() => updateStatus({
+        ...task.status, unavailableChats: task.status.unavailableChats + 1,
+      }, () => db.setSetting(progressKey, JSON.stringify({ offset: 0, done: true, runId: task.status.runId }))));
+    } finally {
+      if (changed && db.getDbPath() === task.dbPath) notifyHistoryChanged(chatId);
+    }
+  };
+
+  try {
+    await ready();
+    await waitForRateLimit();
+    if (target.chatId) {
+      await importChat(target.chatId);
+      const oldChatId = db.getTelegramUpgradedFrom(accountId, target.chatId);
+      if (oldChatId && oldChatId !== target.chatId) await importChat(oldChatId);
+    } else {
+      await importChat(accountId); // Saved Messages may not be present in the dialog inventory.
+      for (const folder of [0, 1]) {
+        const dialogs = client.iterDialogs({ folder, ignoreMigrated: false });
+        for await (const dialog of dialogs) {
+          assertCurrent();
+          const chatId = getCanonicalChatId(dialog.id);
+          if (chatId && chatId !== accountId) await importChat(chatId, dialog, folder);
+        }
+      }
+    }
+    await retryWrite(() => updateStatus({
+      ...task.status, state: 'completed', activeChatId: undefined, resumeAfter: undefined,
+    }));
+    EventBroadcaster.emit('db:unreadChanged', { zaloId: accountId, source: 'telegram_sync' });
+  } catch (err: any) {
+    const paused: StoredTelegramHistoryImport = {
+      ...task.status, state: 'paused', error: signal.aborted ? undefined : (err?.message || String(err)),
+    };
+    const floodText = String(err?.errorMessage || err?.message || '');
+    if (!signal.aborted && /FLOOD_WAIT|FLOOD_PREMIUM_WAIT/i.test(floodText)) {
+      paused.resumeAfter = Date.now() + (Number(err?.seconds) * 1_000 || getFloodWaitMs(err));
+    }
+    latestPausedBulkHistory = { key: task.key, dbPath: task.dbPath, status: paused };
+    try {
+      if (db.getDbPath() === task.dbPath) updateStatus(paused);
+    } catch {
+      // The last committed batch still holds a restart cursor if the disk/DB cannot record the pause.
+    }
+    if (!signal.aborted) Logger.warn(`[TelegramHistoryImport] Paused: ${paused.error}`);
+  } finally {
+    if (activeBulkTelegramHistory === task) activeBulkTelegramHistory = undefined;
   }
 }
 

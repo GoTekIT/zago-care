@@ -1,26 +1,49 @@
 /**
  * Backend Service: calls the GoTek server (https://gotek.asia) for Zalo group CRM
- * (hidden group member scan, shared group library).
+ * (authorized group roster, shared group library).
  *
  * API:
- *   POST https://gotek.asia/api/scan/group             → scans group members (with local Zalo fallback if endpoint is not yet deployed)
- *   POST https://gotek.asia/api/shared-groups/submit   → shares a group into the shared library
- *   GET  https://gotek.asia/api/shared-groups/list     → fetches the shared group library
+ *   POST https://gotek.asia/wp-json/zago/v1/groups/members             → scans group members (with local Zalo fallback if endpoint is not yet deployed)
+ *   POST https://gotek.asia/wp-json/zago/v1/shared-groups/submit   → shares a group into the shared library
+ *   GET  https://gotek.asia/wp-json/zago/v1/shared-groups/list     → fetches the shared group library
  */
 
 import { hasHiddenScanConsent } from './hiddenScanConsent';
 import ipc from '../ipc';
+import { readZaloRoster } from '../../../../gotek-backend/zaloRoster.mjs';
 import { tr } from '../../../shared/i18n';
 
 const BACKEND_URL = 'https://gotek.asia';
-const HIDDEN_SCAN_FALLBACK_URL = 'https://deplaoapp.com';
+const WORDPRESS_API = `${BACKEND_URL}/wp-json/zago/v1`;
+let rosterAvailability: { checkedAt: number; available: boolean } | undefined;
+let availabilityRequest: Promise<boolean> | undefined;
+let rosterBusyUntil = 0;
+
+function goTekRosterAvailable(): Promise<boolean> {
+  if (rosterAvailability && Date.now() - rosterAvailability.checkedAt < 60_000) return Promise.resolve(rosterAvailability.available);
+  availabilityRequest ??= fetch(`${WORDPRESS_API}/health`, { redirect: 'error', signal: AbortSignal.timeout(5_000) })
+    .then(async response => response.ok && (await response.json())?.rosterApiAvailable === true)
+    .catch(() => false)
+    .then(available => {
+      rosterAvailability = { checkedAt: Date.now(), available };
+      return available;
+    })
+    .finally(() => { availabilityRequest = undefined; });
+  return availabilityRequest;
+}
+
 const SECRET_KEY = 'fb7457b7a39bdc9e742f08b657a8059a5e6a8fda6e32bfe0bfecf37eadf519eb';
 
 interface ScanGroupResult {
   success: boolean;
   groupId: string;
   /** CONSENT_REQUIRED: the user has not agreed to send the Zalo login session to the server → nothing is sent. */
-  code?: 'CONSENT_REQUIRED' | 'NO_SESSION';
+  code?: string;
+  retryAfterSeconds?: number;
+  complete?: boolean;
+  expectedCount?: number | null;
+  detailedMembers?: number;
+  source?: 'gotek' | 'local';
   totalMembers: number;
   members: Array<{
     userId: string;
@@ -32,172 +55,119 @@ interface ScanGroupResult {
     lastUpdateTime: number;
     globalId: string;
     id: string;
+    role?: number;
   }>;
   error?: string;
 }
 
-/**
- * "Mã hoá" (Encrypts) the body with AES-128-CBC before sending it to the backend (public key, see the top of the file: it is only obfuscation, HTTPS is
- * the protection layer). Uses the Node.js crypto module (available in the Electron main / preload).
- */
-async function encryptBody(body: object): Promise<string> {
-  try {
-    // In the Electron renderer, crypto may not be available through a dynamic import
-    // Fallback: send plain text (the backend handles both formats during development)
-    const crypto = window.require ? window.require('crypto') : await import('crypto');
-    // SECRET_KEY is a hex string → converted to a Buffer (16 bytes for AES-128)
-    const key = Buffer.from(SECRET_KEY, 'hex').slice(0, 16);
-    const iv = Buffer.alloc(16, 0);
-    const cipher = crypto.createCipheriv('aes-128-cbc', key, iv);
-    let encrypted = cipher.update(JSON.stringify(body), 'utf8', 'base64');
-    encrypted += cipher.final('base64');
-    return encrypted;
-  } catch (err) {
-    console.warn('[backendService] encryptBody failed, sending plain text:', err);
-    // Fallback: send plain base64 text
-    return btoa(JSON.stringify(body));
-  }
-}
+type ScanParams = { pageId: string; cookie: string; imei: string; groupId: string; userAgent?: string };
 
-/**
- * Calls the backend API.
- */
-async function callBackend<T>(endpoint: string, body: object, baseUrl = BACKEND_URL): Promise<T> {
-  const url = `${baseUrl}${endpoint}`;
-  // Do not log the body: it contains the Zalo cookie
-  console.log(`[backendService] calling ${url}`);
+const scanFailure = (groupId: string, code: string, error: string): ScanGroupResult =>
+  ({ success: false, groupId, code, error, totalMembers: 0, members: [] });
 
-  let encryptedBody: string;
-  try {
-    encryptedBody = await encryptBody(body);
-  } catch (err) {
-    console.error('[backendService] encryptBody error:', err);
-    throw err;
-  }
-
-  const payload = {
-    page_id: (body as any).page_id || '',
-    body: encryptedBody,
+function busyScan(groupId: string, seconds: number): ScanGroupResult {
+  return {
+    ...scanFailure(groupId, 'BUSY', tr('Máy chủ đang đọc nhóm khác. Vui lòng thử lại sau {{seconds}} giây.', { seconds })),
+    retryAfterSeconds: seconds,
   };
-
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': SECRET_KEY,
-    },
-    body: JSON.stringify(payload),
-  });
-
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}`);
-  }
-  const text = await res.text();
-  const data = JSON.parse(text);
-  // Do not log the returned data: the member list is personal data
-  console.log(`[backendService] ${endpoint} (${baseUrl}) → HTTP ${res.status}`);
-  return data as T;
 }
 
-/** Local Electron fallback when https://gotek.asia/api/scan/group is not yet deployed. */
-async function scanGroupLocallyFallback(pageId: string, groupId: string): Promise<ScanGroupResult | null> {
-  try {
-    const infoRes: any = await ipc.zalo?.getGroupInfo?.({ zaloId: pageId, groupIds: [groupId] });
-    const gMap = infoRes?.data?.gridInfoMap || infoRes?.gridInfoMap || {};
-    const gInfo = gMap[groupId] || Object.values(gMap)[0];
-    const memIds: string[] = Array.isArray(gInfo?.memberIds)
-      ? gInfo.memberIds.map(String)
-      : (Array.isArray(gInfo?.memVerList) ? gInfo.memVerList.map((s: string) => String(s).split('_')[0]) : []);
-    if (!memIds.length) return null;
+async function scanGroupLocally({ pageId, cookie, imei, groupId, userAgent }: ScanParams): Promise<ScanGroupResult> {
+  const auth = { accountId: pageId, cookies: cookie, imei, userAgent: userAgent || '' };
+  const inventory = await ipc.zalo?.getGroups(auth);
+  if (!inventory?.success) {
+    return scanFailure(groupId, 'ZALO_UNAVAILABLE', inventory?.error || tr('Không đọc được nhóm từ Zalo.'));
+  }
+  if (!Object.prototype.hasOwnProperty.call(inventory.response?.gridVerMap || {}, groupId)) {
+    return scanFailure(groupId, 'NOT_MEMBER', tr('Tài khoản chưa tham gia nhóm này.'));
+  }
+  const result = await ipc.zalo?.getGroupInfo({ auth, groupId });
+  const info = result?.response?.gridInfoMap?.[groupId];
+  if (!result?.success || !info) {
+    return scanFailure(groupId, 'GROUP_UNAVAILABLE', result?.error || tr('Zalo không trả thông tin nhóm.'));
+  }
+  const roster = readZaloRoster(info, pageId);
+  if (roster.restricted) {
+    return scanFailure(groupId, 'MEMBERS_RESTRICTED', tr('Zalo giới hạn danh sách cho quản trị viên nhóm.'));
+  }
 
-    const members: ScanGroupResult['members'] = [];
-    const CHUNK = 50;
-    for (let i = 0; i < memIds.length; i += CHUNK) {
-      const batch = memIds.slice(i, i + CHUNK);
-      const memRes: any = await ipc.zalo?.getGroupMembersInfo?.({ zaloId: pageId, memberIds: batch });
-      const profiles = memRes?.data?.profiles || memRes?.profiles || {};
-      for (const uid of batch) {
-        const p = profiles[uid] || {};
-        members.push({
-          userId: uid,
-          displayName: String(p.displayName || p.zaloName || uid),
-          zaloName: String(p.zaloName || p.displayName || ''),
-          avatar: String(p.avatar || ''),
-          accountStatus: Number(p.accountStatus || 0),
-          type: Number(p.type || 0),
-          lastUpdateTime: Number(p.lastUpdateTime || 0),
-          globalId: String(p.globalId || ''),
-          id: uid,
-        });
-      }
+  const profiles = new Map<string, any>();
+  const missing = roster.members.filter(member => !member.displayName || !member.avatar);
+  for (let i = 0; i < missing.length; i += 50) {
+    const memberIds = missing.slice(i, i + 50).map(member => member.memberId);
+    const response = await ipc.zalo?.getGroupMembersInfo({ auth, groupId, memberIds });
+    if (!response?.success) break;
+    for (const [id, profile] of Object.entries(response.response?.profiles || {})) {
+      profiles.set(id.replace(/_\d+$/, ''), profile);
     }
-    return {
-      success: true,
-      groupId,
-      totalMembers: members.length,
-      members,
-    };
-  } catch {
-    return null;
+    if (i + 50 < missing.length) await new Promise(resolve => setTimeout(resolve, 250));
   }
+  const members = roster.members.map(member => {
+    const profile = profiles.get(member.memberId);
+    return {
+      userId: member.memberId, id: member.memberId, role: member.role,
+      displayName: String(profile?.displayName || profile?.zaloName || member.displayName || ''),
+      zaloName: String(profile?.zaloName || ''),
+      avatar: String(profile?.avatar || member.avatar || ''),
+      accountStatus: Number(profile?.accountStatus || 0), type: Number(profile?.type || 0),
+      lastUpdateTime: Number(profile?.lastUpdateTime || 0), globalId: String(profile?.globalId || ''),
+    };
+  });
+  return {
+    success: true, groupId, source: 'local', members, totalMembers: members.length,
+    complete: roster.complete, expectedCount: roster.expectedCount,
+    detailedMembers: members.filter(member => member.displayName).length,
+  };
 }
 
-// ─── API Methods ────────────────────────────────────────────────────────────
-
-/**
- * Scans group members through GoTek backend (https://gotek.asia/api/scan/group).
- * Automatically falls back to local Electron Zalo API if the GoTek scan endpoint is not deployed yet.
- */
-export async function scanGroupViaBackend(params: {
-  pageId: string;
-  cookie: string;
-  imei: string;
-  groupId: string;
-}): Promise<ScanGroupResult> {
-  // Last line of defence: without consent the cookie is not sent, even if the caller forgot to ask
+/** Send a consented session to GoTek over HTTPS. Restricted rosters are never retried through another provider. */
+export async function scanGroupViaBackend(params: ScanParams): Promise<ScanGroupResult> {
+  const { groupId } = params;
   if (!hasHiddenScanConsent()) {
-    return {
-      success: false, code: 'CONSENT_REQUIRED', groupId: params.groupId, totalMembers: 0, members: [],
-      error: tr('Chưa đồng ý quét qua máy chủ Zago Care (CRM → Nhóm → Quét thành viên)'),
-    };
+    return scanFailure(groupId, 'CONSENT_REQUIRED', tr('Chưa đồng ý đọc danh sách qua máy chủ GoTek.'));
   }
   if (!params.cookie || !params.imei) {
-    return {
-      success: false, code: 'NO_SESSION', groupId: params.groupId, totalMembers: 0, members: [],
-      error: tr('Máy này không có phiên đăng nhập Zalo của tài khoản (máy nhân viên không quét được nhóm ẩn)'),
-    };
+    return scanFailure(groupId, 'NO_SESSION', tr('Máy này không có phiên đăng nhập Zalo của tài khoản.'));
   }
-  const scanPayload = {
-    page_id: params.pageId,
-    cookie: params.cookie,
-    imei: params.imei,
-    groupId: params.groupId,
-  };
-
-  // 1. Try GoTek primary backend (https://gotek.asia/api/scan/group) first
-  try {
-    const res = await callBackend<ScanGroupResult>('/api/scan/group', scanPayload, BACKEND_URL);
-    if (res?.success && Array.isArray(res.members) && res.members.length > 0) {
-      return res;
-    }
-  } catch (err: any) {
-    console.warn('[backendService] gotek.asia scan not configured yet, trying hidden-scan fallback:', err?.message || err);
+  if (!/^\d{1,20}$/.test(groupId)) {
+    return scanFailure(groupId, 'INVALID_REQUEST', tr('ID nhóm Zalo không hợp lệ.'));
   }
 
-  // 2. Fallback to dedicated hidden-group scan server (only runs because hasHiddenScanConsent() passed above)
-  try {
-    const fallbackRes = await callBackend<ScanGroupResult>('/api/scan/group', scanPayload, HIDDEN_SCAN_FALLBACK_URL);
-    if (fallbackRes?.success && Array.isArray(fallbackRes.members) && fallbackRes.members.length > 0) {
-      return fallbackRes;
+  if (await goTekRosterAvailable()) {
+    const cooldown = Math.ceil((rosterBusyUntil - Date.now()) / 1_000);
+    if (cooldown > 0) return busyScan(groupId, cooldown);
+    try {
+      const response = await fetch(`${WORDPRESS_API}/groups/members`, {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(50_000),
+        headers: { 'Content-Type': 'application/json', 'x-api-key': SECRET_KEY },
+        body: JSON.stringify({ groupId, cookie: params.cookie, imei: params.imei, userAgent: params.userAgent }),
+      });
+      const result = await response.json().catch(() => null) as ScanGroupResult | null;
+      if (response.ok && result?.success && result.groupId === groupId && Array.isArray(result.members)) {
+        return { ...result, source: 'gotek' };
+      }
+      if (response.status === 429) {
+        const wait = Math.min(120, Math.max(1, Math.ceil(Number(result?.retryAfterSeconds || response.headers.get('Retry-After')) || 10)));
+        rosterBusyUntil = Math.max(rosterBusyUntil, Date.now() + wait * 1_000);
+        return busyScan(groupId, wait);
+      }
+      const serviceMissing = (response.status === 503 && result?.code === 'USE_LOCAL_SCAN')
+        || (response.status === 404 && result?.code === 'rest_no_route');
+      if (!serviceMissing) {
+        return scanFailure(groupId, result?.code || 'GOTEK_ERROR', result?.error || tr('Máy chủ GoTek từ chối yêu cầu.'));
+      }
+    } catch {
+      // After a POST the server may already be reading Zalo, even if the response is lost.
+      return scanFailure(groupId, 'GOTEK_NO_RESPONSE', tr('Chưa nhận được kết quả từ GoTek. Vui lòng thử lại sau.'));
     }
-    const localRes = await scanGroupLocallyFallback(params.pageId, params.groupId);
-    if (localRes) return localRes;
-    return fallbackRes;
-  } catch (err: any) {
-    console.warn('[backendService] hidden-scan fallback failed, trying local Zalo session:', err?.message || err);
-    const localRes = await scanGroupLocallyFallback(params.pageId, params.groupId);
-    if (localRes) return localRes;
-    return { success: false, groupId: params.groupId, totalMembers: 0, members: [], error: err?.message || tr('Lỗi kết nối máy chủ quét nhóm') };
+  }
+
+  try {
+    return await scanGroupLocally(params);
+  } catch {
+    return scanFailure(groupId, 'ZALO_UNAVAILABLE', tr('Không đọc được danh sách từ máy chủ GoTek hoặc phiên Zalo trên máy.'));
   }
 }
 
@@ -269,7 +239,7 @@ export async function submitSharedGroup(params: {
   categoryId: number;
   note?: string;
 }): Promise<{ success: boolean; shareId: string; status: string; message: string }> {
-  const url = `${BACKEND_URL}/api/shared-groups/submit`;
+  const url = `${WORDPRESS_API}/shared-groups/submit`;
   const res = await fetch(url, {
     method: 'POST',
     headers: {
@@ -292,7 +262,7 @@ export async function submitSharedGroup(params: {
     success: data.success,
     shareId: data.share_id,
     status: data.status,
-    message: data.message,
+    message: data.message || data.error || '',
   };
 }
 
@@ -306,15 +276,16 @@ export async function getSharedGroups(params: {
   limit?: number;
 }): Promise<SharedGroupsListResponse> {
   const query = new URLSearchParams({
-    page_id: params.pageId,
     ...(params.categoryId ? { category_id: String(params.categoryId) } : {}),
     ...(params.page ? { page: String(params.page) } : {}),
     ...(params.limit ? { limit: String(params.limit) } : {}),
   }).toString();
-  const res = await fetch(`${BACKEND_URL}/api/shared-groups/list?${query}`, {
-    headers: { 'x-api-key': SECRET_KEY },
+  const res = await fetch(`${WORDPRESS_API}/shared-groups/list?${query}`, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(15_000),
   });
   const data = await res.json();
+  if (!res.ok || !data.success) throw new Error(data.message || data.error || tr('Không đọc được kho nhóm GoTek.'));
 
   // Map BE response (snake_case) → FE (camelCase)
   return {

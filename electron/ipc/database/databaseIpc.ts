@@ -695,10 +695,29 @@ export function registerDatabaseIpc() {
     });
 
     // ─── Group Member Cache ───────────────────────────────────────────────
-    ipcMain.handle('db:getGroupMembers', async (_event, { zaloId, groupId }: { zaloId: string; groupId: string }) => {
+    ipcMain.handle('db:getGroupMembers', async (_event, { zaloId, groupId, includePhones }: { zaloId: string; groupId: string; includePhones?: boolean }) => {
         try {
-            const members = DatabaseService.getInstance().getGroupMembers(zaloId, groupId);
-            return { success: true, members };
+            const db = DatabaseService.getInstance();
+            if (includePhones === true) {
+                return { success: true, members: await db.getGroupMembersWithPhones(zaloId, groupId), includesPhones: true };
+            }
+            return { success: true, members: db.getGroupMembers(zaloId, groupId) };
+        } catch (error: any) {
+            return { success: false, error: error.message };
+        }
+    });
+
+    ipcMain.handle('db:saveZaloGroupContacts', async (_event, { zaloId, groups }: {
+        zaloId: string; groups: Parameters<DatabaseService['saveZaloGroupContacts']>[1];
+    }) => {
+        try {
+            const changed = DatabaseService.getInstance().saveZaloGroupContacts(zaloId, groups);
+            if (!isEmployeeMode()) {
+                for (const group of changed) {
+                    EventBroadcaster.emit('db:contactProfileUpdated', { ownerZaloId: zaloId, ...group });
+                }
+            }
+            return { success: true };
         } catch (error: any) {
             return { success: false, error: error.message };
         }
@@ -712,6 +731,15 @@ export function registerDatabaseIpc() {
             return { success: true, ...page };
         } catch (error: any) {
             return { success: false, error: error.message, members: [], total: 0 };
+        }
+    });
+
+    ipcMain.handle('db:getGroupOverview', async (_event, { zaloId }: { zaloId: string }) => {
+        try {
+            const items = await DatabaseService.getInstance().getGroupOverview(zaloId);
+            return { success: true, items };
+        } catch (error: any) {
+            return { success: false, error: error.message };
         }
     });
 

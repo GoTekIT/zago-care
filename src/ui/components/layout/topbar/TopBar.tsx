@@ -69,6 +69,8 @@ const LEGACY_PASSWORD_KEY = 'deplao_employee_password';
 /** Map scale factor to px value for display */
 const scaleToPx = (s: number) => Math.round(16 * s);
 
+const TelegramHistoryImportDialog = React.lazy(() => import('@/components/chat/telegram/history/TelegramHistoryImportDialog'));
+
 export default function TopBar() {
   const [isMaximized, setIsMaximized] = useState(false);
   const { view, setView, theme, setTheme, showNotification, fontSizeScale, setFontSizeScale } = useAppStore(useShallow(s => ({
@@ -79,6 +81,7 @@ export default function TopBar() {
     activeAccountId: s.activeAccountId, accounts: s.accounts,
   })));
   const [resyncing, setResyncing] = useState(false);
+  const [bulkHistoryAccount, setBulkHistoryAccount] = useState<string | null>(null);
   const [featurePanelOpen, setFeaturePanelOpen] = useState(false);
   const [lockScreenEnabled, setLockScreenEnabled] = useState(false);
 
@@ -839,6 +842,25 @@ export default function TopBar() {
               <RotateCcw className="w-3.5 h-3.5" />
             )}
           </button>
+        )}
+
+        {activeAccountId && empMode !== 'employee' && isTelegramUser(activeAccountChannel) && (
+          <button
+            onClick={() => setBulkHistoryAccount(activeAccountId)}
+            className="w-9 h-9 flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground"
+            title={tr('Đồng bộ toàn bộ lịch sử Telegram')}
+            aria-label={tr('Đồng bộ toàn bộ lịch sử Telegram')}
+          >
+            <Download className="w-3.5 h-3.5" />
+          </button>
+        )}
+        {bulkHistoryAccount && (
+          <React.Suspense fallback={null}>
+            <TelegramHistoryImportDialog
+              target={{ accountId: bulkHistoryAccount }}
+              onClose={() => setBulkHistoryAccount(null)}
+            />
+          </React.Suspense>
         )}
 
         {/* Sync messages from phone (Zalo) - hidden for employees */}

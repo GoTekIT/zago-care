@@ -1,3 +1,6 @@
+import { useEmployeeStore } from '@/store/employee/employeeStore';
+import type { TelegramHistoryImportTarget } from '../../../../shared/telegram/telegramHistoryImport';
+import { requestTelegramUserAvatar } from '@/lib/chat/telegram/telegramAvatarLoader';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useChatStore } from '@/store/chat/chatStore';
 import { useShallow } from 'zustand/react/shallow';
@@ -41,6 +44,8 @@ interface HeaderLocalLabel {
   sort_order?: number;
   is_active?: number;
 }
+
+const TelegramHistoryImportDialog = React.lazy(() => import('../telegram/history/TelegramHistoryImportDialog'));
 
 export default function ChatHeader() {
   // Selector: the header does not re-render on every message / typing / seen event from other conversations
@@ -87,6 +92,8 @@ export default function ChatHeader() {
   const [tgDownloadOpen, setTgDownloadOpen] = useState(false);
   const [tgDownloadCount, setTgDownloadCount] = useState('200');
   const [tgDownloading, setTgDownloading] = useState(false);
+  const employeeMode = useEmployeeStore(state => state.mode === 'employee');
+  const [bulkHistoryTarget, setBulkHistoryTarget] = useState<TelegramHistoryImportTarget | null>(null);
   const [groupNameEditPos, setGroupNameEditPos] = useState<{ x: number; y: number } | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -660,20 +667,25 @@ export default function ChatHeader() {
 
   const channelCap = useChannelCapability();
 
-  if (!activeThreadId || !activeAccountId) return null;
-
-  const contactList = contacts[activeAccountId] || [];
+  const contactList = activeAccountId ? contacts[activeAccountId] || [] : [];
   const contact = contactList.find((c) => c.contact_id === activeThreadId);
   const activeAccount = getActiveAccount();
+  const avatarUrl = toLocalMediaUrl(contact?.avatar_url || '');
+  const isGroup = activeThreadType === 1 || contact?.contact_type === 'group';
+  // The real channel of the conversation (resolveChannel): old rows tagged 'zalo', or pinned conversations not yet in the store, are not Zalo
+  const threadChannel = resolveChannel(contact, activeAccount);
+  useEffect(() => {
+    if (activeAccountId && activeThreadId && !isGroup && !avatarUrl && isTelegramUser(threadChannel)) {
+      requestTelegramUserAvatar(activeAccountId, activeThreadId);
+    }
+  }, [activeAccountId, activeThreadId, avatarUrl, isGroup, threadChannel]);
+  if (!activeThreadId || !activeAccountId) return null;
+
   // Zalo "My Documents": the existing Zalo conversation (ID = the session's send2me_id, not your own UID); Telegram: Saved Messages
   // (the conversation with yourself) also shows as My Documents
   const isMyDocs = isMyDocumentsThread(activeAccount, activeThreadId, contact?.avatar_url);
   // Prefer alias → display_name
   const displayName = isMyDocs ? myDocumentsTitle(contact, activeAccount) : (contact?.alias || contact?.display_name || activeThreadId);
-  const avatarUrl = toLocalMediaUrl(contact?.avatar_url || '');
-  const isGroup = activeThreadType === 1 || contact?.contact_type === 'group';
-  // The real channel of the conversation (resolveChannel): old rows tagged 'zalo', or pinned conversations not yet in the store, are not Zalo
-  const threadChannel = resolveChannel(contact, activeAccount);
   const isFacebookDM = !isGroup && isFacebook(activeAccount?.channel);
   const groupInfo = isGroup ? (groupInfoCache[activeAccountId] || {})[activeThreadId] : undefined;
   const isTelegramGroup = isGroup && isTelegram(threadChannel);
@@ -1225,8 +1237,25 @@ export default function ChatHeader() {
                 {tgDownloading ? <>{trx('<0/> Đang tải...', { 0: <Spinner size={3} /> })}</> : tr('Tải')}
               </button>
             </div>
+            {!employeeMode && (
+              <button
+                onClick={() => {
+                  setTgDownloadOpen(false);
+                  setBulkHistoryTarget({ accountId: activeAccountId, chatId: activeThreadId });
+                }}
+                disabled={tgDownloading}
+                className="mt-3 w-full rounded-lg px-3 py-2 text-sm text-primary hover:bg-muted disabled:opacity-50"
+              >
+                {tr('Đồng bộ toàn bộ lịch sử hội thoại')}
+              </button>
+            )}
           </div>
         </div>
+      )}
+      {bulkHistoryTarget && (
+        <React.Suspense fallback={null}>
+          <TelegramHistoryImportDialog target={bulkHistoryTarget} onClose={() => setBulkHistoryTarget(null)} />
+        </React.Suspense>
       )}
     </div>
   );

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: GoTek Zago Care API
  * Description: Cung cấp API Tracking, Kho nhóm chia sẻ, Form Leads -> Zalo 30s, Pipeline Sync, Chống trùng khách đa máy & Proxy dự phòng cho Zago Care tại https://gotek.asia (không xung đột với WordPress hoặc Node.js backend).
- * Version: 1.2.1
+ * Version: 1.2.3
  * Author: GoTek Vietnam
  */
 
@@ -217,10 +217,11 @@ add_action('rest_api_init', function () {
             }
             return new WP_REST_Response(array(
                 'success' => true,
-                'pluginVersion' => '1.2.1',
+                'pluginVersion' => '1.2.3',
                 'host' => home_url('/'),
                 'pendingLeads' => $pendingLeads,
                 'nodeFallbackConfigured' => trim((string) get_option('gotek_zago_node_fallback_url', '')) !== '',
+                'rosterApiAvailable' => trim((string) get_option('gotek_zago_node_fallback_url', '')) !== '',
                 'time' => current_time('c'),
             ), 200);
         },
@@ -271,41 +272,58 @@ add_action('rest_api_init', function () {
         },
     ));
 
-    // POST /api/scan/group
-    register_rest_route('zago/v1', '/scan/group', array(
+    add_filter('rest_allowed_cors_headers', function ($headers, $request) {
+        if (strpos($request->get_route(), '/zago/v1/') === 0) {
+            $headers[] = 'X-API-Key';
+        }
+        return $headers;
+    }, 10, 2);
+
+    // Forward only to the configured GoTek Node service. The scan never persists the request body.
+    $scan_group = array(
         'methods' => 'POST',
-        'permission_callback' => '__return_true',
+        'permission_callback' => function ($req) { return gotek_zago_is_authorized($req); },
         'callback' => function ($req) {
-            if (!gotek_zago_is_authorized($req)) {
-                return new WP_REST_Response(array('success' => false, 'error' => 'Unauthorized'), 401);
+            $node_base = rtrim(trim((string) get_option('gotek_zago_node_fallback_url', '')), '/');
+            $node_scheme = wp_parse_url($node_base, PHP_URL_SCHEME);
+            $node_host = wp_parse_url($node_base, PHP_URL_HOST);
+            $is_local = in_array($node_host, array('127.0.0.1', 'localhost', '[::1]'), true);
+            if (!$node_host || ($node_scheme !== 'https' && !($node_scheme === 'http' && $is_local))) {
+                return new WP_REST_Response(array(
+                    'success' => false, 'code' => 'USE_LOCAL_SCAN',
+                    'error' => 'Máy chủ GoTek chưa bật dịch vụ đọc danh sách nhóm Zalo.',
+                ), 503, array('Cache-Control' => 'no-store'));
             }
-            $nodeBase = rtrim(trim((string) get_option('gotek_zago_node_fallback_url', '')), '/');
-            if ($nodeBase !== '') {
-                $resp = wp_remote_post($nodeBase . '/api/scan/group', array(
-                    'timeout' => 45,
-                    'headers' => array(
-                        'Content-Type' => 'application/json',
-                        'x-api-key' => GOTEK_ZAGO_API_KEY,
-                    ),
-                    'body' => $req->get_body(),
-                ));
-                if (!is_wp_error($resp)) {
-                    $code = wp_remote_retrieve_response_code($resp);
-                    $decoded = json_decode(wp_remote_retrieve_body($resp), true);
-                    if (is_array($decoded)) {
-                        return new WP_REST_Response($decoded, $code ? $code : 200);
+            $node_key = defined('GOTEK_ZAGO_NODE_SCAN_KEY') ? GOTEK_ZAGO_NODE_SCAN_KEY : GOTEK_ZAGO_API_KEY;
+            $resp = wp_remote_post($node_base . '/api/zalo/v1/groups/members', array(
+                'timeout' => 45,
+                'redirection' => 0,
+                'headers' => array(
+                    'Content-Type' => 'application/json',
+                    'x-api-key' => $node_key,
+                ),
+                'body' => $req->get_body(),
+            ));
+            if (!is_wp_error($resp)) {
+                $code = wp_remote_retrieve_response_code($resp);
+                $decoded = json_decode(wp_remote_retrieve_body($resp), true);
+                if (is_array($decoded) && $code >= 200 && $code < 600) {
+                    $headers = array('Cache-Control' => 'no-store');
+                    $retry_after = wp_remote_retrieve_header($resp, 'retry-after');
+                    if ($code === 429 && is_string($retry_after) && ctype_digit($retry_after)) {
+                        $headers['Retry-After'] = $retry_after;
                     }
+                    return new WP_REST_Response($decoded, $code, $headers);
                 }
             }
             return new WP_REST_Response(array(
-                'success' => false,
-                'code' => 'USE_LOCAL_SCAN',
-                'totalMembers' => 0,
-                'members' => array(),
-                'error' => 'Chưa cấu hình máy chủ Node.js (Phương án 1) — Zago Care sẽ tự động chuyển dự phòng.',
-            ), 200);
+                'success' => false, 'code' => 'GOTEK_UNREACHABLE',
+                'error' => 'Dịch vụ danh sách nhóm GoTek chưa phản hồi.',
+            ), 502, array('Cache-Control' => 'no-store'));
         },
-    ));
+    );
+    register_rest_route('zago/v1', '/scan/group', $scan_group);
+    register_rest_route('zago/v1', '/groups/members', $scan_group);
 
     // POST /api/leads/submit
     register_rest_route('zago/v1', '/leads/submit', array(

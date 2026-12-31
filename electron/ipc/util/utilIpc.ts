@@ -1,7 +1,15 @@
 import { ipcMain, net } from 'electron';
+import {
+  acceptTerms,
+  checkEnvironmentStatus,
+  dismissSetupForCurrentVersion,
+  installNodeJs,
+  openOfficialNodeDownload,
+} from '../../../src/services/system/EnvironmentSetupService';
 
 /**
  * Utility IPC handlers - fetch URLs from main process (no CORS restrictions)
+ * and guided environment/terms setup checks (Node.js LTS, E2EE bridge, SQLite).
  */
 export function registerUtilIpc(): void {
   /**
@@ -38,6 +46,48 @@ export function registerUtilIpc(): void {
       };
     } catch (err: any) {
       return { success: false, error: err.message || 'Fetch failed' };
+    }
+  });
+
+  // ─── Terms Agreement & Guided Environment Setup (Node.js LTS / SQLite / E2EE Bridge) ──
+  ipcMain.handle('env:checkStatus', async () => {
+    try {
+      const status = await checkEnvironmentStatus();
+      return { success: true, status };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Không thể kiểm tra môi trường' };
+    }
+  });
+
+  ipcMain.handle('env:acceptTerms', async (_event, opts?: { dismissForCurrentVersion?: boolean }) => {
+    try {
+      return acceptTerms(opts);
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Không thể lưu xác nhận điều khoản' };
+    }
+  });
+
+  ipcMain.handle('env:dismissSetup', async () => {
+    try {
+      return dismissSetupForCurrentVersion();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Không thể lưu trạng thái bỏ qua' };
+    }
+  });
+
+  ipcMain.handle('env:installNode', async () => {
+    try {
+      return await installNodeJs();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Không thể cài đặt Node.js tự động' };
+    }
+  });
+
+  ipcMain.handle('env:openOfficialNodeDownload', async () => {
+    try {
+      return await openOfficialNodeDownload();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Không thể mở trang tải Node.js' };
     }
   });
 }

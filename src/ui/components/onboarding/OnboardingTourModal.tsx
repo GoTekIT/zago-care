@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useAppStore } from '@/store/app/appStore';
+import ipc from '@/lib/ipc';
 import { GoTekBrandBadge } from '@/components/common/branding/GoTekBrandBadge';
 import {
     ArrowLeftIcon,
@@ -38,23 +39,64 @@ export default function OnboardingTourModal() {
     const setView = useAppStore((s) => s.setView);
     const setAddAccountModalOpen = useAppStore((s) => s.setAddAccountModalOpen);
 
-    // Auto-show once for brand-new users (slightly delayed so it does not overlap initial splash/load)
+    // Auto-show once for brand-new users (wait for EnvironmentSetupModal / Terms dialog so they never overlap)
     useEffect(() => {
         let timer: ReturnType<typeof setTimeout> | null = null;
+        let cancelled = false;
+        let waitingForEnvSetup = false;
+
+        const scheduleShow = (delay = 1800) => {
+            if (cancelled) return;
+            try {
+                if (localStorage.getItem(ONBOARDING_STORAGE_KEY) === '1') return;
+            } catch {
+                return;
+            }
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(() => {
+                if (!cancelled) setOpen(true);
+            }, delay);
+        };
+
         try {
-            const done = localStorage.getItem(ONBOARDING_STORAGE_KEY);
-            if (done !== '1') {
-                timer = setTimeout(() => setOpen(true), 1800);
+            if (localStorage.getItem(ONBOARDING_STORAGE_KEY) !== '1') {
+                if (ipc.env?.checkStatus) {
+                    waitingForEnvSetup = true;
+                    void ipc.env.checkStatus()
+                        .then((res) => {
+                            if (cancelled) return;
+                            if (!res?.success || !res?.status?.shouldPromptOnStartup) {
+                                waitingForEnvSetup = false;
+                                scheduleShow(1800);
+                            }
+                        })
+                        .catch(() => {
+                            if (cancelled) return;
+                            waitingForEnvSetup = false;
+                            scheduleShow(1800);
+                        });
+                } else {
+                    scheduleShow(1800);
+                }
             }
         } catch {}
 
+        const onEnvSetupDone = () => {
+            if (waitingForEnvSetup) {
+                waitingForEnvSetup = false;
+                scheduleShow(350);
+            }
+        };
         const onManualOpen = () => {
             setStepIdx(0);
             setOpen(true);
         };
+        window.addEventListener('zago:envSetupDone', onEnvSetupDone);
         window.addEventListener('zago:openOnboarding', onManualOpen);
         return () => {
+            cancelled = true;
             if (timer) clearTimeout(timer);
+            window.removeEventListener('zago:envSetupDone', onEnvSetupDone);
             window.removeEventListener('zago:openOnboarding', onManualOpen);
         };
     }, []);

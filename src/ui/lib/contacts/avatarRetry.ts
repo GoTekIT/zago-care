@@ -7,7 +7,7 @@
  */
 
 import ipc from '../ipc';
-import { CHANNEL, isFacebook, isTelegram } from '@/lib/channels/channelHelper';
+import { CHANNEL, isFacebook, isTelegramBot, isTelegramUser } from '@/lib/channels/channelHelper';
 import { useAccountStore } from '@/store/accounts/accountStore';
 
 // ─── Module-level debounce: avoids duplicate refresh calls ─────────────────────
@@ -32,7 +32,7 @@ export async function handleAvatarError(opts: {
   const { ownerId, contactId, channel = CHANNEL.ZALO } = opts;
   if (!ownerId || !contactId) return null;
 
-  const cacheKey = `${ownerId}_${contactId}`;
+  const cacheKey = JSON.stringify([ownerId, contactId, channel]);
 
   // Cooldown: failed recently → skip
   const lastFail = _recentlyFailed.get(cacheKey);
@@ -42,14 +42,14 @@ export async function handleAvatarError(opts: {
   const existing = _pending.get(cacheKey);
   if (existing) return existing;
 
-  const promise = _doRefresh(ownerId, contactId, channel).finally(() => {
+  const promise = _doRefresh(ownerId, contactId, channel, cacheKey).finally(() => {
     _pending.delete(cacheKey);
   });
   _pending.set(cacheKey, promise);
   return promise;
 }
 
-async function _doRefresh(ownerId: string, contactId: string, channel: string): Promise<string | null> {
+async function _doRefresh(ownerId: string, contactId: string, channel: string, cacheKey: string): Promise<string | null> {
   try {
     let newUrl: string | undefined;
 
@@ -59,27 +59,12 @@ async function _doRefresh(ownerId: string, contactId: string, channel: string): 
       if (res?.success && res.avatarUrl) {
         newUrl = res.avatarUrl;
       }
-    } else if (isTelegram(channel)) {
-      // Telegram: re-fetch the avatar when its file was deleted (404)
-      if (contactId === ownerId) {
-        // Self avatar
-        try {
-          const res = await (ipc as any).telegramUser?.fetchSelfAvatar?.(ownerId);
-          if (res?.success && res.avatarUrl) {
-            newUrl = res.avatarUrl;
-          }
-        } catch {}
-      } else {
-        // Other contacts (users, groups, channels)
-        try {
-          const res = await (ipc as any).telegramUser?.refreshContactAvatar?.({ accountId: ownerId, chatId: contactId });
-          if (res?.success && res.avatarUrl) {
-            newUrl = res.avatarUrl;
-          }
-        } catch {}
-      }
-      if (!newUrl) return null;
-    } else {
+    } else if (isTelegramUser(channel)) {
+      const res = contactId === ownerId
+        ? await ipc.telegramUser?.fetchSelfAvatar(ownerId)
+        : await ipc.telegramUser?.refreshContactAvatar({ accountId: ownerId, chatId: contactId });
+      if (res?.success) newUrl = res.avatarUrl;
+    } else if (!isTelegramBot(channel)) {
       // Zalo: if it is my own account → checkAndRefreshAvatar
       // If it is another contact → getUserInfo to get the new avatar
       if (contactId === ownerId) {
@@ -100,12 +85,12 @@ async function _doRefresh(ownerId: string, contactId: string, channel: string): 
     }
 
     if (!newUrl) {
-      _recentlyFailed.set(contactId, Date.now());
+      _recentlyFailed.set(cacheKey, Date.now());
       return null;
     }
     return newUrl;
   } catch {
-    _recentlyFailed.set(contactId, Date.now());
+    _recentlyFailed.set(cacheKey, Date.now());
     return null;
   }
 }
@@ -122,11 +107,4 @@ function _buildAuth(ownerId: string) {
   } catch {
     return null;
   }
-}
-
-/**
- * Clears the cooldown for 1 contact (used when the user refreshes on purpose).
- */
-export function clearAvatarCooldown(contactId: string) {
-  _recentlyFailed.delete(contactId);
 }

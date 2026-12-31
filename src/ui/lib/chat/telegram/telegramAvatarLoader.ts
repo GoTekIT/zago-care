@@ -1,113 +1,79 @@
-/**
- * Avatars of Telegram 1:1 chats in the conversation list. The dialog sync of a newly added account downloads no avatars (bulk profile
- * downloads at login open many exported DC senders), so a row shown on screen without an avatar asks for it here: requests are gathered
- * for a moment and sent per account in batches (main resolves the users in one call, then downloads one small photo at a time). Each
- * chat is asked at most once per ASK_AGAIN_MS; a batch refused because the account is still connecting is sent again a little later.
- * Groups and channels go through groupAvatarLoader (getGroupInfo).
- */
+/** Coalesce visible Telegram avatars into small, per-account batches. */
 import ipc from '@/lib/ipc';
 import { useChatStore } from '@/store/chat/chatStore';
 import { useEmployeeStore } from '@/store/employee/employeeStore';
 
 const BATCH_WAIT_MS = 300;
-const BATCH_SIZE = 20;
+const BATCH_SIZE = 12;
 const ASK_AGAIN_MS = 30 * 60_000;
-const NOT_CONNECTED_RETRY_MS = 20_000;
-const MAX_NOT_CONNECTED_RETRIES = 6;
+const RETRY_WAIT_MS = 20_000;
+const MAX_RETRIES = 6;
+const MAX_REMEMBERED = 2048;
 
+type AvatarRequest = { accountId: string; chatId: string; readyAt: number; retries: number };
 const askedAt = new Map<string, number>();
-const notConnectedRetries = new Map<string, number>();
-const pending = new Map<string, Set<string>>();
-let batchTimer: ReturnType<typeof setTimeout> | null = null;
-let retryTimer: ReturnType<typeof setTimeout> | null = null;
+const pending = new Map<string, AvatarRequest>();
+let batchTimer: ReturnType<typeof setTimeout> | undefined;
 let running = false;
 
-const keyOf = (accountId: string, userId: string) => `${accountId}\u0001${userId}`;
-
-function queue(accountId: string, userId: string): void {
-  let ids = pending.get(accountId);
-  if (!ids) {
-    ids = new Set();
-    pending.set(accountId, ids);
-  }
-  ids.add(userId);
-}
-
 function scheduleBatch(): void {
-  if (batchTimer) return;
-  batchTimer = setTimeout(() => {
-    batchTimer = null;
-    void flush();
-  }, BATCH_WAIT_MS);
+  if (running) return;
+  clearTimeout(batchTimer);
+  if (!pending.size) return;
+  const next = Math.min(...Array.from(pending.values(), item => item.readyAt));
+  batchTimer = setTimeout(() => { void flush(); }, Math.max(0, next - Date.now()));
 }
 
-/** A Telegram 1:1 chat row without an avatar came into view. */
-export function requestTelegramUserAvatar(accountId: string, userId: string): void {
-  if (!accountId || !userId || !/^\d+$/.test(userId)) return;
-  // Employee machines show the Boss's avatars: the Boss downloads them for its own list
+/** A Telegram chat with no thumbnail has come into view or has been opened. */
+export function requestTelegramUserAvatar(accountId: string, chatId: string): void {
+  if (!accountId || accountId === chatId || !/^\d{1,20}$/.test(chatId)) return;
   if (useEmployeeStore.getState().mode === 'employee') return;
-  const key = keyOf(accountId, userId);
-  const at = askedAt.get(key);
-  if (at && Date.now() - at < ASK_AGAIN_MS) return;
-  askedAt.set(key, Date.now());
-  queue(accountId, userId);
+  const key = `${accountId}\u0001${chatId}`;
+  const now = Date.now();
+  const asked = askedAt.get(key);
+  if (pending.has(key) || (asked !== undefined && now - asked < ASK_AGAIN_MS)) return;
+  askedAt.delete(key);
+  askedAt.set(key, now);
+  if (askedAt.size > MAX_REMEMBERED) askedAt.delete(askedAt.keys().next().value!);
+  pending.set(key, { accountId, chatId, readyAt: now + BATCH_WAIT_MS, retries: 0 });
   scheduleBatch();
 }
 
 async function flush(): Promise<void> {
-  if (running) {
+  if (running) return;
+  const now = Date.now();
+  const first = Array.from(pending.values()).find(item => item.readyAt <= now);
+  if (!first) {
     scheduleBatch();
     return;
   }
+  const batch: Array<[string, AvatarRequest]> = [];
+  for (const [key, item] of pending) {
+    if (item.accountId !== first.accountId || item.readyAt > now) continue;
+    batch.push([key, item]);
+    pending.delete(key);
+    if (batch.length === BATCH_SIZE) break;
+  }
+
   running = true;
-  let retryLater = false;
   try {
-    const work = [...pending.entries()].map(([accountId, ids]) => [accountId, [...ids]] as const);
-    pending.clear();
-    for (const [accountId, ids] of work) {
-      for (let i = 0; i < ids.length; i += BATCH_SIZE) {
-        const chatIds = ids.slice(i, i + BATCH_SIZE);
-        let res: { success?: boolean; avatars?: Record<string, string>; retry?: boolean } | null = null;
-        try {
-          res = (await ipc.telegramUser?.hydrateAvatars?.({ accountId, chatIds })) ?? null;
-        } catch {
-          res = null;
-        }
-        if (res?.success) {
-          for (const [contactId, avatarUrl] of Object.entries(res.avatars || {})) {
-            if (avatarUrl) useChatStore.getState().updateContact(accountId, { contact_id: contactId, avatar_url: avatarUrl });
-          }
-        } else if (res?.retry) {
-          for (const id of chatIds) {
-            const key = keyOf(accountId, id);
-            const tries = (notConnectedRetries.get(key) || 0) + 1;
-            if (tries > MAX_NOT_CONNECTED_RETRIES) continue;
-            notConnectedRetries.set(key, tries);
-            queue(accountId, id);
-            retryLater = true;
-          }
-        }
+    const chatIds = batch.map(([, item]) => item.chatId);
+    const result = await ipc.telegramUser?.hydrateAvatars({ accountId: first.accountId, chatIds }).catch(() => undefined);
+    if (result?.avatars) {
+      const profiles = new Map<string, { avatar_url: string }>();
+      for (const [id, url] of Object.entries(result.avatars)) {
+        if (typeof url === 'string' && url) profiles.set(id, { avatar_url: url });
+      }
+      useChatStore.getState().applyContactProfiles(first.accountId, profiles);
+    }
+    const retryIds = new Set(result?.retry || !result ? chatIds : result.retryChatIds);
+    for (const [key, item] of batch) {
+      if (retryIds.has(item.chatId) && item.retries < MAX_RETRIES) {
+        pending.set(key, { ...item, readyAt: Date.now() + RETRY_WAIT_MS, retries: item.retries + 1 });
       }
     }
   } finally {
     running = false;
+    scheduleBatch();
   }
-  if (retryLater && !retryTimer) {
-    retryTimer = setTimeout(() => {
-      retryTimer = null;
-      void flush();
-    }, NOT_CONNECTED_RETRY_MS);
-  }
-}
-
-/** Test only. */
-export function __resetTelegramAvatarLoaderForTests(): void {
-  askedAt.clear();
-  notConnectedRetries.clear();
-  pending.clear();
-  if (batchTimer) clearTimeout(batchTimer);
-  if (retryTimer) clearTimeout(retryTimer);
-  batchTimer = null;
-  retryTimer = null;
-  running = false;
 }

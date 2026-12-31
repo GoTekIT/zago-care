@@ -1,0 +1,33 @@
+﻿ĐIỀU KHOẢN SỬ DỤNG & CHÍNH SÁCH BẢO MẬT — ZAGO CARE
+Đơn vị phát triển: GoTek · Go Media Agency Đà Nẵng (https://gotek.asia)
+Trang sản phẩm: https://zago.gotek.asia · Điều khoản đầy đủ: https://zago.gotek.asia/dieu-khoan
+Cập nhật: Tháng 12/2026
+
+Bằng việc cài đặt hoặc tiếp tục sử dụng phần mềm Zago Care, bạn xác nhận đã đọc, hiểu và đồng ý với các điều khoản dưới đây:
+
+1. MỤC ĐÍCH SỬ DỤNG HỢP PHÁP
+Zago Care là phần mềm desktop hỗ trợ doanh nghiệp quản lý giao tiếp đa kênh (Zalo, Facebook Messenger, Telegram), chăm sóc khách hàng và tự động hoá quy trình kinh doanh hợp pháp. Phần mềm nghiêm cấm sử dụng cho các hành vi:
+- Gửi tin nhắn spam hoặc quảng cáo hàng loạt trái quy định khi chưa có sự đồng ý của người nhận.
+- Thu thập, mua bán hoặc khai thác trái phép thông tin cá nhân của người dùng khác.
+- Phát tán nội dung vi phạm pháp luật Việt Nam, lừa đảo hoặc vi phạm điều khoản dịch vụ của các nền tảng nhắn tin.
+
+2. KIẾN TRÚC DỮ LIỆU LOCAL-FIRST & QUYỀN RIÊNG TƯ
+- Lưu trữ cục bộ 100%: Tin nhắn, danh bạ khách hàng, ghi chú CRM và cấu hình workflow được lưu trực tiếp trên máy tính của bạn (Zago Care-tool.db và Zago Care-config.json). GoTek không thu thập, không lưu trữ và không truy cập dữ liệu hội thoại khách hàng của bạn.
+- Kết nối trực tiếp: Ứng dụng kết nối trực tiếp từ máy tính của bạn tới Zalo, Facebook Messenger và Telegram.
+- Không lưu mật khẩu: Đăng nhập thực hiện qua mã QR / OAuth trình duyệt thật; cookie phiên được mã hoá an toàn trong vùng dữ liệu ứng dụng trên máy bạn.
+- Không chèn SDK quảng cáo: Zago Care không tích hợp thư viện theo dõi hành vi hay chia sẻ dữ liệu cho bên thứ ba.
+
+3. CÀI ĐẶT THÀNH PHẦN HỖ TRỢ MÔI TRƯỜNG
+Để Zago Care vận hành đầy đủ tính năng:
+- CSDL SQLite cục bộ và Facebook E2EE Bridge đã được tích hợp sẵn trong bộ cài đặt.
+- Node.js LTS & npm (thành phần tuỳ chọn hỗ trợ đăng nhập Google Gemini CLI, Claude CLI và một số tiện ích mở rộng): Ứng dụng CHỈ tải và cài đặt Node.js LTS chính chủ từ OpenJS Foundation (winget / nodejs.org hoặc Homebrew) khi BẠN CHỦ ĐỘNG ĐỒNG Ý trong hộp thoại thiết lập bên trong Zago Care. Bạn có thể bỏ qua bước này bất cứ lúc nào và vẫn sử dụng bình thường các tính năng Chat, CRM, Zalo, Facebook, Telegram và đăng nhập ChatGPT / API Key.
+
+4. DỮ LIỆU CHẨN ĐOÁN KỸ THUẬT & VẬN HÀNH 24/7
+- Chỉ khi bạn chủ động bấm gửi yêu cầu trong mục Hỗ trợ kỹ thuật / Báo lỗi, Zago Care mới đính kèm thông tin môi trường cơ bản (hệ điều hành, kiến trúc CPU, phiên bản ứng dụng và đoạn nhật ký lỗi đã tự động ẩn token/API key/mật khẩu).
+- Để workflow và nhận tin nhắn thời gian thực hoạt động liên tục, máy tính cần duy trì nguồn điện và kết nối Internet ổn định. Khuyến nghị sao lưu định kỳ thư mục dữ liệu ứng dụng để phòng rủi ro ổ đĩa.
+
+5. THÔNG TIN ĐƠN VỊ PHÁT TRIỂN & LIÊN HỆ
+GoTek · Go Media Agency Đà Nẵng
+Địa chỉ: 55 Lê Quảng Chí, Hòa Xuân, Đà Nẵng, Việt Nam
+Email: phunx@gotek.asia · Điện thoại: +84 97 897 0605
+Website chính thức: https://gotek.asia

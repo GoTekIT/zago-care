@@ -1,3 +1,4 @@
+import { useInView } from '@/lib/media/inView';
 /**
  * MessageBubbles - Shared component that renders all message types
  * Used by both ChatWindow and QuickChatModal to avoid duplicate code
@@ -353,83 +354,66 @@ function StickerBubble({ msg }: { msg: any }) {
 // ── TgsBubble (Telegram animated sticker - Lottie JSON via gzip) ────────────
 export function TgsBubble({ filePath }: { filePath: string }) {
   const containerRef = React.useRef<HTMLDivElement>(null);
-  const [failed, setFailed] = React.useState(false);
+  const visible = useInView(containerRef);
+  const animationRef = React.useRef<import('lottie-web').AnimationItem | null>(null);
+  const [failedPath, setFailedPath] = React.useState<string>();
+  const failed = failedPath === filePath;
 
   React.useEffect(() => {
-    let cancelled = false;
-    let anim: any = null;
-
+    if (!visible || failed) return undefined;
+    const controller = new AbortController();
     const load = async () => {
       try {
-        // Fetch the .tgs file (gzip compressed Lottie JSON)
-        const localUrl = toLocalMediaUrl(filePath);
-        const response = await fetch(localUrl);
+        const response = await fetch(toLocalMediaUrl(filePath), { signal: controller.signal });
         if (!response.ok) throw new Error('Failed to fetch TGS');
+        const buffer = await response.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        const lottieData = bytes[0] === 0x1f && bytes[1] === 0x8b
+          ? await new Response(new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
+          : JSON.parse(new TextDecoder().decode(bytes));
+        if (controller.signal.aborted) return;
 
-        const compressed = await response.arrayBuffer();
-
-        // Decompress gzip using DecompressionStream (supported in modern browsers)
-        let lottieData: any;
-        try {
-          const ds = new DecompressionStream('gzip');
-          const writer = ds.writable.getWriter();
-          writer.write(new Uint8Array(compressed));
-          writer.close();
-          const reader = ds.readable.getReader();
-          const chunks: Uint8Array[] = [];
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            chunks.push(value);
-          }
-          const totalLength = chunks.reduce((sum, c) => sum + c.length, 0);
-          const result = new Uint8Array(totalLength);
-          let offset = 0;
-          for (const chunk of chunks) {
-            result.set(chunk, offset);
-            offset += chunk.length;
-          }
-          lottieData = JSON.parse(new TextDecoder().decode(result));
-        } catch {
-          // Fallback: try as raw JSON (some TGS files might be plain JSON)
-          lottieData = JSON.parse(new TextDecoder().decode(new Uint8Array(compressed)));
-        }
-
-        if (cancelled || !containerRef.current) return;
-
-        // Render with lottie-web
         const lottie = (await import('lottie-web')).default;
-        anim = lottie.loadAnimation({
-          container: containerRef.current,
+        const container = containerRef.current;
+        if (controller.signal.aborted || !container) return;
+        animationRef.current = lottie.loadAnimation({
+          container,
           renderer: 'svg',
-          loop: true,
+          loop: false,
           autoplay: true,
           animationData: lottieData,
         });
       } catch (err) {
+        if (controller.signal.aborted) return;
         console.warn('[TgsBubble] Failed to load TGS:', err);
-        if (!cancelled) setFailed(true);
+        setFailedPath(filePath);
       }
     };
 
-    load();
+    void load();
     return () => {
-      cancelled = true;
-      if (anim) anim.destroy();
+      controller.abort();
+      animationRef.current?.destroy();
+      animationRef.current = null;
     };
-  }, [filePath]);
-
-  if (failed) {
-    return (
-      <div className="w-28 h-28 rounded-xl bg-muted/30 border border-input/30 flex flex-col items-center justify-center gap-1">
-        <span className="text-2xl opacity-40">🎭</span>
-        <span className="text-[10px] text-muted-foreground text-center px-1 leading-tight">{tr('Animated sticker')}</span>
-      </div>
-    );
-  }
+  }, [filePath, visible, failed]);
 
   return (
-    <div ref={containerRef} className="w-28 h-28" />
+    <div
+      ref={containerRef}
+      className="w-28 h-28"
+      onPointerEnter={() => {
+        const animation = animationRef.current;
+        if (animation?.isPaused) animation.goToAndPlay(0, true);
+      }}
+    >
+      {failed && (
+        <div className="w-full h-full rounded-xl bg-muted/30 border border-input/30 flex flex-col items-center justify-center gap-1">
+          <span className="text-2xl opacity-40">🎭</span>
+          <span className="text-[10px] text-muted-foreground text-center px-1 leading-tight">{tr('Animated sticker')}</span>
+        </div>
+      )}
+    </div>
   );
 }
 

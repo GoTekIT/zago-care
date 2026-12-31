@@ -1,11 +1,11 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import DataAccessor, { isReadFailure } from '@/lib/data/DataAccessor';
 import ipc, { buildZaloAuth } from '@/lib/ipc';
 import { useAccountStore } from '@/store/accounts/accountStore';
 import { useAppStore } from '@/store/app/appStore';
 import { useCRMStore } from '@/store/crm/crmStore';
 import { useEmployeeResync } from '@/hooks/accounts/useEmployeeResync';
-import { buildGroupRows, countMembersByGroup, phonesByContact, readOutcome, withMemberPhones } from '@/lib/crm/loadFailure';
+import { buildGroupRows, phonesByContact, readOutcome, withMemberPhones } from '@/lib/crm/loadFailure';
 import PhoneDisplay from '@/components/common/inputs/PhoneDisplay';
 import GroupAvatar from '@/components/common/avatars/GroupAvatar';
 import CampaignCreateModal from '@/components/crm/campaigns/CampaignCreateModal';
@@ -50,20 +50,84 @@ function roleLabel(role: number, channel?: string) {
 }
 
 function Avatar({ src, name, size = 36 }: { src?: string; name: string; size?: number }) {
-  const [err, setErr] = useState(false);
+  const [failedUrl, setFailedUrl] = useState('');
   const initials = (name || '?').charAt(0).toUpperCase();
   const avatarUrl = src ? toLocalMediaUrl(src) : '';
-  if (avatarUrl && !err) {
+  if (avatarUrl && avatarUrl !== failedUrl) {
     return (
       <img src={avatarUrl} alt={name} style={{ width: size, height: size }}
         className="rounded-full object-cover flex-shrink-0"
-        onError={() => setErr(true)} />
+        loading="lazy" decoding="async" onError={() => setFailedUrl(avatarUrl)} />
     );
   }
   return (
     <div style={{ width: size, height: size, fontSize: size * 0.38 }}
       className="rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-white font-bold flex-shrink-0">
       {initials}
+    </div>
+  );
+}
+
+const MEMBER_ROW_HEIGHT = 76;
+const MEMBER_OVERSCAN = 6;
+
+function ZaloMemberList({ members, selectedIds, onToggle }: {
+  members: GroupMember[]; selectedIds: Set<string>; onToggle: (id: string) => void;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [visibleRows, setVisibleRows] = useState(12);
+  const [firstRow, setFirstRow] = useState(0);
+  useEffect(() => {
+    const list = scrollRef.current;
+    if (!list) return;
+    const measure = () => setVisibleRows(Math.max(1, Math.ceil(list.clientHeight / MEMBER_ROW_HEIGHT)));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, []);
+  const firstVisible = Math.min(firstRow, Math.max(0, members.length - visibleRows));
+  const start = Math.max(0, firstVisible - MEMBER_OVERSCAN);
+  const end = Math.min(members.length, firstVisible + visibleRows + MEMBER_OVERSCAN + 1);
+
+  return (
+    <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto pb-16"
+      onScroll={event => setFirstRow(Math.floor(event.currentTarget.scrollTop / MEMBER_ROW_HEIGHT))}>
+      <div className="relative mx-2 my-2" style={{ height: members.length * MEMBER_ROW_HEIGHT }}>
+        {members.slice(start, end).map((member, index) => {
+          const role = roleLabel(member.role);
+          const selected = selectedIds.has(member.member_id);
+          return (
+            <div key={member.member_id} onClick={() => onToggle(member.member_id)}
+              style={{ top: (start + index) * MEMBER_ROW_HEIGHT, height: MEMBER_ROW_HEIGHT - 2 }}
+              className={`absolute inset-x-0 flex items-center gap-3 px-3 rounded-xl cursor-pointer transition-colors select-none
+                ${selected ? 'bg-blue-500/15 border border-blue-500/30' : 'hover:bg-card/60 border border-transparent'}`}>
+              <div className={`w-4 h-4 rounded flex items-center justify-center flex-shrink-0 border transition-colors
+                ${selected ? 'bg-blue-500 border-blue-500' : 'bg-card border-input'}`}>
+                {selected && <CheckIcon className="w-3 h-3 text-white" />}
+              </div>
+              <Avatar src={member.avatar} name={member.display_name || member.member_id} size={34} />
+              <div className="flex-1 min-w-0">
+                {member.display_name
+                  ? <p className="text-sm text-foreground truncate font-medium">{member.display_name}</p>
+                  : <p className="text-sm text-muted-foreground truncate italic">
+                    {tr('Chưa có tên - ')}
+                    {member.phone ? <PhoneDisplay phone={member.phone} className="text-muted-foreground" /> : member.member_id}
+                  </p>}
+                <div className="text-[11px] text-muted-foreground mt-0.5">
+                  {member.phone
+                    ? <>
+                      <PhoneDisplay phone={member.phone} className="text-green-400" />
+                      <div>{member.member_id}</div>
+                    </>
+                    : member.display_name ? member.member_id : null}
+                </div>
+              </div>
+              <span className={`text-[11px] font-medium flex-shrink-0 ${role.cls}`}>{role.text}</span>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -138,8 +202,6 @@ function ZaloGroupMembersTab() {
   const membersSeqRef = useRef(0);
   const campaignsSeqRef = useRef(0);
   // Latest value for async callbacks (keeps the known member count / phone numbers when a secondary read fails)
-  const groupsRef = useRef(groups);
-  groupsRef.current = groups;
   const membersRef = useRef(members);
   membersRef.current = members;
   const selectedGroupIdRef = useRef(selectedGroupId);
@@ -239,21 +301,17 @@ function ZaloGroupMembersTab() {
   });
 
   // ── Load groups from contacts (contact_type='group') ──────────────────────
-  // Returns `false` on read error: list error → keep the account's current list; only the member count failed → the list
-  // is new but keeps the known member count (not back to "Chưa có thành viên" (No members yet)). Both set `groupsLoadFailed`.
+  // Preserve the last successful list of the current account if the read fails.
   const loadGroupsFromDB = useCallback(async (): Promise<boolean> => {
     if (!activeAccountId) return false;
     const accountId = activeAccountId;
     const seq = ++groupsSeqRef.current;
     setGroupsReading(true);
     try {
-      const convRes = await DataAccessor.getConversations(accountId, 999, 0);
-      const convFailed = isReadFailure(convRes);
-      // List error → skip counting members
-      const allMembersRes = convFailed ? null : await DataAccessor.getAllGroupMembers(accountId);
-      const countsFailed = isReadFailure(allMembersRes);
-      if (seq !== groupsSeqRef.current) return !convFailed && !countsFailed; // account changed / a newer read exists
-      if (convFailed) {
+      const result = await DataAccessor.getGroupOverview(accountId);
+      const failed = isReadFailure(result);
+      if (seq !== groupsSeqRef.current) return !failed;
+      if (failed) {
         if (readOutcome(true, groupsOwnerRef.current, accountId) === 'clear') {
           groupsOwnerRef.current = accountId;
           setGroups([]);
@@ -261,14 +319,13 @@ function ZaloGroupMembersTab() {
         setGroupsLoadFailed(true);
         return false;
       }
-      const sameOwner = groupsOwnerRef.current === accountId;
-      const counts = countsFailed ? null : countMembersByGroup(allMembersRes?.rows);
-      const mapped = buildGroupRows(convRes?.items, counts, sameOwner ? groupsRef.current : []);
+      const counts = Object.fromEntries((result.items || []).map(row => [row.contact_id, row.member_count]));
+      const mapped = buildGroupRows(result.items, counts);
       groupsOwnerRef.current = accountId;
       setGroups(mapped);
       setGroupCount(mapped.length);
-      setGroupsLoadFailed(countsFailed);
-      return !countsFailed;
+      setGroupsLoadFailed(false);
+      return true;
     } catch (err) {
       console.warn('[GroupMembersTab] loadGroupsFromDB error:', err);
       if (seq === groupsSeqRef.current) setGroupsLoadFailed(true);
@@ -289,10 +346,8 @@ function ZaloGroupMembersTab() {
     const seq = ++membersSeqRef.current;
     setMembersReading(true);
     try {
-      const res = await DataAccessor.getGroupMembers({ zaloId: accountId, groupId });
+      const res = await DataAccessor.getGroupMembers({ zaloId: accountId, groupId, includePhones: true });
       const membersFailed = isReadFailure(res);
-      // Merge phone numbers from the contacts table (skip if the member list failed)
-      const convRes = membersFailed ? null : await DataAccessor.getConversations(accountId, 999, 0);
       // Group / account changed while waiting, or this group is not the one being viewed → do not write
       if (seq !== membersSeqRef.current || selectedGroupIdRef.current !== groupId) return !membersFailed;
       if (membersFailed) {
@@ -309,15 +364,23 @@ function ZaloGroupMembersTab() {
         const id = m.member_id?.trim();
         return id && /^\d+$/.test(id);
       });
-      const phonesFailed = isReadFailure(convRes);
-      const merged: GroupMember[] = withMemberPhones(
-        rows,
-        phonesFailed ? null : phonesByContact(convRes?.items),
-        membersOwnerRef.current === owner ? membersRef.current : [],
-      );
+      let phonesFailed = false;
+      let merged: GroupMember[] = rows;
+      if (!res.includesPhones && rows.length > 0) {
+        const phones: Record<string, string> = {};
+        // A previous Boss version returns roster rows without phone numbers.
+        for (let offset = 0; offset < rows.length; offset += 200) {
+          const ids = rows.slice(offset, offset + 200).map((row: GroupMember) => row.member_id);
+          const contacts = await DataAccessor.getConversationsByIds(accountId, ids);
+          if (seq !== membersSeqRef.current || selectedGroupIdRef.current !== groupId) return true;
+          if (isReadFailure(contacts)) { phonesFailed = true; break; }
+          Object.assign(phones, phonesByContact(contacts.items));
+        }
+        merged = withMemberPhones(rows, phonesFailed ? null : phones, membersOwnerRef.current === owner ? membersRef.current : []);
+      }
       membersOwnerRef.current = owner;
       setMembers(merged);
-      setMembersLastFetched(merged.length > 0 ? Math.max(...merged.map((m: any) => m.updated_at || 0)) : 0);
+      setMembersLastFetched(merged.reduce((latest, member) => Math.max(latest, member.updated_at || 0), 0));
       setMembersFailure(phonesFailed ? 'phones' : null);
       return true;
     } catch (err) {
@@ -331,7 +394,7 @@ function ZaloGroupMembersTab() {
 
   // ── Fetch groups from API - delegates to syncZaloGroups (full-sync mode) ──
   const fetchGroupsFromAPI = useCallback(async () => {
-    if (!activeAccountId) return;
+    if (!activeAccountId || groupsLoading) return;
     // The last group / member count read failed: the full sync relies on the existing member table, and a failed read would overwrite
     // the members of every group with empty names and reload from scratch. Wait until a "Thử lại" (Retry) read works.
     if (groupsLoadFailed) return;
@@ -342,7 +405,7 @@ function ZaloGroupMembersTab() {
     setGroupsLoading(true);
     bulkEnrichStopRef.current = false;
     try {
-      await syncZaloGroups({
+      const summary = await syncZaloGroups({
         activeAccountId,
         auth,
         onProgress: (p: SyncGroupsProgress) => {
@@ -360,10 +423,19 @@ function ZaloGroupMembersTab() {
           }
         },
         onPhase1Done: async () => { await loadGroupsFromDB(); },
-        onGroupEnriched: async () => { await loadGroupsFromDB(); },
         stopRef: bulkEnrichStopRef,
       });
       await loadGroupsFromDB();
+      if (summary) {
+        const { groupIds, loadedGroups, partialGroups, failedGroups, cancelled } = summary;
+        useAppStore.getState().showNotification(
+          cancelled ? tr('Đã dừng đồng bộ nhóm.')
+            : tr('Đã đọc {{loaded}}/{{total}} nhóm. {{partial}} nhóm thiếu danh sách hoặc hồ sơ, {{failed}} nhóm chưa đọc được.', {
+              loaded: loadedGroups, total: groupIds.length, partial: partialGroups, failed: failedGroups,
+            }),
+          cancelled || partialGroups || failedGroups ? 'warning' : 'success',
+        );
+      }
     } catch (err: any) {
       // syncZaloGroups stops on purpose when the existing data cannot be read (to avoid overwriting) → tell the user
       useAppStore.getState().showNotification(err?.message || tr('Đồng bộ nhóm thất bại'), 'error');
@@ -372,7 +444,7 @@ function ZaloGroupMembersTab() {
       setGroupFetchProgress(null);
       bulkEnrichStopRef.current = false;
     }
-  }, [activeAccountId, loadGroupsFromDB, groupsLoadFailed]);
+  }, [activeAccountId, loadGroupsFromDB, groupsLoadFailed, groupsLoading]);
 
   // ── Fetch members from the shared scan API ─────────────────────────────
   // Scanning through the Zago Care server = sends the Zalo cookie → ask for consent first if not given yet (useGroupMemberSync, askConsent)
@@ -599,7 +671,7 @@ function ZaloGroupMembersTab() {
   }, [activeAccountId, loadGroupsFromDB]);
 
   // ── Scan from the "Quét thành viên" (Member scan) tab (calls the backend API) ──────────────
-  // Sends the cookie + Zalo IMEI to deplaoapp.com → asks for consent BEFORE anything else; without consent it stops and sends nothing.
+  // Sends the cookie + Zalo IMEI to gotek.asia → asks for consent BEFORE anything else; without consent it stops and sends nothing.
   const handleScanTab = useCallback(async () => {
     if (!activeAccountId || !scanLinkInput.trim()) return;
 
@@ -647,6 +719,7 @@ function ZaloGroupMembersTab() {
         pageId: activeAccountId,
         cookie: acc.cookies,
         imei: acc.imei,
+        userAgent: acc.user_agent,
         groupId,
       });
 
@@ -663,6 +736,11 @@ function ZaloGroupMembersTab() {
 
       setScanTabResults(members);
       setScanTabGroupId(groupId);
+      if (result.complete === false) {
+        useAppStore.getState().showNotification(
+          tr('Zalo trả về {{count}} thành viên. Danh sách có thể chưa đầy đủ.', { count: members.length }), 'warning',
+        );
+      }
 
       // Update resolvedGroupInfo if it is not set yet (numeric groupId entered)
       if (!resolvedGroupInfo && !groupInfoFromLink) {
@@ -675,22 +753,33 @@ function ZaloGroupMembersTab() {
       const adminSet = new Set([creatorId, ...adminIdList].filter(Boolean));
 
       // Save to DB
-      await DataAccessor.saveGroupMembers({
+      const previous = await DataAccessor.getGroupMembers({ zaloId: activeAccountId, groupId });
+      if (isReadFailure(previous)) {
+        setScanTabError(tr('Không đọc được danh sách thành viên đã lưu.'));
+        return;
+      }
+      const known = new Map<string, { display_name?: string; avatar?: string }>((previous.members || []).map(member => [String(member.member_id), member]));
+      const write = await DataAccessor.saveGroupMembers({
         zaloId: activeAccountId,
         groupId,
         members: members.map((m: any) => {
           const mid = m.userId || m.id;
-          let role = 0;
+          let role = m.role ?? 0;
           if (mid === creatorId) role = 2;       // Owner
           else if (adminSet.has(mid)) role = 1;  // Deputy
           return {
             memberId: mid,
-            displayName: m.displayName || m.zaloName || m.userId || m.id,
-            avatar: m.avatar || '',
+            displayName: m.displayName || m.zaloName || known.get(String(mid))?.display_name || '',
+            avatar: m.avatar || known.get(String(mid))?.avatar || '',
             role,
           };
         }),
       });
+
+      if (isReadFailure(write)) {
+        setScanTabError(tr('Không lưu được danh sách thành viên.'));
+        return;
+      }
 
       // Reload members tab
       await loadMembersFromDB(groupId);
@@ -883,11 +972,11 @@ function ZaloGroupMembersTab() {
     g.display_name.toLowerCase().includes(searchGroup.toLowerCase()) ||
     g.contact_id.includes(searchGroup)
   );
-  const filteredMembers = members.filter(m =>
-    !searchMember.trim() ||
-    m.display_name.toLowerCase().includes(searchMember.toLowerCase()) ||
-    m.member_id.includes(searchMember)
-  );
+  const filteredMembers = useMemo(() => {
+    const query = searchMember.trim().toLowerCase();
+    return query ? members.filter(member => member.display_name.toLowerCase().includes(query)
+      || member.member_id.includes(query)) : members;
+  }, [members, searchMember]);
 
   const allFilteredSelected = filteredMembers.length > 0 &&
     filteredMembers.every(m => selectedMemberIds.has(m.member_id));
@@ -1395,7 +1484,7 @@ function ZaloGroupMembersTab() {
             </div>
 
             {/* Members list */}
-            <div className="flex-1 overflow-y-auto pb-16">
+            <div className="flex-1 min-h-0 flex flex-col">
               {members.length > 0 && membersLoadFailed && (
                 <LoadFailedNotice className="justify-start px-4"
                   text={membersFailure === 'phones' ? tr('Không tải được số điện thoại mới nhất') : tr('Không tải được dữ liệu thành viên mới nhất')}
@@ -1413,47 +1502,8 @@ function ZaloGroupMembersTab() {
               ) : filteredMembers.length === 0 ? (
                 <div className="flex items-center justify-center h-16 text-xs text-muted-foreground">{tr('Không tìm thấy thành viên')}</div>
               ) : (
-                <div className="p-2 space-y-0.5">
-                  {filteredMembers.map(member => {
-                    const rl = roleLabel(member.role);
-                    const isSelected = selectedMemberIds.has(member.member_id);
-                    return (
-                      <div key={member.member_id}
-                        onClick={() => toggleMember(member.member_id)}
-                        className={`flex items-center gap-3 px-3 py-2.5 rounded-xl cursor-pointer transition-colors select-none
-                          ${isSelected ? 'bg-blue-500/15 border border-blue-500/30' : 'hover:bg-card/60 border border-transparent'}`}>
-                        <div className={`w-4 h-4 rounded flex items-center justify-center flex-shrink-0 border transition-colors
-                          ${isSelected ? 'bg-blue-500 border-blue-500' : 'border-input bg-card'}`}>
-                          {isSelected && (
-                            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3">
-                              <polyline points="20 6 9 17 4 12"/>
-                            </svg>
-                          )}
-                        </div>
-                        <Avatar src={member.avatar} name={member.display_name || member.member_id} size={34} />
-                        <div className="flex-1 min-w-0">
-                          {member.display_name
-                            ? <p className="text-sm text-foreground truncate font-medium">{member.display_name}</p>
-                            : <p className="text-sm text-muted-foreground truncate italic">
-                                {tr('Chưa có tên - ')}
-                                {member.phone
-                                  ? <PhoneDisplay phone={member.phone} className="text-muted-foreground" />
-                                  : member.member_id}
-                              </p>}
-                          <div className="text-[11px] text-muted-foreground mt-0.5">
-                            {member.phone
-                              ? <>
-                                  <PhoneDisplay phone={member.phone} className="text-green-400" />
-                                  <div className="text-muted-foreground">{member.member_id}</div>
-                                </>
-                              : member.display_name ? member.member_id : null}
-                          </div>
-                        </div>
-                        <span className={`text-[11px] font-medium flex-shrink-0 ${rl.cls}`}>{rl.text}</span>
-                      </div>
-                    );
-                  })}
-                </div>
+                <ZaloMemberList key={`${activeAccountId}:${selectedGroupId}:${searchMember}`}
+                  members={filteredMembers} selectedIds={selectedMemberIds} onToggle={toggleMember} />
               )}
             </div>
 

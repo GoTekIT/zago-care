@@ -3,7 +3,7 @@ import ipc from '@/lib/ipc';
 import {
   AwardIcon, BotIcon, BriefcaseIcon, CampaignIcon, ChartIcon, ClipboardListIcon, CloudIcon, CoffeeIcon,
   ExternalLinkIcon, GlobeIcon, HeartIcon, HomeIcon, InboxIcon, LayoutIcon, LightningIcon, LockIcon,
-  MegaphoneIcon, MonitorIcon, PaletteIcon, PhoneIcon, PluginIcon, RefreshIcon, ShoppingCartIcon,
+  MegaphoneIcon, MonitorIcon, PaletteIcon, PhoneIcon, PluginIcon, RefreshIcon, ShieldIcon, ShoppingCartIcon,
   SmartphoneIcon, SparklesIcon, StoreIcon, TargetIcon, TerminalIcon, UsersIcon,
 } from '@/components/common/icons';
 import { Badge, BulletList, Card, SectionTitle } from './introUi';
@@ -71,6 +71,21 @@ export function OverviewPanel() {
       </div>
 
       <GoTekBrandBadge variant="card" />
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/40 px-3.5 py-2.5">
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <ShieldIcon className="w-4 h-4 text-primary shrink-0" />
+          <span>{tr('Điều khoản sử dụng Zago Care & kiểm tra thành phần hỗ trợ (Node.js LTS, E2EE Bridge, SQLite)')}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent('zago:openEnvSetup'))}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary text-xs font-semibold transition-colors shrink-0"
+        >
+          <TerminalIcon className="w-3.5 h-3.5" />
+          <span>{tr('Kiểm tra môi trường (Node.js) & Điều khoản')}</span>
+        </button>
+      </div>
 
       <Card>
         <SectionTitle>{trx('<0/> Ứng dụng được xây dựng cho ai?', { 0: <TargetIcon className="w-4 h-4 inline" /> })}</SectionTitle>

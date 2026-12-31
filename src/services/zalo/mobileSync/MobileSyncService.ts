@@ -1,3 +1,4 @@
+import { ioPressureActive } from '../../../utils/startup/ioPressure';
 /**
  * MobileSyncService - "Đồng bộ tin nhắn từ điện thoại" (sync messages from phone) for a Zalo account.
  *
@@ -64,6 +65,7 @@ const BACKUP_TIMEOUT_MS = 30 * 60 * 1000;
 const V2_BATCH_TIMEOUT_MS = 180 * 1000;
 /** ~500 rows per transaction with FTS5 trigger paused ≈ 4-8ms on main thread, plus 8ms timer yield so UI stays 60 FPS even on >100K syncs. */
 const IMPORT_BATCH_SIZE = 500;
+const STREAM_IMPORT_CHUNK_SIZE = 100;
 const IMPORT_YIELD_MS = 8;
 const NOISE_BATCH_SIZE = 200;
 const PROFILE_BATCH_SIZE = 50;
@@ -71,7 +73,7 @@ const MAX_PROFILE_LOOKUPS = 1000;
 const PROGRESS_THROTTLE_MS = 400;
 
 function yieldToEventLoop(): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, IMPORT_YIELD_MS));
+    return new Promise((resolve) => setTimeout(resolve, ioPressureActive() ? 250 : IMPORT_YIELD_MS));
 }
 
 const TERMINAL_STAGES: MobileSyncStage[] = ['completed', 'failed', 'cancelled'];
@@ -409,9 +411,6 @@ class MobileSyncService {
         unknownTypes: Set<number>,
     ): Promise<void> {
         const zaloId = session.zaloId;
-        const flatMessages: any[] = [];
-        const threadTypes = new Map<string, boolean>();
-
         for (const conversation of conversations) {
             this.throwIfCancelled(session);
             stats.messagesRead += conversation.messages.length;
@@ -421,24 +420,24 @@ class MobileSyncService {
                 continue;
             }
             stats.conversationsResolved++;
-            const converted = convertSyncedConversation(conversation, ownId, fromTs, toTs);
-            converted.unknownTypes.forEach(t => unknownTypes.add(t));
-            stats.messagesSkipped += converted.skipped;
-            stats.messagesOutOfRange += converted.outOfRange;
             const isGroup = Number(conversation.type) === 1;
-            threadTypes.set(conversation.threadId, isGroup);
-            for (const m of converted.messages) flatMessages.push(m);
-        }
-
-        // Write in small 500-row chunks (~4-8ms each with FTS5 paused) with real timer yields so UI IPC never freezes
-        for (let start = 0; start < flatMessages.length; start += IMPORT_BATCH_SIZE) {
-            this.throwIfCancelled(session);
-            const chunk = flatMessages.slice(start, start + IMPORT_BATCH_SIZE);
-            const res = EventBroadcaster.withBossDb(db => db.saveHistoryMessagesBulk(zaloId, chunk));
-            stats.messagesImported += res.inserted;
-            stats.messagesSkipped += res.ignored;
-            for (const threadId of res.threads) touched.set(threadId, threadTypes.get(threadId) ?? false);
-            await yieldToEventLoop();
+            for (let start = 0; start < conversation.messages.length; start += STREAM_IMPORT_CHUNK_SIZE) {
+                this.throwIfCancelled(session);
+                const converted = convertSyncedConversation({
+                    ...conversation,
+                    messages: conversation.messages.slice(start, start + STREAM_IMPORT_CHUNK_SIZE),
+                }, ownId, fromTs, toTs);
+                converted.unknownTypes.forEach(t => unknownTypes.add(t));
+                stats.messagesSkipped += converted.skipped;
+                stats.messagesOutOfRange += converted.outOfRange;
+                if (converted.messages.length) {
+                    const result = EventBroadcaster.withBossDb(db => db.saveHistoryMessagesBulk(zaloId, converted.messages));
+                    stats.messagesImported += result.inserted;
+                    stats.messagesSkipped += result.ignored;
+                    for (const threadId of result.threads) touched.set(threadId, isGroup);
+                }
+                await yieldToEventLoop();
+            }
         }
     }
 

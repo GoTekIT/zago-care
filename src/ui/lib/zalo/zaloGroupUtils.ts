@@ -1,25 +1,5 @@
-/**
- * zaloGroupUtils.ts
- *
- * Single public API: syncZaloGroups()
- *
- * ┌─ No groupId (full sync) ─────────────────────────────────────────────────┐
- * │  getAllGroups → getGroupInfo batches (save contacts + initial members)    │
- * │  → Phase 2: per-group member enrichment                                  │
- * └──────────────────────────────────────────────────────────────────────────┘
- * ┌─ groupId provided (single-group mode) ───────────────────────────────────┐
- * │  getGroupInfo(groupId) → save placeholders → member enrichment           │
- * │  (skips getAllGroups entirely)                                            │
- * └──────────────────────────────────────────────────────────────────────────┘
- *
- * Per-group enrichment (anti-spam logic):
- *   0. All placeholders already have displayName → skip entirely
- *   1. getGroupMembersInfo → if ≥50% of unnamed members covered → done
- *   2. getUserInfo batch (fallback) → names + phones
- *      Also the sole path when skipGetGroupMembersInfo=true
- */
-
-import ipc from '@/lib/ipc'
+import { readZaloRoster, zaloId } from '../../../../gotek-backend/zaloRoster.mjs';
+import ipc from '@/lib/ipc';
 import DataAccessor, { isReadFailure, readFailureMessage } from '@/lib/data/DataAccessor';
 import { extractUserProfile } from '../../../utils/zalo/profileUtils';
 import { tr } from '../../../shared/i18n';
@@ -74,7 +54,7 @@ export interface SyncGroupsOptions {
    */
   onGroupEnriched?: () => Promise<void>;
 
-  /** Set .current = true to abort between Phase 2 groups */
+  /** Set .current = true to stop between groups or profile batches. */
   stopRef?: { current: boolean };
 
   /**
@@ -96,138 +76,112 @@ export interface SyncGroupsOptions {
 
 // ── Internal ──────────────────────────────────────────────────────────────────
 
-interface _EnrichOpts {
+interface EnrichOptions {
   activeAccountId: string;
-  auth: { cookies: any; imei: string; userAgent: string };
+  auth: SyncGroupsOptions['auth'];
   groupId: string;
   memberIds: string[];
   placeholders: MemberPlaceholder[];
-  batchSize?: number;
   onProgress?: (current: number, total: number) => void;
   stopRef?: { current: boolean };
-  /** true = skip getGroupMembersInfo, known to fail for this group */
-  skipGetGroupMembersInfo?: boolean;
-  /** true = treat every member as having no name yet (fetch them all again) */
   forceEnrich?: boolean;
+  profiles?: Map<string, MemberProfile>;
 }
 
-type _GroupEnrichItem = {
-  groupId: string; groupName: string;
-  memberIds: string[]; placeholders: MemberPlaceholder[];
-  skipGetGroupMembersInfo: boolean;
-};
+type MemberProfile = Pick<MemberPlaceholder, 'displayName' | 'avatar'>;
+const MAX_CACHED_PROFILES = 5_000;
+const PROFILE_BATCH_SIZE = 50;
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
-async function _fetchGroupMembersComplete(opts: _EnrichOpts): Promise<void> {
-  const {
-    activeAccountId, auth, groupId, memberIds, placeholders,
-    batchSize = 200, onProgress, stopRef,
-    skipGetGroupMembersInfo = false,
-    forceEnrich = false,
-  } = opts;
+function groupInfoMap(result: any): Record<string, any> {
+  return result?.success ? result.response?.gridInfoMap || result.response?.data?.gridInfoMap || result.response?.changed_groups || {} : {};
+}
 
-  if (memberIds.length === 0) return;
+async function saveMembers(accountId: string, groupId: string, members: MemberPlaceholder[]) {
+  const result = await DataAccessor.saveGroupMembers({ zaloId: accountId, groupId, members });
+  if (isReadFailure(result)) throw new Error(readFailureMessage(result) || tr('Không lưu được thành viên.'));
+}
 
-  const roleMap: Record<string, number> = {};
-  const existingNameSet = new Set<string>();
-  for (const p of placeholders) {
-    roleMap[p.memberId] = p.role;
-    if (!forceEnrich && p.displayName?.trim()) existingNameSet.add(p.memberId);
-  }
-
-  const membersWithoutNames = memberIds.filter(id => !existingNameSet.has(id));
-  if (membersWithoutNames.length === 0) {
-    console.log(`[zaloGroupUtils] Group ${groupId}: all ${memberIds.length} named → skip`);
-    onProgress?.(memberIds.length, memberIds.length);
-    return;
-  }
-  console.log(`[zaloGroupUtils] Group ${groupId}: ${membersWithoutNames.length}/${memberIds.length} need enrichment (skipStep1=${skipGetGroupMembersInfo})`);
-
-  const coveredByStep1 = new Set<string>();
-
-  if (!skipGetGroupMembersInfo) {
-    try {
-      const memberIdsForApi = memberIds.map(id => `${id}_0`);
-      const res = await ipc.zalo?.getGroupMembersInfo({ auth, groupId, memberIds: memberIdsForApi });
-      const profiles: Record<string, any> = res?.success
-        ? (res.response?.profiles ?? res.response?.membersInfo ?? res.response?.data?.membersInfo ?? {})
-        : {};
-      console.log(`[zaloGroupUtils] getGroupMembersInfo → ${Object.keys(profiles).length} profiles for ${groupId}`);
-
-      if (Object.keys(profiles).length > 0) {
-        const updates: MemberPlaceholder[] = [];
-        for (const [uid, info] of Object.entries(profiles)) {
-          const memberId = uid.replace(/_0$/, '').trim();
-          if (!memberId || !/^\d+$/.test(memberId)) continue;
-          const displayName = (info as any).displayName || (info as any).zaloName || (info as any).name || '';
-          const avatar = (info as any).avatar || (info as any).fullAvt || (info as any).avt || '';
-          updates.push({ memberId, displayName, avatar, role: roleMap[memberId] ?? 0 });
-          if (displayName) coveredByStep1.add(memberId);
-        }
-        if (updates.length > 0) {
-          await DataAccessor.saveGroupMembers({ zaloId: activeAccountId, groupId, members: updates });
-        }
-      }
-    } catch (err) {
-      console.warn('[zaloGroupUtils] getGroupMembersInfo error:', err);
+function rememberProfiles(cache: Map<string, MemberProfile> | undefined, members: MemberPlaceholder[]) {
+  if (!cache) return;
+  for (const member of members) {
+    const displayName = member.displayName?.trim();
+    if (!displayName || displayName === member.memberId) continue;
+    const existing = cache.get(member.memberId);
+    if (!existing && cache.size >= MAX_CACHED_PROFILES) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
     }
+    cache.set(member.memberId, { displayName, avatar: member.avatar || existing?.avatar || '' });
   }
+}
 
-  // Always use getUserInfo for remaining unnamed members
-  const remainingUnnamed = membersWithoutNames.filter(id => !coveredByStep1.has(id));
-  if (remainingUnnamed.length === 0) {
-    console.log(`[zaloGroupUtils] Group ${groupId}: all unnamed members covered → skip getUserInfo`);
-    onProgress?.(memberIds.length, memberIds.length);
-    return;
-  }
-  console.log(`[zaloGroupUtils] Group ${groupId}: ${remainingUnnamed.length} members still unnamed → getUserInfo fallback`);
-
-  const BATCH = batchSize;
-  for (let j = 0; j < remainingUnnamed.length; j += BATCH) {
+async function _fetchGroupMembersComplete(opts: EnrichOptions): Promise<boolean> {
+  const { activeAccountId, auth, groupId, placeholders, onProgress, stopRef, forceEnrich } = opts;
+  const existing = new Map(placeholders.map(member => [member.memberId, member]));
+  const pending = opts.memberIds.filter(id => {
+    const member = existing.get(id);
+    return forceEnrich || !member?.displayName?.trim() || member.displayName === id;
+  });
+  let resolved = opts.memberIds.length - pending.length;
+  onProgress?.(resolved, opts.memberIds.length);
+  for (let i = 0; i < pending.length && !stopRef?.current; i += PROFILE_BATCH_SIZE) {
+    const memberIds = pending.slice(i, i + PROFILE_BATCH_SIZE);
+    const response = await ipc.zalo?.getGroupMembersInfo({ auth, groupId, memberIds });
     if (stopRef?.current) break;
-    const batch = remainingUnnamed.slice(j, j + BATCH);
-    try {
-      const uRes = await ipc.zalo?.getUserInfo({ auth, userId: batch });
-      if (uRes?.success && uRes.response) {
-        const changedProfiles: Record<string, any> = uRes.response.changed_profiles ?? {};
-        const memberUpdates: MemberPlaceholder[] = [];
-        const contactSaves: Promise<any>[] = [];
-        for (const memberId of batch) {
-          const rawProfile = changedProfiles[memberId] ?? changedProfiles[`${memberId}_0`] ?? null;
-          if (!rawProfile) continue;
-          const { displayName, avatar, phone, gender, birthday } = extractUserProfile(rawProfile);
-          memberUpdates.push({ memberId, displayName, avatar, role: roleMap[memberId] ?? 0 });
-          // Always save profile with gender/birthday/phone when available
-          contactSaves.push(
-            DataAccessor.updateContactProfile({
-              zaloId: activeAccountId, contactId: memberId,
-              displayName, avatarUrl: avatar, phone, contactType: 'friend',
-              gender, birthday,
-            }) ?? Promise.resolve()
-          );
-        }
-        if (memberUpdates.length > 0) {
-          await DataAccessor.saveGroupMembers({ zaloId: activeAccountId, groupId, members: memberUpdates });
-        }
-        if (contactSaves.length > 0) await Promise.all(contactSaves);
+    if (/rate.limit|vượt quá số request|too many/i.test(response?.error || '')) {
+      throw new Error(response.error);
+    }
+    const profiles = response?.success ? response.response?.profiles ?? response.response?.membersInfo ?? {} : {};
+    const normalized = new Map(Object.entries(profiles).map(([id, value]) => [zaloId(id), value as any]));
+    const stillMissing = memberIds.filter(id => !normalized.get(id)?.displayName && !normalized.get(id)?.zaloName);
+    const updates: MemberPlaceholder[] = [];
+    for (const id of memberIds) {
+      const profile = normalized.get(id);
+      const displayName = profile?.displayName || profile?.zaloName || '';
+      if (displayName) updates.push({
+        memberId: id, displayName, avatar: profile.avatar || existing.get(id)?.avatar || '',
+        role: existing.get(id)?.role ?? 0,
+      });
+    }
+
+    if (stillMissing.length && !stopRef?.current) {
+      const profilesResult = await ipc.zalo?.getUserInfo({ auth, userId: stillMissing });
+      if (stopRef?.current) break;
+      const changedProfiles = profilesResult?.success ? profilesResult.response?.changed_profiles || {} : {};
+      for (const memberId of stillMissing) {
+        const rawProfile = changedProfiles[memberId] ?? changedProfiles[`${memberId}_0`];
+        if (!rawProfile) continue;
+        const { displayName, avatar, phone, gender, birthday } = extractUserProfile(rawProfile);
+        if (displayName) updates.push({
+          memberId, displayName, avatar: avatar || existing.get(memberId)?.avatar || '',
+          role: existing.get(memberId)?.role ?? 0,
+        });
+        if (phone || gender != null || birthday) await DataAccessor.updateContactProfile({
+          zaloId: activeAccountId, contactId: memberId, displayName, avatarUrl: avatar, phone,
+          contactType: 'friend', gender, birthday,
+        });
       }
-    } catch (err) {
-      console.warn('[zaloGroupUtils] getUserInfo batch error:', err);
     }
-    onProgress?.(Math.min(j + BATCH, remainingUnnamed.length), remainingUnnamed.length);
-    if (!stopRef?.current && j + BATCH < remainingUnnamed.length) {
-      await new Promise(r => setTimeout(r, 200));
+    if (updates.length) {
+      await saveMembers(activeAccountId, groupId, updates);
+      rememberProfiles(opts.profiles, updates);
+      resolved += updates.length;
     }
+    onProgress?.(opts.memberIds.length - pending.length + Math.min(i + memberIds.length, pending.length), opts.memberIds.length);
+    if (i + PROFILE_BATCH_SIZE < pending.length) await sleep(250);
   }
+  return resolved === opts.memberIds.length;
 }
 
 // ── Single-group mode ─────────────────────────────────────────────────────────
 
-async function _syncSingleGroup(opts: SyncGroupsOptions): Promise<void> {
+async function _syncSingleGroup(opts: SyncGroupsOptions, profiles?: Map<string, MemberProfile>): Promise<boolean> {
   const {
     activeAccountId, auth, groupId, onProgress, onPhase1Done, onGroupEnriched, stopRef,
     memberIds: prebuiltMemberIds, placeholders: prebuiltPlaceholders, forceEnrich,
   } = opts;
-  if (!groupId) return;
+  if (!groupId) return false;
 
   let memberIds: string[];
   let placeholders: MemberPlaceholder[];
@@ -241,47 +195,30 @@ async function _syncSingleGroup(opts: SyncGroupsOptions): Promise<void> {
   } else {
     // getGroupInfo → member IDs + roles
     const infoRes = await ipc.zalo?.getGroupInfo({ auth, groupId });
-    const gridMap = infoRes?.response?.gridInfoMap ?? {};
-    const gData: any = gridMap[groupId] ?? Object.values(gridMap)[0];
-    if (!gData) {
-      console.warn('[zaloGroupUtils] getGroupInfo returned no data for:', groupId);
-      return;
-    }
-
+    const gData = groupInfoMap(infoRes)[groupId];
+    if (!gData) throw new Error(infoRes?.error || tr('Zalo không trả thông tin nhóm.'));
+    const roster = readZaloRoster(gData, activeAccountId);
+    if (roster.restricted) return false;
     groupName = gData.name || groupId;
-    const creatorId = (gData.creatorId || '').replace(/_0$/, '');
-    const adminIds: string[] = (gData.adminIds || []).map((a: string) => a.replace(/_0$/, ''));
-    const adminSet = new Set([creatorId, ...adminIds]);
-
-    const memVerEntries: string[] = Array.isArray(gData.memVerList)
-      ? gData.memVerList
-      : (gData.memVerList && typeof gData.memVerList === 'object' ? Object.keys(gData.memVerList) : []);
-
-    const rawIds: string[] =
-      (gData.memberIds?.length > 0 ? gData.memberIds : null) ??
-      (gData.currentMems?.length > 0 ? gData.currentMems.map((m: any) => String(m.id || '')) : null) ??
-      (memVerEntries.length > 0 ? memVerEntries : null) ??
-      [];
-
-    memberIds = [...new Set(
-      rawIds.map(id => id.replace(/_0$/, '').trim()).filter(id => /^\d+$/.test(id))
-    )];
-
-    if (memberIds.length === 0) {
-      console.warn('[zaloGroupUtils] No UIDs from getGroupInfo for:', groupId);
-      return;
-    }
-
-    // Build placeholders (empty names - will be enriched)
-    placeholders = memberIds.map(memberId => {
-      let role = 0;
-      if (memberId === creatorId) role = 2;
-      else if (adminSet.has(memberId)) role = 1;
-      return { memberId, displayName: '', avatar: '', role };
-    });
+    placeholders = roster.members;
+    memberIds = placeholders.map(member => member.memberId);
   }
-
-  await DataAccessor.saveGroupMembers({ zaloId: activeAccountId, groupId, members: placeholders });
+  const current = await DataAccessor.getGroupMembers({ zaloId: activeAccountId, groupId });
+  if (isReadFailure(current)) throw new Error(readFailureMessage(current));
+  const known = new Map<string, { display_name?: string; avatar?: string }>((current.members || []).map(row => [String(row.member_id), row]));
+  placeholders = placeholders.map(member => {
+    const saved = known.get(member.memberId);
+    const cached = profiles?.get(member.memberId);
+    const memberName = member.displayName === member.memberId ? '' : member.displayName;
+    const savedName = saved?.display_name === member.memberId ? '' : saved?.display_name;
+    return {
+      ...member,
+      displayName: memberName || cached?.displayName || savedName || member.displayName || '',
+      avatar: member.avatar || cached?.avatar || saved?.avatar || '',
+    };
+  });
+  await saveMembers(activeAccountId, groupId, placeholders);
+  rememberProfiles(profiles, placeholders);
 
   // Phase 1 done: let UI show UIDs
   await onPhase1Done?.();
@@ -289,162 +226,107 @@ async function _syncSingleGroup(opts: SyncGroupsOptions): Promise<void> {
   // Signal enrichment starting (total known now)
   onProgress?.({ phase: 'members', current: 0, total: memberIds.length, groupCurrent: 1, groupTotal: 1, currentGroupName: groupName });
 
-  await _fetchGroupMembersComplete({
+  const profilesComplete = await _fetchGroupMembersComplete({
     activeAccountId, auth, groupId, memberIds, placeholders, forceEnrich,
     onProgress: (cur, total) => onProgress?.({
       phase: 'members', current: cur, total,
       groupCurrent: 1, groupTotal: 1, currentGroupName: groupName,
     }),
-    stopRef,
+    stopRef, profiles,
   });
 
   await onGroupEnriched?.();
+  return profilesComplete;
 }
 
 // ── Full-sync mode ────────────────────────────────────────────────────────────
 
-async function _syncAllGroups(opts: SyncGroupsOptions): Promise<void> {
-  const { activeAccountId, auth, onProgress, onPhase1Done, onGroupEnriched, stopRef } = opts;
+export interface ZaloGroupsSyncSummary {
+  groupIds: string[];
+  loadedGroups: number;
+  partialGroups: number;
+  failedGroups: number;
+  cancelled: boolean;
+}
 
-  const res = await ipc.zalo?.getGroups(auth);
-  if (!res?.success) {
-    console.warn('[zaloGroupUtils] getGroups failed:', res?.error);
-    return;
+const runningGroupSync = new Map<string, Promise<ZaloGroupsSyncSummary>>();
+
+async function _syncAllGroups(opts: SyncGroupsOptions): Promise<ZaloGroupsSyncSummary> {
+  const { activeAccountId, auth, onProgress, onPhase1Done, stopRef } = opts;
+  const inventory = await ipc.zalo?.getGroups(auth);
+  const inventoryMap = inventory?.response?.gridVerMap || inventory?.response?.data?.gridVerMap;
+  if (!inventory?.success || !inventoryMap || typeof inventoryMap !== 'object') {
+    throw new Error(inventory?.error || tr('Không lấy được danh sách nhóm từ Zalo.'));
   }
+  const groupIds = Object.keys(inventoryMap).filter(id => /^\d+$/.test(id));
+  const summary = { groupIds, loadedGroups: 0, partialGroups: 0, failedGroups: 0, cancelled: false };
+  const batchSize = 30;
+  const profiles = new Map<string, MemberProfile>();
 
-  const gridVerMap: Record<string, string> = res.response?.gridVerMap ?? {};
-  const groupIds = Object.keys(gridVerMap);
-  console.log(`[zaloGroupUtils] getAllGroups: ${groupIds.length} IDs`);
-  if (groupIds.length === 0) return;
-
-  // Load ALL existing members in one shot (no extra DB queries per group later)
-  const existingMembersRes = await DataAccessor.getAllGroupMembers(activeAccountId);
-  // Cannot read the existing member table (lost connection to the owner's machine / DB error) → STOP: continuing would treat every group as new,
-  // overwrite member names with empty values and reload everything from Zalo.
-  if (isReadFailure(existingMembersRes)) {
-    console.warn('[zaloGroupUtils] abort full group sync — cannot read existing members:', readFailureMessage(existingMembersRes));
-    throw new Error(tr('Không đọc được danh sách thành viên hiện có — đã dừng đồng bộ để không ghi đè dữ liệu. Thử lại sau.'));
+  // Save the inventory first so groups remain visible if a roster request stalls or is cancelled.
+  for (let start = 0; start < groupIds.length && !stopRef?.current; start += batchSize) {
+    const groups = groupIds.slice(start, start + batchSize).map(contactId => ({ contactId }));
+    const saved = await DataAccessor.saveZaloGroupContacts({ zaloId: activeAccountId, groups });
+    if (isReadFailure(saved)) throw new Error(readFailureMessage(saved) || tr('Không lưu được danh sách nhóm.'));
+    onProgress?.({ phase: 'groups', current: start + groups.length, total: groupIds.length });
   }
-  const existingMemberRows: any[] = existingMembersRes?.rows ?? [];
-  const existingCountMap: Record<string, number> = {};
-  const groupMembersMap: Record<string, MemberPlaceholder[]> = {};
-  for (const row of existingMemberRows) {
-    if (!row.group_id || !/^\d+$/.test(row.member_id ?? '')) continue;
-    existingCountMap[row.group_id] = (existingCountMap[row.group_id] || 0) + 1;
-    if (!groupMembersMap[row.group_id]) groupMembersMap[row.group_id] = [];
-    groupMembersMap[row.group_id].push({
-      memberId: row.member_id,
-      displayName: row.display_name || '',
-      avatar: row.avatar || '',
-      role: row.role ?? 0,
-    });
-  }
-
-  const newlySaved: _GroupEnrichItem[] = [];
-  const uidOnlyExisting: _GroupEnrichItem[] = [];
-
-  // Phase 1: getGroupInfo in batches of 50
-  const BATCH_GROUPS = 50;
-  let processed = 0;
-
-  for (let i = 0; i < groupIds.length; i += BATCH_GROUPS) {
-    const batchIds = groupIds.slice(i, i + BATCH_GROUPS);
-    const infoRes = await ipc.zalo?.getGroupInfo({ auth, groupId: batchIds });
-    const batchMap: Record<string, any> = infoRes?.success
-      ? (infoRes.response?.gridInfoMap ?? infoRes.response?.data?.gridInfoMap ?? {})
-      : {};
-
-    for (const [groupId, info] of Object.entries(batchMap)) {
-      const name: string = info.name || info.groupName || '';
-      const avatar: string = info.fullAvt || info.avt || '';
-      const creatorId: string = info.creatorId || '';
-      const adminIds: string[] = info.adminIds || [];
-      const rawMemberIds: string[] = info.memberIds || [];
-      const currentMems: any[] = info.currentMems || [];
-
-      const memInfoMap: Record<string, { displayName: string; avatar: string }> = {};
-      for (const mem of currentMems) {
-        const id = String(mem.id || '').replace(/_0$/, '').trim();
-        if (id) memInfoMap[id] = { displayName: mem.dName || mem.zaloName || '', avatar: mem.avatar || mem.avatar_25 || '' };
-      }
-
-      await DataAccessor.updateContactProfile({
-        zaloId: activeAccountId, contactId: groupId,
-        displayName: name, avatarUrl: avatar, phone: '', contactType: 'group',
-      });
-
-      const alreadyHasMembers = (existingCountMap[groupId] ?? 0) > 0;
-      if (alreadyHasMembers) {
-        // Check if group has UID-only members (getGroupMembersInfo previously failed)
-        const existingMembers = groupMembersMap[groupId] ?? [];
-        const namedCount = existingMembers.filter(m => m.displayName?.trim()).length;
-        if (namedCount < existingMembers.length) {
-          uidOnlyExisting.push({ groupId, groupName: name, memberIds: existingMembers.map(m => m.memberId), placeholders: existingMembers, skipGetGroupMembersInfo: true });
-        }
-        // else: all named → fully enriched, skip
-      } else {
-        const memVerEntries: string[] = Array.isArray(info.memVerList)
-          ? info.memVerList
-          : (info.memVerList && typeof info.memVerList === 'object' ? Object.keys(info.memVerList) : []);
-        const idsToSave =
-          rawMemberIds.length > 0 ? rawMemberIds :
-          currentMems.length > 0 ? currentMems.map((m: any) => String(m.id || '')) :
-          memVerEntries;
-
-        if (idsToSave.length > 0) {
-          const adminSet = new Set([...adminIds, ...adminIds.map(a => a.replace(/_0$/, ''))]);
-          const creatorSet = new Set([creatorId, creatorId.replace(/_0$/, '')]);
-          const members: MemberPlaceholder[] = idsToSave
-            .map(rawId => {
-              const memberId = rawId.replace(/_0$/, '').trim();
-              if (!memberId || !/^\d+$/.test(memberId)) return null;
-              let role = 0;
-              if (creatorSet.has(memberId) || creatorSet.has(rawId)) role = 2;
-              else if (adminSet.has(memberId) || adminSet.has(rawId)) role = 1;
-              const known = memInfoMap[memberId];
-              return { memberId, displayName: known?.displayName || '', avatar: known?.avatar || '', role };
-            })
-            .filter((m): m is MemberPlaceholder => m !== null);
-
-          if (members.length > 0) {
-            await DataAccessor.saveGroupMembers({ zaloId: activeAccountId, groupId, members });
-            await DataAccessor.removeGroupMember({ zaloId: activeAccountId, groupId, memberId: '' });
-            newlySaved.push({ groupId, groupName: name, memberIds: members.map(m => m.memberId), placeholders: members, skipGetGroupMembersInfo: false });
-          }
-        }
-      }
-    }
-
-    processed = Math.min(i + BATCH_GROUPS, groupIds.length);
-    onProgress?.({ phase: 'groups', current: processed, total: groupIds.length });
-    if (i + BATCH_GROUPS < groupIds.length) {
-      await new Promise(r => setTimeout(r, 1000));
-    }
-  }
-
-  console.log(`[zaloGroupUtils] Phase 1 done: ${processed}/${groupIds.length}. New: ${newlySaved.length}, UID-only: ${uidOnlyExisting.length}`);
   await onPhase1Done?.();
 
-  // Phase 2: enrich member details
-  const allToEnrich = [...newlySaved, ...uidOnlyExisting];
-  for (let i = 0; i < allToEnrich.length; i++) {
-    if (stopRef?.current) { console.log('[zaloGroupUtils] Phase 2 stopped by user'); break; }
-    const { groupId, groupName, memberIds, placeholders, skipGetGroupMembersInfo } = allToEnrich[i];
-
-    onProgress?.({ phase: 'members', current: 0, total: memberIds.length, groupCurrent: i + 1, groupTotal: allToEnrich.length, currentGroupName: groupName });
-
-    await _fetchGroupMembersComplete({
-      activeAccountId, auth, groupId, memberIds, placeholders, skipGetGroupMembersInfo,
-      onProgress: (cur, total) => onProgress?.({
-        phase: 'members', current: cur, total,
-        groupCurrent: i + 1, groupTotal: allToEnrich.length, currentGroupName: groupName,
-      }),
-      stopRef,
-    });
-
-    await onGroupEnriched?.();
+  for (let i = 0; i < groupIds.length && !stopRef?.current; i += batchSize) {
+    const batch = groupIds.slice(i, i + batchSize);
+    const response = await ipc.zalo?.getGroupInfo({ auth, groupId: batch });
+    const byId = { ...groupInfoMap(response) };
+    for (const groupId of batch) {
+      if (stopRef?.current) break;
+      if (!byId[groupId] && response?.success) {
+        // Zalo may omit an individual group in the batch. Try an exact lookup.
+        await sleep(250);
+        if (stopRef?.current) break;
+        const individual = await ipc.zalo?.getGroupInfo({ auth, groupId });
+        byId[groupId] = groupInfoMap(individual)[groupId];
+      }
+    }
+    if (stopRef?.current) break;
+    const groups = batch.filter(groupId => byId[groupId]).map(contactId => ({
+      contactId, displayName: String(byId[contactId].name || ''), avatarUrl: String(byId[contactId].fullAvt || byId[contactId].avt || ''),
+    }));
+    if (groups.length > 0) {
+      const saved = await DataAccessor.saveZaloGroupContacts({ zaloId: activeAccountId, groups });
+      if (isReadFailure(saved)) throw new Error(readFailureMessage(saved) || tr('Không lưu được danh sách nhóm.'));
+    }
+    for (const [index, groupId] of batch.entries()) {
+      if (stopRef?.current) break;
+      const info = byId[groupId];
+      if (!info) {
+        summary.failedGroups++;
+        continue;
+      }
+      summary.loadedGroups++;
+      const roster = readZaloRoster(info, activeAccountId);
+      let partial = !roster.complete;
+      if (!roster.restricted && roster.members.length) {
+        const groupName = info.name || groupId;
+        try {
+          const profilesComplete = await _syncSingleGroup({
+            ...opts, groupId, memberIds: roster.members.map(member => member.memberId),
+            placeholders: roster.members, onPhase1Done: undefined, onGroupEnriched: undefined,
+            onProgress: progress => onProgress?.({
+              ...progress, groupCurrent: i + index + 1, groupTotal: groupIds.length, currentGroupName: groupName,
+            }),
+          }, profiles);
+          partial = partial || !profilesComplete;
+        } catch {
+          partial = true;
+        }
+        if (!stopRef?.current) await sleep(250);
+      }
+      if (partial) summary.partialGroups++;
+    }
+    if (i + batchSize < groupIds.length && !stopRef?.current) await sleep(600);
   }
-  console.log('[zaloGroupUtils] Phase 2 done.');
+  summary.cancelled = !!stopRef?.current;
+  await opts.onGroupEnriched?.();
+  return summary;
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
@@ -455,10 +337,18 @@ async function _syncAllGroups(opts: SyncGroupsOptions): Promise<void> {
  * opts.groupId present → single-group: getGroupInfo → enrich (skip getAllGroups)
  * opts.groupId absent  → full sync: getAllGroups → getGroupInfo batches → enrich
  */
-export async function syncZaloGroups(opts: SyncGroupsOptions): Promise<void> {
+export async function syncZaloGroups(opts: SyncGroupsOptions): Promise<ZaloGroupsSyncSummary | void> {
   if (opts.groupId) {
     await _syncSingleGroup(opts);
-  } else {
-    await _syncAllGroups(opts);
+    return;
+  }
+  const active = runningGroupSync.get(opts.activeAccountId);
+  if (active) return active;
+  const task = _syncAllGroups(opts);
+  runningGroupSync.set(opts.activeAccountId, task);
+  try {
+    return await task;
+  } finally {
+    runningGroupSync.delete(opts.activeAccountId);
   }
 }

@@ -24,17 +24,7 @@ interface UseGroupMemberSyncResult {
   syncMembers: (options?: { askConsent?: boolean }) => Promise<GroupMemberSyncOutcome>;
 }
 
-/**
- * Synchronizes Zalo group members through the Zago Care scan endpoint (POST deplaoapp.com/api/scan/group).
- *
- * PRIVACY: the scan sends the account's Zalo session (cookie + IMEI) to the Zago Care server, so it only runs after the
- * user opted in (default OFF since 26.11.0): `ensureHiddenScanConsent()` asks first, `scanGroupViaBackend` re-checks
- * and refuses without consent. See lib/crm/hiddenScanConsent.ts and lib/crm/backendService.ts.
- *
- * The hidden-member scan is available to every Zalo account. Do not add plan,
- * expiry, or local Premium-cache checks here: this hook is used by both CRM
- * Groups and the conversation detail panel.
- */
+/** Sync the authorized roster via GoTek after obtaining consent. */
 export function useGroupMemberSync({
   accountId,
   groupId,
@@ -60,6 +50,7 @@ export function useGroupMemberSync({
       pageId: accountId,
       cookie: account.cookies,
       imei: account.imei,
+      userAgent: account.user_agent,
       groupId,
     });
 
@@ -82,6 +73,7 @@ export function useGroupMemberSync({
       useAppStore.getState().showNotification(tr('Chưa lưu thành viên nhóm: không đọc được danh sách hiện có (mất kết nối). Thử lại sau.'), 'warning');
       return 'failed';
     }
+    const byId = new Map<string, { display_name?: string; avatar?: string }>((existing?.members || []).map(member => [String(member.member_id), member]));
     const existingRoles = new Map(
       (existing?.members || []).map((member: any) => [
         String(member.member_id || member.memberId || member.user_id || member.userId || ''),
@@ -89,19 +81,25 @@ export function useGroupMemberSync({
       ]),
     );
 
-    await DataAccessor.saveGroupMembers({
+    const saved = await DataAccessor.saveGroupMembers({
       zaloId: accountId,
       groupId,
       members: (result.members || []).map((member: any) => {
         const memberId = String(member.userId || member.id || '');
         return {
           memberId,
-          displayName: member.displayName || member.zaloName || memberId,
-          avatar: member.avatar || '',
+          displayName: member.displayName || member.zaloName || byId.get(memberId)?.display_name || '',
+          avatar: member.avatar || byId.get(memberId)?.avatar || '',
           role: Number(member.role ?? existingRoles.get(memberId) ?? 0),
         };
       }),
     });
+    if (isReadFailure(saved)) return 'failed';
+    if (options.askConsent && result.complete === false) {
+      useAppStore.getState().showNotification(
+        tr('Zalo trả về {{count}} thành viên. Danh sách có thể chưa đầy đủ.', { count: result.totalMembers }), 'warning',
+      );
+    }
     onMembersSynced?.();
     return 'synced';
   }, [accountId, groupId, onMembersSynced]);

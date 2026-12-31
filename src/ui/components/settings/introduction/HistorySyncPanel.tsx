@@ -125,6 +125,8 @@ export function HistorySyncPanel() {
         <BulletList items={[
           tr('{{v1}} cuộn lên đầu hội thoại là tự tải thêm tin cũ từ Telegram. Muốn lấy nhanh nhiều tin, bấm biểu tượng tải xuống {{v2}} ở đầu khung chat và nhập số tin (tối đa 5.000).', { v1: b(tr('Tài khoản Telegram cá nhân:')), v2: b(tr('Tải tin nhắn từ Telegram')) }),
           tr('Nút {{v1}} trên thanh trên cùng tải lại tin nhắn của cả tài khoản ở nền; hội thoại tự cập nhật.', { v1: b(tr('Đồng bộ hội thoại và tin nhắn Telegram')) }),
+          tr('Chọn {{v1}} trên thanh trên cùng để tải lịch sử cả tài khoản, hoặc mở cùng chế độ từ nút tải trong một hội thoại. Tải theo từng lô ở chế độ nền, có thể tạm dừng và tiếp tục từ lô đã lưu.', { v1: b(tr('Đồng bộ toàn bộ lịch sử Telegram')) }),
+          tr('Chế độ toàn bộ lưu nội dung và thông tin tệp đính kèm. Ảnh, video và tệp tải khi cần xem để giảm tải cho máy.'),
           tr('{{v1}} Telegram không cho bot tải lại lịch sử chat tuỳ ý — bot chỉ nhận các tin còn trong hàng đợi.', { v1: b('Telegram Bot:') }),
         ]} />
       </Card>

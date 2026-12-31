@@ -274,7 +274,7 @@ export default function ConversationList() {
   // "Đánh dấu đã trả lời hàng loạt" (Bulk mark as replied) (⋮ menu → Auto)
   const [bulkRepliedOpen, setBulkRepliedOpen] = useState(false);
   const autoReadProgress = useAutoReadStore(s => (s.job.status === 'running' ? `${s.job.done}/${s.job.total}` : ''));
-  const [failedAvatars, setFailedAvatars] = useState<Set<string>>(() => new Set());
+  const [failedAvatars, setFailedAvatars] = useState<Map<string, string>>(() => new Map());
   const [ctxMenu, setCtxMenu] = useState<{ contactId: string; zaloId: string; x: number; y: number } | null>(null);
   const [labelPickerId, setLabelPickerId] = useState<string | null>(null);
   const [muteSubmenuId, setMuteSubmenuId] = useState<string | null>(null);
@@ -3473,6 +3473,8 @@ export default function ConversationList() {
           // Owner account badge (only in merged-inbox mode)
           const ownerAcc = mergedInboxMode ? allAccountsList.find(a => a.zalo_id === contact.owner_zalo_id) : null;
           const contactAccount = accountOf(contactZaloId);
+          const avatarKey = JSON.stringify([contactZaloId, contact.contact_id]);
+          const avatarFailed = !!contact.avatar_url && failedAvatars.get(avatarKey) === contact.avatar_url;
           // My Documents always pinned at the top, like Zalo (the merged inbox without an account filter: a shared row, not drawn here)
           const isMyDocs = isMyDocumentsContact(contact, contactAccount);
           return (
@@ -3491,7 +3493,7 @@ export default function ConversationList() {
               className={`group/conv pv-reveal relative w-full flex items-center gap-3 px-3 py-2.5 hover:bg-muted transition-colors cursor-pointer [content-visibility:auto] [contain-intrinsic-size:auto_80px] ${threadLocalLabelsArr.length > 0 ? 'min-h-[72px]' : 'max-h-[80px] min-h-[80px]'} ${activeThreadId === contact.contact_id && activeAccountId === contact.owner_zalo_id ? 'bg-selected hover:bg-selected' : ''}`}
               onClick={() => { if (mergedInboxMode) { handleMergedClick(contact); } else { handleSelect(contact.contact_id, threadType, contact.owner_zalo_id || activeAccountId); setFilterDropdownOpen(false); } }}>
               <div className="pv-avatar relative flex-shrink-0">
-                {isMyDocs && showsMyDocumentsIcon(contactAccount, contact.avatar_url, failedAvatars.has(contact.contact_id)) ? (
+                {isMyDocs && showsMyDocumentsIcon(contactAccount, contact.avatar_url, avatarFailed) ? (
                   <MyDocumentsIcon />
                 ) : threadType === 1 ? (
                   <ConversationGroupAvatar
@@ -3502,19 +3504,19 @@ export default function ConversationList() {
                     observer={groupAvatarObserver}
                     channel={contact.channel || contactAccount?.channel}
                   />
-                ) : contact.avatar_url && !failedAvatars.has(contact.contact_id) ? (
+                ) : contact.avatar_url && !avatarFailed ? (
                   <img src={toLocalMediaUrl(contact.avatar_url)} alt="" loading="lazy" decoding="async" className="w-10 h-10 rounded-full object-cover"
                     onError={() => {
-                      setFailedAvatars(prev => new Set(prev).add(contact.contact_id));
-                      // Retry the avatar for both Zalo + Facebook
+                      setFailedAvatars(prev => new Map(prev).set(avatarKey, contact.avatar_url));
+                      // Route the retry to the account's channel.
                       const ownerId = contact.owner_zalo_id || activeAccountId;
                       if (ownerId) {
                         import('@/lib/contacts/avatarRetry').then(({ handleAvatarError }) =>
-                          handleAvatarError({ ownerId, contactId: contact.contact_id, channel: contact.channel || CHANNEL.ZALO })
+                          handleAvatarError({ ownerId, contactId: contact.contact_id, channel: contact.channel || contactAccount?.channel || CHANNEL.ZALO })
                         ).then(newUrl => {
                           if (newUrl) {
                             updateContact(ownerId, { contact_id: contact.contact_id, avatar_url: newUrl });
-                            setFailedAvatars(prev => { const next = new Set(prev); next.delete(contact.contact_id); return next; });
+                            if (newUrl !== contact.avatar_url) setFailedAvatars(prev => { const next = new Map(prev); next.delete(avatarKey); return next; });
                           }
                         }).catch(() => {});
                       }

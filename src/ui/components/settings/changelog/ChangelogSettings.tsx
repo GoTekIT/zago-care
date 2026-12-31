@@ -20,6 +20,42 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.2.6',
+    date: '12/2026',
+    type: 'minor',
+    highlights: [
+      tr('**Cài mới & Cập nhật kèm Điều khoản Zago Care + Tự động cài đặt Node.js LTS (có hỏi chấp nhận rõ ràng)**: Trình cài Windows (NSIS) hiển thị Điều khoản sử dụng & Chính sách bảo mật Zago Care (GoTek). Khi mở app lần đầu hoặc sau cập nhật, hộp thoại thiết lập kiểm tra sẵn SQLite, Facebook E2EE Bridge & Node.js LTS — chỉ tự động tải/cài Node.js chính chủ (`winget`/`.msi` trên Windows, Homebrew/`.pkg` trên macOS) khi người dùng đồng ý.'),
+      tr('**Tối ưu khởi động, cuộn nhóm đông & tải lại lịch sử Telegram**: Trì hoãn tải màn hình phụ, không chờ Keychain trên hồ sơ macOS mới, đồng bộ lịch sử Telegram theo trang có tạm dừng/tiếp tục và gom tải avatar theo tài khoản.'),
+      tr('**Nâng cấp đồng bộ nhóm Zalo & API GoTek 1.2.3**: Lưu nhóm theo lô, tái sử dụng hồ sơ thành viên, lấy SĐT theo chỉ mục tài khoản + ID, dựng ảo danh sách nhóm đông và xử lý giới hạn thời gian / `Retry-After` với GoTek API.'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('Hiển thị Điều khoản sử dụng & Chính sách bảo mật Zago Care (GoTek) ngay trong trình cài đặt Windows (NSIS) và hộp thoại xác nhận khi mở ứng dụng lần đầu / sau cập nhật.'),
+          tr('Tự động kiểm tra môi trường hỗ trợ (SQLite, Facebook E2EE Bridge, Node.js LTS & npm) và hỏi người dùng chấp nhận tự động cài đặt **Node.js LTS** chính chủ (`winget`/`.msi` trên Windows, Homebrew/`.pkg` trên macOS) để bật đầy đủ Google Gemini CLI, Claude CLI & tiện ích mở rộng.'),
+          tr('Bổ sung nút **Kiểm tra môi trường (Node.js) & Điều khoản** ngay tại Cài đặt → Giới thiệu → Tổng quan để mở lại bất cứ lúc nào.'),
+        ],
+      },
+      {
+        category: 'improved',
+        items: [
+          tr('Mở và cuộn danh sách thành viên Zalo nhẹ hơn. Ảnh đại diện được tải theo vùng hiển thị.'),
+          tr('Đồng bộ nhóm Zalo theo lô và dùng lại hồ sơ thành viên xuất hiện trong nhiều nhóm trong cùng lượt.'),
+          tr('Telegram cá nhân hỗ trợ tải lịch sử theo lô, tạm dừng và tiếp tục từ phần đã lưu.'),
+        ],
+      },
+      {
+        category: 'fixed',
+        items: [
+          tr('Danh sách thành viên lấy số điện thoại đã lưu theo đúng tài khoản và liên hệ.'),
+          tr('API GoTek báo thời gian chờ khi đang bận. Ứng dụng báo lỗi khi mất phản hồi sau khi đã gửi yêu cầu.'),
+          tr('Không gian làm việc mới trên macOS mở mà không yêu cầu Keychain để di chuyển các phiên chưa tồn tại.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.2.5',
     date: '12/2026',
     type: 'hotfix',

@@ -1839,10 +1839,23 @@ class HttpRelayService {
 
             // Groups
             if (method === 'GET' && pathname === '/api/query/groups/members') {
-                return this.json(res, 200, restHandlers.getGroupMembers(employee, params));
+                void restHandlers.getGroupMembers(employee, params)
+                    .then(body => this.json(res, 200, body))
+                    .catch(() => this.json(res, 500, { success: false, error: tr('Không đọc được danh sách thành viên') }));
+                return;
             }
             if (method === 'GET' && pathname === '/api/query/groups/members/page') {
                 return this.json(res, 200, restHandlers.getGroupMembersPage(employee, params));
+            }
+            if (method === 'GET' && pathname === '/api/query/groups/overview') {
+                const accountId = String(params.zaloId || employee.assigned_accounts[0] || '');
+                if (!employee.assigned_accounts.includes(accountId)) {
+                    return this.json(res, 403, { success: false, error: tr('Không có quyền truy cập tài khoản này') });
+                }
+                void DatabaseService.getInstance().getGroupOverview(accountId)
+                    .then(items => this.json(res, 200, { success: true, data: { items } }))
+                    .catch(() => this.json(res, 500, { success: false, error: tr('Không đọc được danh sách nhóm') }));
+                return;
             }
             if (method === 'GET' && pathname === '/api/query/groups/all') {
                 return this.json(res, 200, restHandlers.getAllGroupMembers(employee, params));
@@ -2485,6 +2498,10 @@ class HttpRelayService {
             return this.invokeBossIpc('db:setContactAlias', { zaloId, contactId: aliasPath[0], alias: String(params.alias ?? '') });
         }
         // Contact profile: the handler only emits db:contactProfileUpdated when the profile actually changes (the old REST emitted every time)
+        if (pathname === '/api/command/groups/contacts') {
+            if (!zaloId) return accountRequired();
+            return this.invokeBossIpc('db:saveZaloGroupContacts', { zaloId, groups: params.groups });
+        }
         // MUST come before the delete route (the /conversations/<id> regex also matches "update-profile")
         if (pathname === '/api/command/conversations/update-profile') {
             if (!zaloId) return accountRequired();

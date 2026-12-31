@@ -1,3 +1,5 @@
+import { PAGE_SIZE } from '@/lib/chat/constants';
+import type { ContactItem } from '@/store/chat/chatStore';
 import React, { useEffect } from 'react';
 import { useAccountStore } from '@/store/accounts/accountStore';
 import { consumeLocalReaction } from '@/lib/chat/reactions/localReactionRegistry';
@@ -1112,6 +1114,41 @@ export function useZaloEvents() {
     // ─── Pending employee sender map (must be before event:message handler) ───
     const pendingEmployeeSenders = new Map<string, { employee_id: string; employee_name: string; employee_avatar: string }>();
     const contactRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const contactRefreshInFlight = new Set<string>();
+    const pendingContactRefresh = new Map<string, boolean>();
+    let eventSubscriptionActive = true;
+
+    function scheduleTelegramContactRefresh(accountId: string): void {
+      if (!eventSubscriptionActive || contactRefreshTimers.has(accountId) || contactRefreshInFlight.has(accountId)) return;
+      contactRefreshTimers.set(accountId, setTimeout(async () => {
+        contactRefreshTimers.delete(accountId);
+        const historyOnly = pendingContactRefresh.get(accountId);
+        pendingContactRefresh.delete(accountId);
+        contactRefreshInFlight.add(accountId);
+        try {
+          const chat = useChatStore.getState();
+          const currentCount = chat.contacts[accountId]?.length || 0;
+          const limit = historyOnly ? PAGE_SIZE : Math.max(PAGE_SIZE, Math.min(currentCount, 500));
+          const result = await DataAccessor.getConversations(accountId, limit, 0);
+          if (!eventSubscriptionActive || isReadFailure(result) || !Array.isArray(result?.items)) return;
+          const current = useChatStore.getState().contacts[accountId] || [];
+          if ((historyOnly && result.hasMore) || (!historyOnly && result.hasMore && current.length > limit)) {
+            const updatedIds = new Set(result.items.map((item: ContactItem) => item.contact_id));
+            const tail = historyOnly ? current : current.slice(limit);
+            chat.setContacts(accountId, [...result.items, ...tail.filter(item => !updatedIds.has(item.contact_id))]);
+          } else {
+            chat.setContacts(accountId, result.items);
+          }
+          if (!historyOnly) useAppStore.getState().loadFlags(accountId).catch(() => {});
+        } catch {
+          // Keep the loaded page(s) if the database or relay fails to respond.
+        } finally {
+          contactRefreshInFlight.delete(accountId);
+          if (pendingContactRefresh.has(accountId)) scheduleTelegramContactRefresh(accountId);
+        }
+      }, 300));
+    }
+
     // Electron delivers the IPC notifications independently. A tiny Telegram
     // sticker can finish downloading and emit event:localPath before the
     // preceding event:message has reached this renderer. Keep that path until
@@ -2060,7 +2097,7 @@ export function useZaloEvents() {
       const telegramRefreshSources = new Set([
         'telegram_sync', 'telegram_dialog_state', 'telegram_folder_update', 'telegram_notify_update',
         'telegram_read_outbox', 'telegram_read_inbox',
-        'telegram_avatar', 'telegram_avatar_refresh', 'bot_avatar_user', 'bot_avatar_group',
+        'telegram_avatar_refresh', 'bot_avatar_user', 'bot_avatar_group',
         'telegram_get_messages', 'telegram_new_group_resolved',
         // Background dialog watch / membership reconcile and incremental history batches.
         'telegram_dialog_watch', 'telegram_membership_reconcile', 'telegram_history_batch',
@@ -2070,20 +2107,9 @@ export function useZaloEvents() {
         mergeTelegramBackfill(zaloId, data.threadIds.map(String));
       }
 
-      const pending = contactRefreshTimers.get(zaloId);
-      if (pending) clearTimeout(pending);
-      contactRefreshTimers.set(zaloId, setTimeout(() => {
-        contactRefreshTimers.delete(zaloId);
-        DataAccessor.getConversations(zaloId, 500, 0)
-          .then((result) => {
-            // Read error (employee: BOSS connection lost) → keep the list, do not replace it with an empty one
-            if (!isReadFailure(result) && Array.isArray(result?.items)) {
-              useChatStore.getState().setContacts(zaloId, result.items);
-              useAppStore.getState().loadFlags(zaloId).catch(() => {});
-            }
-          })
-          .catch(() => {});
-      }, 300));
+      const historyOnly = data.source === 'telegram_history_batch';
+      pendingContactRefresh.set(zaloId, historyOnly && pendingContactRefresh.get(zaloId) !== false);
+      scheduleTelegramContactRefresh(zaloId);
     });
 
     const unsubLocalPath = afterCatchUp.on('event:localPath', (data: any) => {
@@ -2509,7 +2535,9 @@ export function useZaloEvents() {
       for (const timer of pendingLocalPathTimers.values()) clearTimeout(timer);
       pendingLocalPathTimers.clear();
       pendingLocalPaths.clear();
+      eventSubscriptionActive = false;
       for (const timer of contactRefreshTimers.values()) clearTimeout(timer);
+      pendingContactRefresh.clear();
       unsubMessage();
       catchUpMessages.close();
       unsubReaction();
@@ -2637,17 +2665,17 @@ export function useZaloEvents() {
       const zaloId = accountOf(data);
       if (!zaloId) return;
       const items: any[] = Array.isArray(data?.contacts) ? data.contacts : [data];
-      const known = new Map((useChatStore.getState().contacts[zaloId] || []).map((item) => [item.contact_id, item]));
+      const patches = new Map<string, Partial<Pick<ContactItem, 'avatar_url' | 'display_name' | 'phone'>>>();
       for (const item of items) {
         const contactId = String(item?.contactId || '');
-        const contact = contactId ? known.get(contactId) : undefined;
-        if (!contact) continue;
-        const patch: { display_name?: string; avatar_url?: string; phone?: string } = {};
-        if (item.displayName && item.displayName !== contact.display_name) patch.display_name = String(item.displayName);
-        if (item.avatarUrl && item.avatarUrl !== contact.avatar_url) patch.avatar_url = String(item.avatarUrl);
-        if (item.phone && item.phone !== (contact as any).phone) patch.phone = String(item.phone);
-        if (Object.keys(patch).length > 0) useChatStore.getState().updateContact(zaloId, { contact_id: contactId, ...patch });
+        if (!contactId) continue;
+        patches.set(contactId, {
+          ...(item.displayName ? { display_name: String(item.displayName) } : {}),
+          ...(item.avatarUrl ? { avatar_url: String(item.avatarUrl) } : {}),
+          ...(item.phone ? { phone: String(item.phone) } : {}),
+        });
       }
+      useChatStore.getState().applyContactProfiles(zaloId, patches);
     }));
     // Conversation deleted on another machine → removed from the list + message memory; if open, it is closed (as when deleting it yourself)
     unsubs.push(ipc.on('db:conversationDeleted', (data: any) => {

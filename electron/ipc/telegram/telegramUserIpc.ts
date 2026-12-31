@@ -54,6 +54,19 @@ function getTopicRootMessageId(params: LegacyTelegramForumTopicContext): string 
   return topicRootMessageId;
 }
 
+function telegramHistoryAction(
+  params: { accountId?: unknown; chatId?: unknown } | undefined,
+  handler: typeof TelegramUser.getBulkHistoryStatus,
+) {
+  const accountId = optionalId(params?.accountId);
+  const chatId = optionalId(params?.chatId);
+  if (!accountId || accountId.startsWith('-') || (params?.chatId !== undefined && !chatId)) {
+    return { success: false, error: tr('Tài khoản hoặc hội thoại Telegram không hợp lệ.') };
+  }
+  try { return handler({ accountId, chatId }); }
+  catch (error: any) { return { success: false, error: error?.message || tr('Không thể đọc trạng thái đồng bộ.') }; }
+}
+
 export function registerTelegramUserIpc(): void {
   // ── Send OTP code ───────────────────────────────────────────────────────
   ipcMain.handle('telegramUser:sendCode', async (_event, phoneNumber: string) => {
@@ -167,6 +180,13 @@ export function registerTelegramUserIpc(): void {
       return { success: false, error: err.message };
     }
   });
+
+  ipcMain.handle('telegramUser:bulkHistoryStatus', (_event, params) =>
+    telegramHistoryAction(params, TelegramUser.getBulkHistoryStatus));
+  ipcMain.handle('telegramUser:startBulkHistory', (_event, params) =>
+    telegramHistoryAction(params, TelegramUser.startBulkHistory));
+  ipcMain.handle('telegramUser:pauseBulkHistory', (_event, params) =>
+    telegramHistoryAction(params, TelegramUser.pauseBulkHistory));
 
   // ── Fetch self avatar ──────────────────────────────────────────────────
   ipcMain.handle('telegramUser:fetchSelfAvatar', async (_event, accountId: string) => {
