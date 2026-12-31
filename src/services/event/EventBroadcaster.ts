@@ -2,6 +2,7 @@ import { BrowserWindow } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import Logger from '../../utils/Logger';
+import { safeSend } from '../../utils/electron/safeSend';
 import { ZALO_PINNED_MESSAGE_TOPIC } from '../../shared/zalo/zaloMessagePins';
 import { normalizeZaloMessageImages } from '../../utils/zalo/zaloImageUrl';
 import DatabaseService from '../database/DatabaseService';
@@ -215,7 +216,7 @@ class EventBroadcaster {
         if (this.window && !this.window.isDestroyed()) {
             // Sanitise BigInt before sending over IPC
             const safeData = EventBroadcaster.sanitizeBigInt(data);
-            this.window.webContents.send(channel, safeData);
+            safeSend(this.window, channel, safeData);
         }
     }
 
@@ -225,9 +226,7 @@ class EventBroadcaster {
      *   Boss relay → Employee handlePushedEvent → send → hook → relay → loop!
      */
     public static sendDirect(channel: string, data: any): void {
-        if (this.window && !this.window.isDestroyed()) {
-            this.window.webContents.send(channel, data);
-        }
+        safeSend(this.window, channel, data);
     }
 
     /**

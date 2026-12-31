@@ -11,6 +11,7 @@ import HttpRelayService from '../../../src/services/http/HttpRelayService';
 import ConnectionManager from '../../../src/utils/connection/ConnectionManager';
 import EventBroadcaster from '../../../src/services/event/EventBroadcaster';
 import Logger from '../../../src/utils/Logger';
+import { safeSend } from '../../../src/utils/electron/safeSend';
 import { credentialsChanged, isWrongPasswordLogin, normalizeBossUrl } from '../../../src/shared/employee/employeeConnection';
 import { runInRuntimeScope } from '../../../src/services/database/dbScope';
 import { tr } from '../../../src/shared/i18n';
@@ -301,11 +302,9 @@ export function registerWorkspaceIpc(mainWindow: BrowserWindow | null): void {
                 if (newActiveWs) {
                     AppModeManager.getInstance().clearOverride();
 
-                    if (mainWindow && !mainWindow.isDestroyed()) {
-                        mainWindow.webContents.send('workspace:switched', {
-                            workspace: newActiveWs,
-                        });
-                    }
+                    safeSend(mainWindow, 'workspace:switched', {
+                        workspace: newActiveWs,
+                    });
                     Logger.log(`[workspaceIpc] Deleted active workspace → switched to "${newActiveWs.name}"`);
                 }
             }
@@ -421,11 +420,9 @@ export function registerWorkspaceIpc(mainWindow: BrowserWindow | null): void {
                 }
 
                 // Notify the renderer to reload state (the renderer initializes RestQueryService from the URL/token in this payload)
-                if (mainWindow && !mainWindow.isDestroyed()) {
-                    mainWindow.webContents.send('workspace:switched', {
-                        workspace: switchedWorkspace,
-                    });
-                }
+                safeSend(mainWindow, 'workspace:switched', {
+                    workspace: switchedWorkspace,
+                });
             }
             return result;
         } catch (err: any) {

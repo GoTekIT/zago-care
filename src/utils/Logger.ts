@@ -130,6 +130,7 @@ class Logger {
     private buffer: LogEntry[] = [];
     private listener: ((entry: LogEntry) => void) | null = null;
     private consoleHooked = false;
+    private notifyingListener = false;
     /** Renderer: limit for logs sent to main. */
     private readonly forwardLimiter = new LogRateLimiter();
     /** Main: limit for logs received from the renderer (IPC + console-message). */
@@ -172,7 +173,23 @@ class Logger {
         const entry: LogEntry = { ts: Date.now(), level, msg };
         this.buffer.push(entry);
         if (this.buffer.length > MAX_BUFFER) this.buffer.shift();
-        try { this.listener?.(entry); } catch { /* a failing listener must not crash the log */ }
+        // Break infinite recursion: Electron's webFrameMain.send() logs via console.error
+        // when a frame is disposed, which would otherwise re-enter Logger.record() → webContents.send().
+        if (
+            this.notifyingListener ||
+            msg.includes('Error sending from webFrameMain') ||
+            msg.includes('Render frame was disposed')
+        ) {
+            return msg;
+        }
+        this.notifyingListener = true;
+        try {
+            this.listener?.(entry);
+        } catch {
+            /* a failing listener must not crash the log */
+        } finally {
+            this.notifyingListener = false;
+        }
         return msg;
     }
 

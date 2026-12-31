@@ -11,6 +11,7 @@
  * Results keep the exact shape of the old IPC: start → { success, url?, error? }, stop → { success, error? }, status → { active, url }.
  */
 import { BrowserWindow } from 'electron';
+import { safeSend } from '../../utils/electron/safeSend';
 import IntegrationRegistry from './IntegrationRegistry';
 import TunnelService from '../tunnel/TunnelService';
 import Logger from '../../utils/Logger';
@@ -35,7 +36,7 @@ function cloudPaymentsUrl(cloud: CloudTunnelApi): string | null {
 
 function sendTunnelChanged(port: number, url: string | null): void {
     BrowserWindow.getAllWindows().forEach(w => {
-        if (!w.isDestroyed()) w.webContents.send('tunnel:changed', { port, url });
+        safeSend(w, 'tunnel:changed', { port, url });
     });
 }
 
@@ -74,11 +75,11 @@ export async function startPaymentsTunnel(): Promise<{ success: boolean; url?: s
         }
         const url = await TunnelService.start(port, 'Webhook Gateway');
         // Notify all renderer windows of the tunnel URL change
-        BrowserWindow.getAllWindows().forEach(w => w.webContents.send('tunnel:changed', { port, url }));
+        BrowserWindow.getAllWindows().forEach(w => safeSend(w, 'tunnel:changed', { port, url }));
         // Tunnel died / restarted by itself (Quick Tunnel → new URL) → notify the renderer. Listener per session: removed automatically when switched off / on again.
         TunnelService.onChange(port, (nextUrl) => {
             BrowserWindow.getAllWindows().forEach(w => {
-                if (!w.isDestroyed()) w.webContents.send('tunnel:changed', { port, url: nextUrl });
+                safeSend(w, 'tunnel:changed', { port, url: nextUrl });
             });
         });
         return { success: true, url };
@@ -99,7 +100,7 @@ export async function stopPaymentsTunnel(): Promise<{ success: boolean; error?: 
             lastCloudPaymentsUrl = null;
         }
         await TunnelService.stop(port);
-        BrowserWindow.getAllWindows().forEach(w => w.webContents.send('tunnel:changed', { port, url: null }));
+        BrowserWindow.getAllWindows().forEach(w => safeSend(w, 'tunnel:changed', { port, url: null }));
         return { success: true };
     } catch (e: any) {
         return { success: false, error: e.message };

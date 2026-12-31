@@ -72,6 +72,7 @@ import { createHungWindowGuard } from './app/hungWindow';
 import { BOOT_PROBE_TIMEOUT_MS, createBootWatchdog } from './app/bootWatchdog';
 import { createProcessLabeler } from './app/processLabels';
 import { noteWindowHidden, noteWindowShown, startMemoryMonitor } from '../src/utils/startup/memoryMonitor';
+import { safeSend } from '../src/utils/electron/safeSend';
 import { dbReads } from '../src/services/database/read/DbReadClient';
 import { walCheckpoints } from '../src/services/database/checkpoint/WalCheckpointClient';
 import { telegramCrypto } from '../src/services/telegram/crypto/TelegramCryptoWorker';
@@ -477,7 +478,7 @@ function createWindow() {
   const linkOptions = { isDev, devOrigin: 'http://localhost:27799', entryFile: path.join(__dirname, '../../dist/index.html') };
   // Telegram / Zalo group links: the UI opens the conversation / Mini App inside the app (app:openChatLink), not in the browser
   const openLinkOutside = (url: string) => {
-    if (isInAppChatLink(url) && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:openChatLink', url);
+    if (isInAppChatLink(url)) safeSend(mainWindow, 'app:openChatLink', url);
     else if (isExternalUrl(url)) shell.openExternal(url).catch(() => {});
   };
   mainWindow.webContents.on('will-navigate', (details: any) => {
@@ -520,6 +521,8 @@ function createWindow() {
   });
   const recentRendererCrashes: number[] = [];
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    // Stop sending IPC logs/events to the dead frame immediately
+    rendererReportedReady = false;
     // Logger (not console): visible in Settings → Logs of the installed build
     Logger.error(`[main] Renderer process gone: ${details.reason} (exitCode=${details.exitCode})`);
     if (details.reason === 'clean-exit') return;
@@ -676,26 +679,26 @@ function createWindow() {
   mainWindow.on('focus', () => {
     // macOS: cancel dock bounce via stored ID; Windows/Linux: cancel flashFrame
     cancelDockBounce();
-    mainWindow?.webContents.send('app:windowFocus', true);
+    safeSend(mainWindow, 'app:windowFocus', true);
   });
-  mainWindow.on('blur', () => mainWindow?.webContents.send('app:windowFocus', false));
+  mainWindow.on('blur', () => safeSend(mainWindow, 'app:windowFocus', false));
   // Hidden / minimized for a long time: release the window's image cache + write RAM to the Log (utils/startup/memoryMonitor.ts)
   mainWindow.on('minimize', () => {
-    mainWindow?.webContents.send('app:windowFocus', false);
+    safeSend(mainWindow, 'app:windowFocus', false);
     if (mainWindow) noteWindowHidden(mainWindow);
   });
   mainWindow.on('restore', () => {
     cancelDockBounce();
-    mainWindow?.webContents.send('app:windowFocus', true);
+    safeSend(mainWindow, 'app:windowFocus', true);
     noteWindowShown();
   });
   mainWindow.on('hide', () => {
-    mainWindow?.webContents.send('app:windowFocus', false);
+    safeSend(mainWindow, 'app:windowFocus', false);
     if (mainWindow) noteWindowHidden(mainWindow);
   });
   mainWindow.on('show', () => {
     cancelDockBounce();
-    mainWindow?.webContents.send('app:windowFocus', true);
+    safeSend(mainWindow, 'app:windowFocus', true);
     noteWindowShown();
     // Re-apply the overlay after showing again
     if (process.platform === 'win32' && currentIconIsDot && cachedOverlayDot && !cachedOverlayDot.isEmpty()) {
@@ -847,9 +850,15 @@ function registerWindowControls() {
   // ─── Log (Logger) → renderer ─────────────────────────────────
   // Hook the global console so that direct console.* calls (not through Logger) also go into the buffer
   Logger.installConsoleHook();
-  // Forward each new log entry to the Log tab (no throttling, the buffer is capped at 2000 lines)
+  // Forward each new log entry to the Log tab (guarded against disposed/reloading frames)
   Logger.onEntry((entry) => {
-    try { mainWindow?.webContents.send('log:entry', entry); } catch { /* window already closed */ }
+    if (isQuitting || !rendererReportedReady || !mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      if (mainWindow.webContents.isLoading()) return;
+    } catch {
+      return;
+    }
+    safeSend(mainWindow, 'log:entry', entry);
   });
   ipcMain.handle('log:getBuffer', () => Logger.getBuffer());
   ipcMain.handle('log:clear', () => { Logger.clearBuffer(); return true; });
@@ -1008,9 +1017,7 @@ function registerWindowControls() {
 
     // Short delay to make sure the renderer is ready to receive IPC
     setTimeout(() => {
-      try {
-        mainWindow?.webContents.send('app:openThread', { zaloId, threadId, threadType });
-      } catch {}
+      safeSend(mainWindow, 'app:openThread', { zaloId, threadId, threadType });
     }, 80);
   });
 }
@@ -1053,13 +1060,11 @@ function handleDeepLink(url: string): void {
         setTimeout(() => { try { mainWindow?.setAlwaysOnTop(false); } catch {} }, 200);
 
         setTimeout(() => {
-          try {
-            mainWindow?.webContents.send('app:openThread', {
-              zaloId: accountId,
-              threadId,
-              threadType,
-            });
-          } catch {}
+          safeSend(mainWindow, 'app:openThread', {
+            zaloId: accountId,
+            threadId,
+            threadType,
+          });
         }, 80);
         break;
       }
@@ -1386,7 +1391,14 @@ app.whenReady().then(async () => {
   startMainThreadWatchdog();
   // RAM per process (main, windows by name, GPU…) → Log "[Hiệu năng] RAM Zago Care …" (performance) every 30 minutes, and
   // "[Hiệu năng] RAM cao …" as soon as one process passes 1.5 GB
+  const isLowRamMachine = require('os').totalmem() <= 9 * 1024 ** 3;
   startMemoryMonitor(() => app.getAppMetrics(), {
+    limitMb: isLowRamMachine ? 768 : 1536,
+    stepMb: isLowRamMachine ? 256 : 512,
+    onHighMemory: () => {
+      try { DatabaseService.getInstance().shrinkMemory(); } catch {}
+      safeSend(mainWindow, 'app:trimMemory');
+    },
     labels: createProcessLabeler({
       mainContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
       inAppBrowserContents: () => (inAppBrowserWindow && !inAppBrowserWindow.isDestroyed() ? inAppBrowserWindow.webContents : null),
@@ -1431,6 +1443,10 @@ app.whenReady().then(async () => {
   app.on('child-process-gone', (_event, details) => {
     if (details.reason === 'clean-exit') return;
     Logger.warn(`[main] Child process gone: ${details.type}${details.name ? ` (${details.name})` : ''} ${details.reason} exitCode=${details.exitCode}`);
+    if (details.reason === 'killed' || details.reason === 'oom' || details.reason === 'crashed') {
+      try { DatabaseService.getInstance().shrinkMemory(); } catch {}
+      safeSend(mainWindow, 'app:trimMemory');
+    }
   });
   powerMonitor.on('suspend', () => {
     noteSystemPower('suspend');
@@ -1799,7 +1815,7 @@ app.whenReady().then(async () => {
     PluginsPlatform.getInstance().init({
       fork: forkElectron,
       notifyRenderer: (channel: string, payload: any) => {
-        try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload); } catch {}
+        safeSend(mainWindow, channel, payload);
       },
     });
     protocol.handle('deplao-plugin', (request) => handlePluginRequest(request as any, {

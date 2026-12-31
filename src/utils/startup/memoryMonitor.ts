@@ -11,6 +11,7 @@
  * whose private memory passes BIG_PROCESS_MB is reported at once ("[Hiệu năng] RAM cao"), not only at the next 30-minute line.
  */
 import Logger from '../Logger';
+import { safeSend } from '../electron/safeSend';
 import { appLocale } from '../../shared/i18n';
 
 export interface AppProcessMetric {
@@ -117,6 +118,7 @@ export function createBigProcessWatch(opts: {
     metrics: () => AppProcessMetric[];
     labels?: ProcessLabels;
     warn: (msg: string) => void;
+    onHighMemory?: () => void;
     limitMb?: number;
     stepMb?: number;
 }): () => void {
@@ -129,6 +131,7 @@ export function createBigProcessWatch(opts: {
             const labels = readLabels(opts.labels);
             const names = big.map(m => `${processName(m, labels)} ${fmt(privateMb(m))} MB`).join(', ');
             opts.warn(`[Hiệu năng] RAM cao: ${names} (${describeAppMemory(metrics, labels)})`);
+            try { opts.onHighMemory?.(); } catch { /* ignore */ }
         } catch { /* a failed measurement does not affect the app */ }
     };
 }
@@ -147,7 +150,10 @@ function logMemory(reason: string): void {
 }
 
 /** main.ts (after app ready): writes RAM per process every 30 minutes and reports a process that grows too big. */
-export function startMemoryMonitor(metrics: () => AppProcessMetric[], opts: { labels?: ProcessLabels } = {}): void {
+export function startMemoryMonitor(
+    metrics: () => AppProcessMetric[],
+    opts: { labels?: ProcessLabels; limitMb?: number; stepMb?: number; onHighMemory?: () => void } = {},
+): void {
     if (started) return;
     started = true;
     metricsFn = metrics;
@@ -155,7 +161,14 @@ export function startMemoryMonitor(metrics: () => AppProcessMetric[], opts: { la
     logMemory('khi mở app');
     const timer = setInterval(() => logMemory('định kỳ'), MEMORY_LOG_INTERVAL_MS);
     (timer as any).unref?.();
-    const checkBig = createBigProcessWatch({ metrics, labels: opts.labels, warn: msg => Logger.warn(msg) });
+    const checkBig = createBigProcessWatch({
+        metrics,
+        labels: opts.labels,
+        limitMb: opts.limitMb,
+        stepMb: opts.stepMb,
+        onHighMemory: opts.onHighMemory,
+        warn: msg => Logger.warn(msg),
+    });
     const bigTimer = setInterval(checkBig, BIG_PROCESS_CHECK_MS);
     (bigTimer as any).unref?.();
 }
@@ -169,7 +182,7 @@ export function noteWindowHidden(win: WindowLike): void {
         try {
             if (win.isDestroyed() || (win.isVisible() && !win.isMinimized())) return;
             logMemory('cửa sổ ẩn 2 phút, nhả bộ đệm');
-            win.webContents.send('app:trimMemory');
+            safeSend(win, 'app:trimMemory');
         } catch { /* the window was just closed */ }
     }, TRIM_AFTER_HIDDEN_MS);
     (trimTimer as any).unref?.();

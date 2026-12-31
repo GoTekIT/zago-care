@@ -13,6 +13,7 @@
  *    new base snapshot for the new scope (the old base + segments on R2 are replaced, as with every base snapshot). Each engine filters by its own scope.
  */
 import * as fs from 'fs';
+import { safeSend } from '../../../utils/electron/safeSend';
 import * as path from 'path';
 import type {
     CloudScope, DbSyncMode, DbSyncStatus, DbSyncWorkspaceStatus, RemoteDbCopy, RestoreProgress, RestoreRequest, SyncLogEntry,
@@ -669,7 +670,7 @@ function broadcastWorkspaceReload(ws: Workspace): void {
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         const { BrowserWindow } = require('electron');
         for (const win of BrowserWindow.getAllWindows()) {
-            if (!win.isDestroyed()) win.webContents.send('workspace:switched', { workspace: { ...ws } });
+            safeSend(win, 'workspace:switched', { workspace: { ...ws } });
         }
     } catch { /* no window */ }
 }

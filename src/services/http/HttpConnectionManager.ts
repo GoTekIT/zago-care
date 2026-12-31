@@ -1,6 +1,7 @@
 import HttpClientService, { type ConnectResult, type ServiceStatusInfo, type SnapshotMeta, type WakeKind } from './HttpClientService';
 import WorkspaceManager from '../../utils/app/WorkspaceManager';
 import Logger from '../../utils/Logger';
+import { safeSend } from '../../utils/electron/safeSend';
 import { removeBossSession, seedBossSession, setBossSession } from './bossSessionAuth';
 import { BrowserWindow, powerMonitor } from 'electron';
 import {
@@ -620,9 +621,7 @@ class HttpConnectionManager {
     }
 
     private sendToRenderer(channel: string, data: any): void {
-        if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-            this.mainWindow.webContents.send(channel, data);
-        }
+        safeSend(this.mainWindow, channel, data);
     }
 }
 

@@ -54,7 +54,7 @@ import { TELEGRAM_TOP_MESSAGE_ID_SQL, telegramTopMessageIdParams } from './teleg
 import { currentDbScope, getUiRemoteWorkspace, runWithDbPath, setUiRemoteWorkspace, type UiRemoteWorkspace } from './dbScope';
 import { dbReads } from './read/DbReadClient';
 import { walCheckpoints } from './checkpoint/WalCheckpointClient';
-import { ioPressureRemainingMs } from '../../utils/startup/ioPressure';
+import { ioPressureRemainingMs, isBulkSyncActive } from '../../utils/startup/ioPressure';
 import { tr } from '../../shared/i18n';
 
 /** One SELECT statement of the read plan: 'all' = query(), 'get' = queryOne(). */
@@ -13853,26 +13853,60 @@ class DatabaseService {
         });
     }
 
+    /** Release unused SQLite page-cache memory back to the OS immediately without closing connections. */
+    public shrinkMemory(): void {
+        try {
+            if (!this.initialized || !db || !db.open) return;
+            db.pragma('shrink_memory');
+        } catch { /* non-fatal */ }
+    }
+
+    private lastLowDiskFtsWarnAt = 0;
+
     private async runMessageSearchIndex(): Promise<void> {
         const target = db;
         if (!target || this.searchIndexRunning) return;
         this.searchIndexRunning = true;
         try {
+            const lowRam = os.totalmem() <= 9 * 1024 ** 3;
+            let largeDb = false;
+            try {
+                largeDb = Boolean(this.dbPath && fs.statSync(this.dbPath).size >= 1.5 * 1024 ** 3);
+            } catch {}
+            const backfillOptions = (lowRam || largeDb)
+                ? { span: 150, maxSpan: 400, pauseMs: 1_500 }
+                : { span: 500, maxSpan: 2_500, pauseMs: 300 };
+
             const result = await runMessageSearchBackfill({
                 conn: () => (db === target ? target : null),
                 sleep: (ms) => new Promise((resolve) => { const t = setTimeout(resolve, ms); (t as any).unref?.(); }),
                 now: () => Date.now(),
                 // Asleep, or just woke up (Windows reloads memory from disk, channels catch up), or the app is struggling (busy disk /
-                // RAM full, utils/startup/ioPressure): wait for a quiet machine again
+                // RAM full, utils/startup/ioPressure), or free disk < 10 GB: wait for a safe machine state again
                 holdMs: () => {
-                    if (this.bulkSyncDepth > 0) return 5_000;
+                    if (this.bulkSyncDepth > 0 || isBulkSyncActive()) return 10_000;
                     if (this.systemAsleep) return 30_000;
                     const sinceWake = Date.now() - lastWakeOrStartAt();
                     if (sinceWake < MESSAGE_SEARCH_INDEX_QUIET_MS) return MESSAGE_SEARCH_INDEX_QUIET_MS - sinceWake;
+                    try {
+                        const statfsSync = (fs as any).statfsSync;
+                        if (typeof statfsSync === 'function' && this.dbPath) {
+                            const s = statfsSync(path.dirname(this.dbPath));
+                            const freeBytes = Number(s?.bavail) * Number(s?.bsize);
+                            if (Number.isFinite(freeBytes) && freeBytes > 0 && freeBytes < 10 * 1024 ** 3) {
+                                const nowMs = Date.now();
+                                if (nowMs - this.lastLowDiskFtsWarnAt > 30 * 60_000) {
+                                    this.lastLowDiskFtsWarnAt = nowMs;
+                                    Logger.warn('[Tìm kiếm] Tạm dừng lập chỉ mục nền do dung lượng ổ đĩa trống thấp (< 10 GB)');
+                                }
+                                return 60_000;
+                            }
+                        }
+                    } catch { /* ignore statfs failure */ }
                     return ioPressureRemainingMs();
                 },
                 log: (message) => Logger.log(message),
-            });
+            }, backfillOptions);
             if (result !== 'stopped') this.scheduleRetiredIndexDrop(target, Date.now());
         } catch (err: any) {
             Logger.warn(`[DatabaseService] Search index fill stopped: ${err?.message || err}`);

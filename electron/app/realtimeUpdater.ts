@@ -7,6 +7,7 @@ import * as path from 'path';
 import axios from 'axios';
 import { autoUpdater } from 'electron-updater';
 import Logger from '../../src/utils/Logger';
+import { safeSend } from '../../src/utils/electron/safeSend';
 
 export type UpdateSourceMode = 'auto' | 'gotekit' | 'gomediait';
 
@@ -439,9 +440,7 @@ export function setupRealtimeUpdater(
   const sendToRenderer = (channel: string, payload?: any) => {
     try {
       const win = getMainWindow();
-      if (win && !win.isDestroyed()) {
-        win.webContents.send(channel, payload);
-      }
+      safeSend(win, channel, payload);
     } catch {}
   };
 

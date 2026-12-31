@@ -20,6 +20,31 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.2.8',
+    date: '12/2026',
+    type: 'hotfix',
+    highlights: [
+      tr('**Sửa triệt để lỗi crash `SIGTRAP` / tràn RAM V8 (2 GB)**: Chặn đứt vòng lặp đệ quy vô hạn giữa `Logger` và `webContents.send("log:entry")` khi giao diện reload, ngủ dậy hoặc frame vừa bị thu hồi.'),
+      tr('**Ngăn bão ghi đĩa & quá tải RAM trên máy 8 GB / ổ đĩa sắp đầy**: Phanh tốc độ lập chỉ mục tìm kiếm nền FTS5 (`messages_fts`), tự tạm dừng khi ổ đĩa trống < 10 GB và chủ động giải phóng bộ đệm RAM SQLite + Chromium sớm hơn ở ngưỡng 768 MB.'),
+    ],
+    changes: [
+      {
+        category: 'fixed',
+        items: [
+          tr('Thêm cờ chống đệ quy (`notifyingListener`) và bỏ qua các thông báo `Error sending from webFrameMain` / `Render frame was disposed` trong `Logger.ts` để triệt tiêu hoàn toàn crash `SIGTRAP` OOM (V8 Heap chạm 2.03 GB).'),
+          tr('Bọc an toàn `safeSend` (`src/utils/electron/safeSend.ts`) cho toàn bộ lệnh gửi IPC main → renderer (`electron/main.ts`, `EventBroadcaster`, `realtimeUpdater`, `wakeRepaint`, `workspaceIpc`, `HttpConnectionManager`, `PaymentsTunnel`, `EnvironmentSetupService`, `CloudflareService`, `dbsync`, `memoryMonitor`) và đặt `rendererReportedReady = false` ngay khi `render-process-gone`.'),
+        ],
+      },
+      {
+        category: 'improved',
+        items: [
+          tr('Phanh tốc độ `runMessageSearchBackfill` (FTS5) trên máy RAM ≤ 9 GB hoặc CSDL ≥ 1,5 GB (`span: 150`, `maxSpan: 400`, `pauseMs: 1.5s`), nhường khi `isBulkSyncActive()` và tự tạm dừng an toàn khi dung lượng ổ đĩa trống `< 10 GB`.'),
+          tr('Chủ động gọi `PRAGMA shrink_memory` của SQLite và `app:trimMemory` của Chromium ở ngưỡng `768 MB` trên máy 8 GB RAM (thay vì `1.536 MB`) và ngay khi tiến trình con (`GPU` / `Network` / `Utility`) bị hệ điều hành thu hồi hoặc lỗi.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.2.7',
     date: '12/2026',
     type: 'hotfix',

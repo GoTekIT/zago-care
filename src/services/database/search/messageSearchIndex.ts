@@ -291,6 +291,8 @@ export interface BackfillRunDeps {
 export interface BackfillRunOptions {
   /** rowids per batch at the start (adapted to keep one batch around 5-15 ms). */
   span?: number;
+  /** Maximum rowids per batch (lowered on low-RAM / huge-DB machines to avoid WAL storms). */
+  maxSpan?: number;
   /** Pause between two batches. */
   pauseMs?: number;
 }
@@ -308,7 +310,8 @@ export async function runMessageSearchBackfill(deps: BackfillRunDeps, options: B
   let state = readBackfillState(target);
   if (!state) return 'idle';
   const pauseMs = Math.max(0, options.pauseMs ?? 300);
-  let span = Math.min(MAX_SPAN, Math.max(1, Math.floor(options.span ?? 500)));
+  const maxSpan = Math.min(MAX_SPAN, Math.max(MIN_SPAN, Math.floor(options.maxSpan ?? MAX_SPAN)));
+  let span = Math.min(maxSpan, Math.max(1, Math.floor(options.span ?? 500)));
   const started = deps.now();
   let inserted = 0;
   let removed = 0;
@@ -327,7 +330,7 @@ export async function runMessageSearchBackfill(deps: BackfillRunDeps, options: B
     inserted += step.inserted;
     removed += step.removed;
     state = step.state;
-    if (took < 10 && span < MAX_SPAN) span = Math.min(MAX_SPAN, Math.ceil(span * 1.5));
+    if (took < 10 && span < maxSpan) span = Math.min(maxSpan, Math.ceil(span * 1.5));
     else if (took > 30 && span > MIN_SPAN) span = Math.max(MIN_SPAN, Math.round(span / 2));
     const tenth = Math.floor((backfillPercent(state) ?? 100) / 10);
     if (state && tenth > loggedTenth) {

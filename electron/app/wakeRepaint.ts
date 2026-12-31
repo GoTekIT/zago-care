@@ -12,6 +12,7 @@ export const WAKE_PAINT_SLOW_MS = 2_000;
 export const WAKE_PAINT_TIMEOUT_MS = 20_000;
 /** A second wake report within this window is the same wake. */
 export const DUPLICATE_WAKE_MS = 5_000;
+import { safeSend } from '../../src/utils/electron/safeSend';
 
 /**
  * Chromium features to turn off, as ONE comma-separated value: a second appendSwitch('disable-features') replaces the
@@ -60,7 +61,7 @@ export function createWakePaintCheck(deps: WakePaintDeps) {
       const id = ++seq;
       pending = { id, at: deps.now() };
       try { win.webContents.invalidate(); } catch { /* the window is closing */ }
-      try { win.webContents.send(WAKE_PAINT_REQUEST, id); } catch { /* the window is closing */ }
+      safeSend(win, WAKE_PAINT_REQUEST, id);
       deps.setTimer(() => {
         if (pending?.id !== id) return;
         pending = null;

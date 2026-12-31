@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import Logger from '../../utils/Logger';
+import { safeSend } from '../../utils/electron/safeSend';
 
 export const TERMS_VERSION = '2026-12';
 export const TERMS_URL = 'https://zago.gotek.asia/dieu-khoan';
@@ -197,9 +198,7 @@ function findBridgeE2eePath(): string | null {
 function emitProgress(payload: EnvSetupProgress): void {
     try {
         for (const win of BrowserWindow.getAllWindows()) {
-            if (!win.isDestroyed()) {
-                win.webContents.send('env:setupProgress', payload);
-            }
+            safeSend(win, 'env:setupProgress', payload);
         }
     } catch {}
 }

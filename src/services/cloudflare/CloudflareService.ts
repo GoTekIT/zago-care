@@ -29,6 +29,7 @@ import { createGoogleDrive } from './gdrive';
 import { createCloudUsage } from './usage';
 import { WORKERS_PERMISSION_LABELS } from './workers/validate';
 import Logger from '../../utils/Logger';
+import { safeSend } from '../../utils/electron/safeSend';
 import { tr } from '../../shared/i18n';
 
 type Area = 'connection' | 'tunnel' | 'media' | 'db';
@@ -440,9 +441,7 @@ export class CloudflareService implements CloudflareCore {
                 const { BrowserWindow } = require('electron');
                 const windows: any[] = BrowserWindow?.getAllWindows?.() || [];
                 for (const win of windows) {
-                    try {
-                        if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(CLOUD_CHANGED_EVENT, payload);
-                    } catch { /* window is closing */ }
+                    safeSend(win, CLOUD_CHANGED_EVENT, payload);
                 }
             }
         } catch { /* test / Electron not available yet */ }
