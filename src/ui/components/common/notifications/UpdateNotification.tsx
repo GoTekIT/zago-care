@@ -22,8 +22,8 @@ async function fetchAggregatedNotes(currentVersion: string, targetVersion: strin
     if (!res.ok) return '';
     const releases: any[] = await res.json();
 
-    // Collect releases newer than current version, up to target
-    const notes: string[] = [];
+    // Collect releases newer than current version, up to target (sorted newest → oldest)
+    const matched: Array<{ v: string; body: string }> = [];
     for (const r of releases) {
       const v = (r.tag_name || '').replace(/^v/, '');
       if (!v) continue;
@@ -31,9 +31,13 @@ async function fetchAggregatedNotes(currentVersion: string, targetVersion: strin
       if (compareVersions(v, currentVersion) > 0 && compareVersions(v, targetVersion) <= 0) {
         // English is the visible text on GitHub; Vietnamese users get the hidden Vietnamese notes (lib/app/releaseNotes)
         const body = releaseNotesForLanguage(r.body || '', getLanguage());
-        notes.push(`<h2>v${v}</h2>\n${body ? mdToHtml(body) : tr('<em>Không có ghi chú</em>')}`);
+        matched.push({ v, body });
       }
     }
+    matched.sort((a, b) => compareVersions(b.v, a.v));
+    const notes = matched.map(({ v, body }) => (
+      `<h2>Phiên bản v${v}</h2>\n${body ? mdToHtml(body) : tr('<em>Không có ghi chú</em>')}`
+    ));
     return notes.length > 0 ? notes.join('\n<hr/>\n') : '';
   } catch {
     return '';
@@ -42,18 +46,49 @@ async function fetchAggregatedNotes(currentVersion: string, targetVersion: strin
 
 /** Minimal markdown → HTML (headers, lists, bold, italic, links, code) */
 function mdToHtml(md: string): string {
-  return md
-    .replace(/^### (.+)$/gm, '<h3>$1</h3>')
-    .replace(/^## (.+)$/gm, '<h2>$1</h2>')
-    .replace(/^# (.+)$/gm, '<h1>$1</h1>')
+  const inline = (s: string) => s
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*(.+?)\*/g, '<em>$1</em>')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
     .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-    .replace(/^- (.+)$/gm, '<li>$1</li>')
-    .replace(/(<li>.*<\/li>\n?)+/g, (m) => `<ul>${m}</ul>`)
-    .replace(/\n{2,}/g, '</p><p>')
-    .replace(/^(?!<[hulop]|<em|<str|<hr)(.+)$/gm, '<p>$1</p>');
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+
+  const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+  let inList = false;
+  const closeList = () => {
+    if (inList) {
+      out.push('</ul>');
+      inList = false;
+    }
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      closeList();
+      continue;
+    }
+    const hMatch = /^(#{1,3})\s+(.+)$/.exec(line);
+    if (hMatch) {
+      closeList();
+      const level = hMatch[1].length;
+      out.push(`<h${level}>${inline(hMatch[2])}</h${level}>`);
+      continue;
+    }
+    const liMatch = /^[-*]\s+(.+)$/.exec(line);
+    if (liMatch) {
+      if (!inList) {
+        out.push('<ul>');
+        inList = true;
+      }
+      out.push(`<li>${inline(liMatch[1])}</li>`);
+      continue;
+    }
+    closeList();
+    out.push(`<p>${inline(line)}</p>`);
+  }
+  closeList();
+  return out.join('\n');
 }
 
 /** Simple semver compare: returns 1 if a > b, -1 if a < b, 0 if equal */
@@ -87,34 +122,39 @@ export function UpdateNotification() {
   const [whatsNewModal, setWhatsNewModal] = useState<{
     fromVersion: string | null;
     version: string;
-    highlights: string[];
-    items: string[];
+    entries: Array<{ version: string; date: string; highlights: string[]; items: string[] }>;
     remoteHtml: string;
   } | null>(null);
 
-  // Detect post-update launch: show "What's New" modal right after an update completes
+  // Detect post-update launch: show "What's New" modal grouped across ALL versions updated from prev → APP_VERSION
   useEffect(() => {
     if (!APP_VERSION || APP_VERSION === '?') return;
     try {
       const prev = localStorage.getItem(LAST_SEEN_VERSION_KEY);
       if (prev === APP_VERSION) return;
       localStorage.setItem(LAST_SEEN_VERSION_KEY, APP_VERSION);
-      const localEntry = CHANGELOG.find((e) => e.version === APP_VERSION) || CHANGELOG[0];
-      const highlights = localEntry?.version === APP_VERSION ? (localEntry.highlights || []) : [];
-      const items = localEntry?.version === APP_VERSION
-        ? localEntry.changes.flatMap((c) => c.items)
-        : [];
 
-      // Show post-update modal whenever upgrading from another version OR first time opening a major/minor release with highlights
-      if (prev !== null || highlights.length > 0) {
+      const matchedEntries = prev && compareVersions(APP_VERSION, prev) > 0
+        ? CHANGELOG.filter((e) => compareVersions(e.version, prev) > 0 && compareVersions(e.version, APP_VERSION) <= 0)
+        : [CHANGELOG.find((e) => e.version === APP_VERSION) || CHANGELOG[0]].filter(Boolean);
+
+      const entries = matchedEntries.map((e) => ({
+        version: e.version,
+        date: e.date,
+        highlights: e.highlights || [],
+        items: (e.changes || []).flatMap((c) => c.items),
+      }));
+      const hasLocalHighlights = entries.some((e) => e.highlights.length > 0 || e.items.length > 0);
+
+      // Show post-update modal whenever upgrading from another version OR first time opening a release with highlights
+      if (prev !== null || hasLocalHighlights) {
         setWhatsNewModal({
           fromVersion: prev,
           version: APP_VERSION,
-          highlights,
-          items,
+          entries,
           remoteHtml: '',
         });
-        if (highlights.length === 0) {
+        if (!hasLocalHighlights) {
           fetchAggregatedNotes(prev || '0.0.0', APP_VERSION, DEFAULT_RELEASE_REPO)
             .then((html) => {
               if (html) {
@@ -270,22 +310,30 @@ export function UpdateNotification() {
             </button>
           </div>
 
-          <div className={`max-h-[55vh] overflow-y-auto rounded-xl p-3.5 space-y-2.5 text-xs leading-relaxed ${isLight ? 'bg-gray-50 text-gray-700' : 'bg-muted/40 text-foreground/90'}`}>
-            {whatsNewModal.highlights.length > 0 ? (
-              <div className="space-y-2">
-                {whatsNewModal.highlights.map((h, i) => (
-                  <div key={i} className="p-2.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-foreground">
-                    {h}
+          <div className={`max-h-[55vh] overflow-y-auto rounded-xl p-3.5 space-y-3 text-xs leading-relaxed ${isLight ? 'bg-gray-50 text-gray-700' : 'bg-muted/40 text-foreground/90'}`}>
+            {whatsNewModal.entries.length > 0 ? (
+              <div className="space-y-3">
+                {whatsNewModal.entries.map((entry, eIdx) => (
+                  <div key={entry.version} className={eIdx > 0 ? 'pt-3 border-t border-border/50 space-y-2' : 'space-y-2'}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-foreground">Phiên bản v{entry.version}</span>
+                      {entry.date && <span className="text-[10px] text-muted-foreground">{entry.date}</span>}
+                    </div>
+                    {entry.highlights.map((h, i) => (
+                      <div key={i} className="p-2.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-foreground">
+                        {h}
+                      </div>
+                    ))}
+                    {entry.items.length > 0 && (
+                      <div className="pt-1">
+                        <p className="text-[11px] font-semibold text-muted-foreground mb-1 uppercase tracking-wider">Chi tiết nâng cấp</p>
+                        <ul className="list-disc pl-4 space-y-1 text-[11px] text-muted-foreground">
+                          {entry.items.map((it, idx) => <li key={idx}>{it}</li>)}
+                        </ul>
+                      </div>
+                    )}
                   </div>
                 ))}
-                {whatsNewModal.items.length > 0 && (
-                  <div className="pt-2 border-t border-border/50">
-                    <p className="text-[11px] font-semibold text-muted-foreground mb-1.5 uppercase tracking-wider">Chi tiết nâng cấp</p>
-                    <ul className="list-disc pl-4 space-y-1 text-[11px] text-muted-foreground">
-                      {whatsNewModal.items.map((it, idx) => <li key={idx}>{it}</li>)}
-                    </ul>
-                  </div>
-                )}
               </div>
             ) : whatsNewModal.remoteHtml ? (
               <div className="release-notes" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(whatsNewModal.remoteHtml) }} />
@@ -338,7 +386,7 @@ export function UpdateNotification() {
         .release-notes code { background: rgba(255,255,255,0.1); padding: 0.1em 0.3em; border-radius: 3px; font-size: 0.95em; }
         .release-notes hr { border: none; border-top: 1px solid rgba(255,255,255,0.15); margin: 0.75em 0; }
       `}</style>
-      <div className={`w-[420px] rounded-2xl shadow-2xl p-6 ${isLight ? 'bg-white border border-gray-200 text-gray-800' : 'bg-card border border-input text-foreground'}`} onClick={e => e.stopPropagation()}>
+      <div className={`w-[480px] max-w-[92vw] rounded-2xl shadow-2xl p-6 ${isLight ? 'bg-white border border-gray-200 text-gray-800' : 'bg-card border border-input text-foreground'}`} onClick={e => e.stopPropagation()}>
         <div className="flex items-start justify-between mb-4">
           <div>
             <h3 className="text-lg font-bold flex items-center gap-2">
@@ -360,14 +408,14 @@ export function UpdateNotification() {
               <FileTextIcon className="h-3.5 w-3.5" />
               {tr('Ghi chú bản cập nhật (Có gì mới)')}
             </span>
-            <span className="text-[10px] text-muted-foreground">v{updateInfo.version}</span>
+            <span className="text-[10px] font-medium text-muted-foreground tabular-nums">v{APP_VERSION} → v{updateInfo.version}</span>
           </div>
           {notesLoading ? (
             <div className={`p-3 rounded-xl text-xs ${isLight ? 'bg-gray-50 text-muted-foreground' : 'bg-muted/40 text-muted-foreground'}`}>
               <span className="animate-pulse">{tr('Đang tải danh sách tính năng mới...')}</span>
             </div>
           ) : aggregatedNotes ? (
-            <div className={`release-notes p-3 rounded-xl text-xs leading-relaxed max-h-52 overflow-y-auto border ${isLight ? 'bg-gray-50 border-gray-200 text-gray-700' : 'bg-muted/40 border-border/60 text-foreground/85'}`}
+            <div className={`release-notes p-3 rounded-xl text-xs leading-relaxed max-h-60 overflow-y-auto border ${isLight ? 'bg-gray-50 border-gray-200 text-gray-700' : 'bg-muted/40 border-border/60 text-foreground/85'}`}
               dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(aggregatedNotes) }} />
           ) : (
             <div className={`p-3 rounded-xl text-xs border ${isLight ? 'bg-gray-50 border-gray-200 text-gray-600' : 'bg-muted/40 border-border/60 text-muted-foreground'}`}>

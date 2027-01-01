@@ -780,6 +780,23 @@ declare global {
         updateCampaignStatus: (params: { campaignId: number; status: string }) => Promise<{ success: boolean; error?: string }>;
         addCampaignContacts: (params: { zaloId: string; campaignId: number; contacts: any[] }) => Promise<{ success: boolean; error?: string }>;
         resolveCampaignNames?: (params: { zaloId: string; campaignId: number }) => Promise<{ success: boolean; resolvedFromDb?: number; resolvedFromApi?: number; remaining?: number; rateLimited?: boolean; error?: string }>;
+        scanCampaignHealth?: (params: { zaloId: string; campaignId: number; removeLocked?: boolean; maxApiIds?: number }) => Promise<{
+          success: boolean;
+          scannedCount?: number;
+          resolvedNames?: number;
+          rateLimited?: boolean;
+          lockedCount?: number;
+          rateLimitCount?: number;
+          strangerBlockedCount?: number;
+          networkCount?: number;
+          otherErrorCount?: number;
+          retryableCount?: number;
+          removedLockedCount?: number;
+          lockedIds?: string[];
+          retryableIds?: string[];
+          strangerBlockedIds?: string[];
+          error?: string;
+        }>;
         getCampaignContacts: (params: { campaignId: number }) => Promise<{ success: boolean; contacts: any[] }>;
         /** Contacts sent to → received / seen / replied (shared/analytics/messageEngagement). */
         getCampaignEngagement: (params: { campaignId: number }) => Promise<CampaignEngagementResponse>;

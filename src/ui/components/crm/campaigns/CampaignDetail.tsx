@@ -9,9 +9,10 @@ import { cn } from '@/lib/cn';
 import { showConfirm } from '@/components/common/ConfirmDialog';
 import { Badge, Button, EmptyState, Input, Tooltip } from '@/components/ui';
 import {
-  AlertIcon, CalendarIcon, ChartIcon, ClockIcon, DownloadIcon, EditIcon, FlameIcon, LightningIcon, PauseIcon, PlayIcon, PlusIcon,
-  RefreshIcon, RepeatIcon, SearchIcon, SparklesIcon, TrashIcon, UsersIcon,
+  AlertIcon, CalendarIcon, ChartIcon, ClockIcon, DownloadIcon, EditIcon, FlameIcon, LightningIcon, LockIcon, PauseIcon, PlayIcon, PlusIcon,
+  RefreshIcon, RepeatIcon, SearchIcon, ShieldIcon, SparklesIcon, TrashIcon, UsersIcon,
 } from '@/components/common/icons';
+import { classifyCampaignContactIssue, summarizeCampaignIssues } from '../../../../shared/crm/campaignContactHealth';
 import { normalizeCampaignThreads } from '../../../../shared/crm/campaignThreads';
 import {
   CAMPAIGN_TYPE_LABEL,
@@ -178,7 +179,9 @@ const ContactRow = React.memo(function ContactRow({ contact, engagementLevel, re
 }) {
   const status = contactStatusOf(contact.status);
   const partialError = partialFailureOf(contact);
-  const canRetry = (status === 'failed' || Boolean(partialError)) && Boolean(onRetry);
+  const issueKind = classifyCampaignContactIssue(contact);
+  const isLocked = issueKind === 'locked_account';
+  const canRetry = (status === 'failed' || Boolean(partialError)) && !isLocked && Boolean(onRetry);
   const meta = status === 'sent' && engagementLevel
     ? ENGAGEMENT_LEVEL_META[engagementLevel]
     : partialError ? CONTACT_PARTIAL_META : CONTACT_STATUS_META[status];
@@ -188,7 +191,25 @@ const ContactRow = React.memo(function ContactRow({ contact, engagementLevel, re
     <li className="group flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-muted/50">
       <ContactAvatar src={contact.avatar} name={name} className="h-8 w-8" />
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[13px] font-medium text-foreground">{name}</p>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <p className="truncate text-[13px] font-medium text-foreground">{name}</p>
+          {issueKind === 'locked_account' && (
+            <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-destructive/15 px-1.5 py-0.5 text-[10px] font-medium text-destructive">
+              <LockIcon className="h-2.5 w-2.5" />
+              {tr('TK bị khóa')}
+            </span>
+          )}
+          {issueKind === 'rate_limit' && (
+            <span className="inline-flex shrink-0 items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-500">
+              {tr('Quá request')}
+            </span>
+          )}
+          {issueKind === 'stranger_blocked' && (
+            <span className="inline-flex shrink-0 items-center rounded bg-orange-500/15 px-1.5 py-0.5 text-[10px] font-medium text-orange-500">
+              {tr('Chặn người lạ')}
+            </span>
+          )}
+        </div>
         {secondary && <p className="truncate font-mono text-[11px] text-subtle-foreground">{secondary}</p>}
         {status === 'failed' && contact.error && (
           <p className="mt-0.5 line-clamp-2 text-[11px] text-destructive" title={contact.error}>{contact.error}</p>
@@ -235,6 +256,7 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
   const [deleting, setDeleting] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [resolvingNames, setResolvingNames] = useState(false);
+  const [scanningHealth, setScanningHealth] = useState(false);
   const [resettingLimit, setResettingLimit] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<ContactFilter>('all');
@@ -540,6 +562,70 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
     }).length;
   }, [contacts, campaign]);
 
+  const issueSummary = useMemo(
+    () => (contactsReady ? summarizeCampaignIssues(contacts) : null),
+    [contactsReady, contacts],
+  );
+
+  const nonLockedFailedIds = useMemo(() => {
+    if (!contactsReady) return [];
+    return contacts
+      .filter((c: any) => {
+        const st = contactStatusOf(c.status);
+        const partial = Boolean(partialFailureOf(c));
+        if (st !== 'failed' && !partial) return false;
+        return classifyCampaignContactIssue(c) !== 'locked_account';
+      })
+      .map((c: any) => String(c.contact_id));
+  }, [contactsReady, contacts]);
+
+  const handleScanCampaignHealth = useCallback(async () => {
+    if (scanningHealth || !ipc.crm?.scanCampaignHealth) return;
+    setScanningHealth(true);
+    try {
+      const res = await ipc.crm.scanCampaignHealth({ zaloId, campaignId: campaign.id });
+      if (res?.success) {
+        const parts: string[] = [];
+        if ((res.resolvedNames || 0) > 0) parts.push(`lấy tên ${res.resolvedNames}`);
+        if ((res.lockedCount || 0) > 0) parts.push(`${res.lockedCount} TK bị khóa`);
+        if ((res.rateLimitCount || 0) > 0) parts.push(`${res.rateLimitCount} quá request`);
+        if ((res.strangerBlockedCount || 0) > 0) parts.push(`${res.strangerBlockedCount} chặn người lạ`);
+        if ((res.networkCount || 0) > 0) parts.push(`${res.networkCount} lỗi mạng`);
+        const msg = parts.length > 0
+          ? `Đã quét ${res.scannedCount || 0} UID: ${parts.join(' · ')}${res.rateLimited ? ' (Zalo tạm giới hạn tốc độ)' : ''}`
+          : res.rateLimited
+            ? 'Zalo tạm giới hạn tốc độ quét — thử lại sau ít phút'
+            : `Đã quét ${res.scannedCount || 0} UID — chưa phát hiện TK bị khóa hoặc lỗi mới`;
+        useAppStore.getState().showNotification(msg, (res.lockedCount || 0) > 0 ? 'warning' : 'success');
+        await loadContacts();
+      } else {
+        useAppStore.getState().showNotification(res?.error || 'Không quét được lỗi chiến dịch', 'error');
+      }
+    } finally {
+      setScanningHealth(false);
+    }
+  }, [scanningHealth, zaloId, campaign.id, loadContacts]);
+
+  const handleDeleteIssueGroup = useCallback(async (contactIds: string[], title: string, message: string) => {
+    if (contactIds.length === 0 || deleting) return;
+    const ok = await showConfirm({
+      title,
+      message,
+      variant: 'danger',
+      confirmText: tr('Xoá'),
+    });
+    if (!ok) return;
+    setDeleting(true);
+    try {
+      await DataAccessor.deleteCampaignContacts({ campaignId: campaign.id, contactIds });
+      useAppStore.getState().showNotification(`Đã xoá ${contactIds.length} liên hệ khỏi chiến dịch`, 'success');
+      if (filter.startsWith('issue_')) setFilter('all');
+      await loadContacts();
+    } finally {
+      setDeleting(false);
+    }
+  }, [campaign.id, deleting, filter, loadContacts]);
+
   const handleResolveZaloNames = useCallback(async () => {
     if (resolvingNames || !ipc.crm?.resolveCampaignNames) return;
     setResolvingNames(true);
@@ -818,7 +904,20 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
           <header className="flex items-center gap-2 border-b border-border px-4 py-2.5">
             <h4 className="truncate text-sm font-semibold text-foreground">{tr('Danh sách liên hệ')}</h4>
             <Badge size="sm" className="shrink-0">{(contactsReady ? contacts.length : stats.total).toLocaleString(appLocale())}</Badge>
-            <div className="flex flex-1 items-center justify-end gap-1.5">
+            <div className="flex flex-1 flex-wrap items-center justify-end gap-1.5">
+              {contactsReady && contacts.length > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  leftIcon={<ShieldIcon className="h-3.5 w-3.5" />}
+                  disabled={scanningHealth}
+                  onClick={() => void handleScanCampaignHealth()}
+                  className="h-8 border-amber-500/40 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 text-xs shrink-0"
+                  title="Quét toàn bộ UID chờ gửi/lỗi để phát hiện tài khoản Zalo bị khóa và phân loại lỗi"
+                >
+                  {scanningHealth ? 'Đang quét...' : 'Quét lỗi & TK khóa'}
+                </Button>
+              )}
               {contactsReady && numericNameCount > 0 && (
                 <Button
                   variant="outline"
@@ -832,17 +931,17 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
                   {resolvingNames ? 'Đang lấy tên...' : `Lấy tên Zalo (${numericNameCount})`}
                 </Button>
               )}
-              {contactsReady && (stats.failed > 0 || stats.partial > 0) && (
+              {contactsReady && nonLockedFailedIds.length > 0 && (
                 <Button
                   variant="outline"
                   size="sm"
                   leftIcon={<RepeatIcon className="h-3.5 w-3.5" />}
                   disabled={retrying}
-                  onClick={() => void handleRetryContacts(undefined)}
+                  onClick={() => void handleRetryContacts(nonLockedFailedIds)}
                   className="h-8 border-blue-500/40 bg-blue-500/10 text-blue-400 hover:bg-blue-500/20 text-xs shrink-0"
-                  title="Đưa tất cả liên hệ lỗi về hàng chờ, reset giới hạn và gửi lại ngay"
+                  title="Đưa các liên hệ lỗi (đã bỏ qua TK bị khóa) về hàng chờ và gửi lại"
                 >
-                  {retrying ? 'Đang gửi lại...' : `Gửi lại lỗi (${stats.failed + stats.partial})`}
+                  {retrying ? 'Đang gửi lại...' : `Gửi lại lỗi (${nonLockedFailedIds.length})`}
                 </Button>
               )}
               {contactsReady && contacts.length > 0 && (
@@ -916,6 +1015,120 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
                   {trx('Tạo chiến dịch từ {{v1}} liên hệ', { v1: filtered.length.toLocaleString(appLocale()) })}
                 </Button>
               )}
+            </div>
+          )}
+
+          {contactsReady && issueSummary && issueSummary.totalIssues > 0 && (
+            <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/35 px-4 py-2 text-xs">
+              <span className="inline-flex items-center gap-1 font-medium text-muted-foreground shrink-0">
+                <ShieldIcon className="h-3.5 w-3.5 text-amber-500" />
+                {tr('Phân loại lỗi:')}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {issueSummary.byKind.locked_account > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setFilter(filter === 'issue_locked' ? 'all' : 'issue_locked')}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                      filter === 'issue_locked'
+                        ? 'border-destructive bg-destructive text-destructive-foreground'
+                        : 'border-destructive/35 bg-destructive/10 text-destructive hover:bg-destructive/20',
+                    )}
+                  >
+                    <LockIcon className="h-3 w-3" />
+                    {tr('TK bị khóa')} ({issueSummary.byKind.locked_account})
+                  </button>
+                )}
+                {issueSummary.byKind.rate_limit > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setFilter(filter === 'issue_rate_limit' ? 'all' : 'issue_rate_limit')}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                      filter === 'issue_rate_limit'
+                        ? 'border-amber-500 bg-amber-500 text-white'
+                        : 'border-amber-500/35 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20',
+                    )}
+                  >
+                    {tr('Quá request')} ({issueSummary.byKind.rate_limit})
+                  </button>
+                )}
+                {issueSummary.byKind.stranger_blocked > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setFilter(filter === 'issue_stranger' ? 'all' : 'issue_stranger')}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                      filter === 'issue_stranger'
+                        ? 'border-orange-500 bg-orange-500 text-white'
+                        : 'border-orange-500/35 bg-orange-500/10 text-orange-500 hover:bg-orange-500/20',
+                    )}
+                  >
+                    {tr('Chặn người lạ')} ({issueSummary.byKind.stranger_blocked})
+                  </button>
+                )}
+                {issueSummary.byKind.network_transient > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setFilter(filter === 'issue_network' ? 'all' : 'issue_network')}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                      filter === 'issue_network'
+                        ? 'border-blue-500 bg-blue-500 text-white'
+                        : 'border-blue-500/35 bg-blue-500/10 text-blue-400 hover:bg-blue-500/20',
+                    )}
+                  >
+                    {tr('Lỗi mạng')} ({issueSummary.byKind.network_transient})
+                  </button>
+                )}
+              </div>
+              <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                {issueSummary.retryableIds.length > 0 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={retrying}
+                    leftIcon={<RepeatIcon className="h-3 w-3" />}
+                    onClick={() => void handleRetryContacts(issueSummary.retryableIds)}
+                    className="h-6 border-blue-500/35 bg-blue-500/10 px-2 text-[11px] text-blue-400 hover:bg-blue-500/20"
+                  >
+                    {`Gửi lại lỗi tạm (${issueSummary.retryableIds.length})`}
+                  </Button>
+                )}
+                {issueSummary.lockedIds.length > 0 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={deleting}
+                    leftIcon={<TrashIcon className="h-3 w-3" />}
+                    onClick={() => void handleDeleteIssueGroup(
+                      issueSummary.lockedIds,
+                      tr('Xoá {{count}} tài khoản bị khóa?', { count: issueSummary.lockedIds.length }),
+                      tr('Các tài khoản Zalo bị khóa hoặc không tồn tại sẽ bị xoá khỏi chiến dịch này.'),
+                    )}
+                    className="h-6 border-destructive/35 bg-destructive/10 px-2 text-[11px] text-destructive hover:bg-destructive/20"
+                  >
+                    {`Xoá TK khóa (${issueSummary.lockedIds.length})`}
+                  </Button>
+                )}
+                {issueSummary.strangerBlockedIds.length > 0 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={deleting}
+                    leftIcon={<TrashIcon className="h-3 w-3" />}
+                    onClick={() => void handleDeleteIssueGroup(
+                      issueSummary.strangerBlockedIds,
+                      tr('Xoá {{count}} liên hệ chặn người lạ?', { count: issueSummary.strangerBlockedIds.length }),
+                      tr('Các liên hệ chặn hoặc chưa thể nhận tin nhắn từ người lạ sẽ bị xoá khỏi chiến dịch này.'),
+                    )}
+                    className="h-6 border-orange-500/35 bg-orange-500/10 px-2 text-[11px] text-orange-500 hover:bg-orange-500/20"
+                  >
+                    {`Xoá chặn người lạ (${issueSummary.strangerBlockedIds.length})`}
+                  </Button>
+                )}
+              </div>
             </div>
           )}
 

@@ -465,6 +465,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     updateCampaignStatus: (params: any) => ipcRenderer.invoke('crm:updateCampaignStatus', params),
     addCampaignContacts: (params: any) => ipcRenderer.invoke('crm:addCampaignContacts', params),
     resolveCampaignNames: (params: any) => ipcRenderer.invoke('crm:resolveCampaignNames', params),
+    scanCampaignHealth: (params: any) => ipcRenderer.invoke('crm:scanCampaignHealth', params),
     getCampaignContacts: (params: any) => ipcRenderer.invoke('crm:getCampaignContacts', params),
     getCampaignEngagement: (params: any) => ipcRenderer.invoke('crm:getCampaignEngagement', params),
     deleteCampaignContacts: (params: any) => ipcRenderer.invoke('crm:deleteCampaignContacts', params),

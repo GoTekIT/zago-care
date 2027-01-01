@@ -20,6 +20,34 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.2.10',
+    date: '01/2027',
+    type: 'minor',
+    highlights: [
+      tr('**Quét lỗi chiến dịch & tự bỏ qua tài khoản Zalo bị khóa**: Thêm nút **"Quét lỗi & TK khóa"** giúp phát hiện sớm các tài khoản bị khóa/xoá/không tồn tại (`accountStatus > 0`, `isValid === 0` hoặc tên `Tài khoản bị khóa`), tự động bỏ qua trong hàng đợi (không tốn token, không làm dừng oan chiến dịch) và gắn nhãn phân loại lỗi rõ ràng (`TK bị khóa`, `Quá request`, `Chặn người lạ`, `Lỗi mạng`).'),
+      tr('**Hiển thị đầy đủ "Có gì mới" giữa bản cũ và bản mới mỗi lần cập nhật**: Tự động xuất ghi chú tiếng Việt từ `ChangelogSettings` lên GitHub Releases trong CI và gộp toàn bộ thay đổi của mọi phiên bản bị bỏ qua (vd: `v2.2.6 → v2.2.10`) ngay trong hộp thoại cập nhật và màn hình sau khi cập nhật xong.'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('Thêm bộ phân loại lỗi chiến dịch dùng chung (`src/shared/crm/campaignContactHealth.ts`) chia 5 nhóm: `TK bị khóa`, `Quá request`, `Chặn người lạ`, `Lỗi mạng`, `Lỗi khác`.'),
+          tr('Thêm dịch vụ `scanZaloCampaignHealth` (`src/services/crm/zaloCampaignNameResolver.ts`) & IPC `crm:scanCampaignHealth` (hỗ trợ proxy nhân sự) quét DB cục bộ + `api.getMiniProfiles` theo lô 150 UID/lượt để giải tên và phát hiện tài khoản Zalo bị khóa.'),
+          tr('Thêm nút **"Quét lỗi & TK khóa"**, nhãn màu trên từng dòng liên hệ, chip lọc nhanh theo loại lỗi và 3 nút thao tác 1 chạm: **Gửi lại lỗi tạm**, **Xoá TK khóa**, **Xoá chặn người lạ** trên `CampaignDetail.tsx`.'),
+          tr('Thêm script không phụ thuộc `scripts/extract-release-notes.js` và gắn `body_path: release-notes.md` vào `.github/workflows/build-all.yml` để mọi bản phát hành mới tự động có ghi chú cập nhật tiếng Việt chi tiết trên GitHub Releases.'),
+        ],
+      },
+      {
+        category: 'improved',
+        items: [
+          tr('`CRMQueueService.ts` tự động bỏ qua tài khoản Zalo bị khóa ngay sau khi giải tên UID, hoàn token, bỏ qua thời gian chờ và không tính vào chuỗi lỗi liên tiếp / giới hạn mềm người lạ.'),
+          tr('Nút **"Gửi lại lỗi"** và nút gửi lại từng dòng tự động loại trừ / ẩn đối với tài khoản bị khóa.'),
+          tr('Hộp thoại cập nhật (`UpdateNotification.tsx`) mở rộng kích thước, sắp xếp ghi chú từ bản mới → cũ, hiển thị `v cũ → v mới`, cải thiện bộ chuyển Markdown → HTML và gộp toàn bộ phiên bản đã nhảy trong màn hình **"Cập nhật hoàn tất"**.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.2.9',
     date: '01/2027',
     type: 'minor',

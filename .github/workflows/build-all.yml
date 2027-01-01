@@ -321,12 +321,19 @@ jobs:
           echo "=== Merged latest-mac.yml ==="
           cat release-files/latest-mac.yml
 
+      - name: 📝 Extract Vietnamese release notes from ChangelogSettings
+        run: |
+          node scripts/extract-release-notes.js "${{ needs.resolve-tag.outputs.tag }}" release-notes.md
+          echo "=== Extracted release notes ==="
+          cat release-notes.md
+
       - name: 🚀 Publish Zago Care Release (Windows + macOS Intel + macOS M+)
         uses: softprops/action-gh-release@v2
         with:
           repository: ${{ github.repository }}
           tag_name: ${{ needs.resolve-tag.outputs.tag }}
           name: "Zago Care ${{ needs.resolve-tag.outputs.tag }}"
+          body_path: release-notes.md
           files: release-files/*
           token: ${{ secrets.GITHUB_TOKEN }}
           draft: false

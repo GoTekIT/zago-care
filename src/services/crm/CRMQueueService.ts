@@ -27,6 +27,11 @@ import {
   type PlatformRateLimitRecord,
   type PlatformRateLimitType,
 } from '../../shared/crm/platformRateLimit';
+import {
+  classifyCampaignContactIssue,
+  isLockedAccountName,
+  isLockedAccountProfile,
+} from '../../shared/crm/campaignContactHealth';
 import type { CRMCampaign, CRMCampaignContact } from '../../models';
 import { automationsPausedAfterRestore } from '../cloudflare/restoreGate';
 import { tr } from '../../shared/i18n';
@@ -1019,6 +1024,7 @@ class CRMQueueService {
             }
 
             // ── UID resolution at send time (DB first → getMiniProfiles → getUserInfo fallback) ──
+            let profileAccountLocked = false;
             const isNumericName = (v?: string | null) => {
                 const s = String(v ?? '').trim();
                 return !s || /^\d{6,}$/.test(s);
@@ -1052,6 +1058,7 @@ class CRMQueueService {
                         const mp = await (liveZaloApi() as any).getMiniProfiles([effectiveContactId]);
                         const mapObj = mp?.data ?? mp ?? {};
                         const profile = mapObj[effectiveContactId] ?? mapObj[`${effectiveContactId}_0`];
+                        if (profile && isLockedAccountProfile(profile)) profileAccountLocked = true;
                         const cand = String(profile?.displayName || profile?.zaloName || profile?.name || '').trim();
                         if (cand && !isNumericName(cand)) effectiveDisplayName = cand;
                     } catch (mpErr: any) {
@@ -1065,6 +1072,7 @@ class CRMQueueService {
                         const infoRes = await (liveZaloApi() as any).getUserInfo(effectiveContactId);
                         const profile = infoRes?.response?.changed_profiles?.[effectiveContactId]
                             ?? infoRes?.changed_profiles?.[effectiveContactId];
+                        if (profile && isLockedAccountProfile(profile)) profileAccountLocked = true;
                         const cand = profile ? String(profile.displayName || profile.zaloName || profile.name || '').trim() : '';
                         if (cand && !isNumericName(cand)) effectiveDisplayName = cand;
                         if (profile) {
@@ -1080,6 +1088,39 @@ class CRMQueueService {
                     try { db.updateCampaignContactId(item.id!, effectiveContactId, effectiveDisplayName); } catch { /* */ }
                     Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] UID ${effectiveContactId} → "${effectiveDisplayName}"`);
                 }
+            }
+
+            // ── Auto-skip locked Zalo accounts (never waste tokens or trip failure streak) ──
+            isGroup = (item as any).contact_type === 'group';
+            campaignType = (item as any).campaign_type || 'message';
+            if (channel === 'zalo' && !isGroup && (profileAccountLocked || isLockedAccountName(effectiveDisplayName))) {
+                const lockedName = !isNumericName(effectiveDisplayName) ? effectiveDisplayName.trim() : 'Tài khoản bị khóa';
+                try { db.updateCampaignContactId(item.id!, effectiveContactId, lockedName); } catch { /* */ }
+                const lockedReason = tr('Tài khoản Zalo đã bị khóa — tự động bỏ qua');
+                db.updateCampaignContactStatus(item.id!, 'failed', lockedReason);
+                db.saveSendLog({
+                    owner_zalo_id: zaloId,
+                    channel,
+                    contact_id: effectiveContactId,
+                    display_name: lockedName,
+                    phone: (item as any).phone || profilePhone || '',
+                    contact_type: 'user',
+                    campaign_id: campaignId,
+                    sent_at: Date.now(),
+                    message: tr('[Bỏ qua] Tài khoản Zalo đã bị khóa'),
+                    status: 'failed',
+                    error: lockedReason,
+                    send_type: campaignType === 'friend_request' ? 'friend_request' : 'message',
+                    data_request: JSON.stringify({ type: 'skipped_locked_account', contact_id: effectiveContactId }),
+                    data_response: '',
+                });
+                db.save();
+                refundToken = true;
+                skipCooldown = true;
+                Logger.log(`[CRMQueue] [C#${campaignId}/T${slotIdx + 1}] ⏭️ Skipped locked Zalo account ${effectiveContactId} ("${lockedName}")`);
+                this.broadcastProgress(zaloId, campaignId, effectiveContactId, 'failed', lockedReason);
+                this.checkCampaignCompletion(campaignId, zaloId);
+                return;
             }
 
             // ── Template preparation ───────────────────────────────────────
@@ -1710,6 +1751,10 @@ class CRMQueueService {
      * Consecutive send-error streak of contacts (shared/crm/campaignAutoStop): error +1, a successful send resets it to 0.
      */
     private trackFailureStreak(zaloId: string, campaignId: number, campaign: CRMCampaign | null, outcome: StreakOutcome): void {
+        // Locked/deleted accounts never count toward stranger soft-throttle or consecutive failure auto-stop
+        if (outcome.failed && classifyCampaignContactIssue({ status: 'failed', error: outcome.error }) === 'locked_account') {
+            return;
+        }
         // Early protection against Zalo stranger soft-throttle ("Không thể nhận tin nhắn từ bạn." x3 in a row):
         // Prevents burning through 10+ contacts when Zalo temporarily throttles stranger messages on a single account.
         const softKey = `${zaloId}:${campaignId}`;

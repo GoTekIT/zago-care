@@ -8,7 +8,7 @@ import Logger from '../../../src/utils/Logger';
 import { proxyToBossWithResult, uploadEmployeeMedia } from '../network/proxyHelper';
 import { getCRMChannelDecision, validateCampaignForChannel } from '../../../src/services/crm/CRMChannelCapabilityService';
 import { cloneCampaignToAccounts } from '../../../src/services/crm/campaignClone';
-import { resolveZaloCampaignNames } from '../../../src/services/crm/zaloCampaignNameResolver';
+import { resolveZaloCampaignNames, scanZaloCampaignHealth } from '../../../src/services/crm/zaloCampaignNameResolver';
 import { campaignMissingInviteGroups, type CampaignCloneParams } from '../../../src/shared/crm/campaignCopy';
 import { tr } from '../../../src/shared/i18n';
 
@@ -221,6 +221,16 @@ export function registerCRMIpc(): void {
             const campaign = DatabaseService.getInstance().getCRMCampaign(campaignId);
             if (!campaign || campaign.owner_zalo_id !== zaloId) return { success: false, error: tr('Không tìm thấy chiến dịch') };
             const res = await resolveZaloCampaignNames(zaloId, campaignId, { maxApiIds: 1200 });
+            return { success: true, ...res };
+        } catch (e: any) { return { success: false, error: e?.message || String(e) }; }
+    });
+
+    ipcMain.handle('crm:scanCampaignHealth', async (_e, { zaloId, campaignId, removeLocked, maxApiIds }: { zaloId: string; campaignId: number; removeLocked?: boolean; maxApiIds?: number }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:scanCampaignHealth', { zaloId, campaignId, removeLocked, maxApiIds }, { timeoutMs: 60_000 });
+            const campaign = DatabaseService.getInstance().getCRMCampaign(campaignId);
+            if (!campaign || campaign.owner_zalo_id !== zaloId) return { success: false, error: tr('Không tìm thấy chiến dịch') };
+            const res = await scanZaloCampaignHealth(zaloId, campaignId, { removeLocked, maxApiIds });
             return { success: true, ...res };
         } catch (e: any) { return { success: false, error: e?.message || String(e) }; }
     });

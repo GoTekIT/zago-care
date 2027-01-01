@@ -22,6 +22,7 @@ import {
   type EngagementState,
   type EngagementSupport,
 } from '../../../shared/analytics/messageEngagement';
+import { classifyCampaignContactIssue } from '../../../shared/crm/campaignContactHealth';
 import { tr, appLocale } from '../../../shared/i18n';
 
 export { partialFailureOf };
@@ -421,8 +422,18 @@ export function campaignContactStats(contacts: readonly CampaignContactRow[], no
   };
 }
 
-/** Send status + effect (replied / seen but not replied / not seen / not received: only contacts that were sent to). */
-export type ContactFilter = 'all' | 'waiting' | 'sent' | 'failed' | 'partial' | EngagementFilter;
+/** Issue classification quick filters (campaign health scanner). */
+export type IssueFilter = 'issue_locked' | 'issue_rate_limit' | 'issue_stranger' | 'issue_network';
+
+export const ISSUE_FILTER_LABEL: Record<IssueFilter, string> = {
+  issue_locked: tr('TK bị khóa'),
+  issue_rate_limit: tr('Quá request'),
+  issue_stranger: tr('Chặn người lạ'),
+  issue_network: tr('Lỗi mạng'),
+};
+
+/** Send status + issue classification + effect (replied / seen but not replied / not seen / not received). */
+export type ContactFilter = 'all' | 'waiting' | 'sent' | 'failed' | 'partial' | IssueFilter | EngagementFilter;
 
 /** Effect for the contacts that were sent to, by contact_id (crm:getCampaignEngagement). */
 export interface CampaignEngagementView {
@@ -493,6 +504,10 @@ export function filterCampaignContacts<T extends CampaignContactRow>(
     if (filter === 'failed' && status !== 'failed') return false;
     if (filter === 'partial' && !partialFailureOf(contact)) return false;
     if (filter === 'waiting' && status !== 'pending' && status !== 'sending') return false;
+    if (filter === 'issue_locked' && classifyCampaignContactIssue(contact) !== 'locked_account') return false;
+    if (filter === 'issue_rate_limit' && classifyCampaignContactIssue(contact) !== 'rate_limit') return false;
+    if (filter === 'issue_stranger' && classifyCampaignContactIssue(contact) !== 'stranger_blocked') return false;
+    if (filter === 'issue_network' && classifyCampaignContactIssue(contact) !== 'network_transient') return false;
     if (!needle) return true;
     return foldSearchText(`${contact.display_name || ''} ${contact.contact_id || ''} ${contact.phone || ''}`).includes(needle);
   });
