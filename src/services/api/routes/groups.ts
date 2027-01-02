@@ -9,6 +9,7 @@
  * zalo:removeFriend, db:removeFriend, zalo:getUserInfo, zalo:findUser, db:searchContactByPhone.
  */
 import { s } from '../schema';
+import DatabaseService from '../../database/DatabaseService';
 import { AccountInfo, ApiContext, ApiError, route, RouteDef } from '../types';
 import { CHANNELS, requireOnline, unsupported } from '../channels/ChannelActions';
 import { accountParams, isAvatarFile, mapConversation, offsetPage, pageShape, scrub, withoutMachinePaths } from './common';
@@ -78,18 +79,36 @@ export function groupRoutes(): RouteDef[] {
         route({
             method: 'GET', path: '/accounts/:accountId/groups/:groupId/members', scope: 'chat:read', tags, operationId: 'listGroupMembers',
             summary: tr('Thành viên nhóm (Zalo: danh sách đã lưu; Telegram: lấy từ kênh)'),
-            description: tr('Ảnh đại diện app lưu trên máy không trả đường dẫn: avatar để trống, has_avatar_file = true, lấy ảnh bằng getGroupMemberAvatar.'),
+            description: tr('Ảnh đại diện app lưu trên máy không trả đường dẫn: avatar để trống, has_avatar_file = true, lấy ảnh bằng getGroupMemberAvatar. Truyền include_status=1 để kèm metadata trạng thái quyền & độ đầy đủ.'),
             params: groupParams,
-            query: s.object({ limit: s.int().min(1).max(1000).default(200) }),
+            query: s.object({ limit: s.int().min(1).max(1000).default(200), include_status: s.string().max(4).optional() }),
             handler: async ctx => {
                 const acc = await ctx.account(ctx.params.accountId);
                 if (acc.channel === CHANNELS.TELEGRAM_USER) {
                     requireOnline(acc);
                     const r = await ctx.call('telegramUser:getGroupMembers', { accountId: acc.id, chatId: ctx.params.groupId, limit: ctx.query.limit });
-                    return publicMembers(scrub(r?.members ?? r));
+                    const list = publicMembers(scrub(r?.members ?? r));
+                    return ctx.query.include_status === '1'
+                        ? { members: list, roster_status: { status: list.length > 0 ? 'complete' : 'partial', synced_count: list.length } }
+                        : list;
                 }
                 const r = await ctx.call('db:getGroupMembers', { zaloId: acc.id, groupId: ctx.params.groupId });
-                return publicMembers((r?.members || []).slice(0, ctx.query.limit));
+                const list = publicMembers((r?.members || []).slice(0, ctx.query.limit));
+                if (ctx.query.include_status === '1') {
+                    const st = DatabaseService.getInstance().getGroupRosterStatus(acc.id, ctx.params.groupId);
+                    return {
+                        members: list,
+                        roster_status: st || {
+                            status: list.length > 0 ? 'partial' : 'error',
+                            expected_count: 0,
+                            synced_count: list.length,
+                            error_code: '',
+                            error_message: '',
+                            checked_at: 0,
+                        },
+                    };
+                }
+                return list;
             },
         }),
         route({

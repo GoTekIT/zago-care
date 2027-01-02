@@ -11,6 +11,7 @@ import ipc, { buildZaloAuth } from '@/lib/ipc';
 import { matchAccountSearch } from '@/lib/accounts/accountSearch';
 import PageLoading from '@/components/common/PageLoading';
 import { RestoreStateBanner } from '../settings/cloud/restore/RestoreStateBanner';
+import RealtimeAccountsCommandCenter from './RealtimeAccountsCommandCenter';
 import { BugIcon, HomeIcon, RefreshIcon, SunIcon, TargetIcon, UserIcon, UsersIcon } from '@/components/common/icons';
 import { tr } from '../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
@@ -173,6 +174,8 @@ export default function Dashboard() {
     <div className="flex-1 overflow-y-auto p-6">
       {/* Just restored from Cloudflare: automations are paused (nothing shown in normal operation) */}
       {!isRemoteWs && <RestoreStateBanner className="mb-4" />}
+      {/* ZAGO15 #12: Real-time All-Accounts Command Center */}
+      <RealtimeAccountsCommandCenter />
       {/* Header + search */}
       <div className="flex items-center gap-3 mb-4 flex-wrap">
         <h2 className="text-lg font-semibold text-foreground">{tr('Dashboard')}</h2>

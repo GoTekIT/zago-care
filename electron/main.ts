@@ -46,7 +46,10 @@ import AIAutoReplyService from '../src/services/ai/AIAutoReplyService';
 import TeamRoutingService from '../src/services/team/TeamRoutingService';
 import FanpageAutoCommentService from '../src/services/facebook/FanpageAutoCommentService';
 import { registerOperationsSuiteIpc } from './ipc/operations/operationsSuiteIpc';
+import { registerMobileRemoteIpc } from './ipc/mobile/mobileRemoteIpc';
 import AIFollowupService from '../src/services/ai/AIFollowupService';
+import AccountHealthService from '../src/services/health/AccountHealthService';
+import LiveDashboardService from '../src/services/operations/LiveDashboardService';
 import AILeadScoringService from '../src/services/ai/AILeadScoringService';
 import GotekLeadWebhookService from '../src/services/crm/GotekLeadWebhookService';
 import { setupRealtimeUpdater } from './app/realtimeUpdater';
@@ -1845,6 +1848,7 @@ app.whenReady().then(async () => {
   // Plugins: IPC + protocol deplao-plugin://; enabled plugins start after the window is shown.
   registerPluginIpc();
   registerOperationsSuiteIpc();
+  registerMobileRemoteIpc();
   // UI language: language picker IPC. A change rebuilds the tray menu (its labels are translated).
   registerI18nIpc({ onLanguageChanged: () => { if (tray) tray.setContextMenu(buildTrayMenu()); } });
   try {
@@ -1941,6 +1945,8 @@ app.whenReady().then(async () => {
         AILearningService.getInstance().start();
         AIAutoReplyService.getInstance().start();
         AIFollowupService.getInstance().start();
+        AccountHealthService.getInstance().startHealthMonitor(60_000);
+        LiveDashboardService.getInstance().start();
         AILeadScoringService.getInstance().start();
         // Auto-discover & activate any already-logged-in ChatGPT (Codex) / Claude / Gemini account on boot
         const AIAssistantService = require('../src/services/ai/AIAssistantService').default;
@@ -2159,6 +2165,7 @@ app.on('before-quit', (event) => {
   } catch {}
   try {
     AIFollowupService.getInstance().stop();
+    AccountHealthService.getInstance().stopHealthMonitor();
   } catch {}
   try {
     AILearningService.getInstance().stop();
@@ -2178,6 +2185,7 @@ app.on('will-quit', () => {
   } catch {}
   try {
     AIFollowupService.getInstance().stop();
+    AccountHealthService.getInstance().stopHealthMonitor();
   } catch {}
   try {
     AILearningService.getInstance().stop();

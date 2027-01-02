@@ -11,6 +11,7 @@
 import { hasHiddenScanConsent } from './hiddenScanConsent';
 import ipc from '../ipc';
 import { readZaloRoster } from '../../../../gotek-backend/zaloRoster.mjs';
+import { classifyZaloRosterStatus, type GroupRosterStatus } from '../../../shared/zalo/groupRosterStatus';
 import { tr } from '../../../shared/i18n';
 
 const BACKEND_URL = 'https://gotek.asia';
@@ -37,6 +38,8 @@ const SECRET_KEY = 'fb7457b7a39bdc9e742f08b657a8059a5e6a8fda6e32bfe0bfecf37eadf5
 interface ScanGroupResult {
   success: boolean;
   groupId: string;
+  /** Explicit 4-state diagnostic: complete | partial | restricted_permission | error */
+  status: GroupRosterStatus;
   /** CONSENT_REQUIRED: the user has not agreed to send the Zalo login session to the server → nothing is sent. */
   code?: string;
   retryAfterSeconds?: number;
@@ -62,8 +65,15 @@ interface ScanGroupResult {
 
 type ScanParams = { pageId: string; cookie: string; imei: string; groupId: string; userAgent?: string };
 
-const scanFailure = (groupId: string, code: string, error: string): ScanGroupResult =>
-  ({ success: false, groupId, code, error, totalMembers: 0, members: [] });
+const scanFailure = (groupId: string, code: string, error: string): ScanGroupResult => ({
+  success: false,
+  groupId,
+  status: classifyZaloRosterStatus({ errorCode: code, errorMessage: error, syncedCount: 0 }),
+  code,
+  error,
+  totalMembers: 0,
+  members: [],
+});
 
 function busyScan(groupId: string, seconds: number): ScanGroupResult {
   return {
@@ -115,6 +125,12 @@ async function scanGroupLocally({ pageId, cookie, imei, groupId, userAgent }: Sc
   });
   return {
     success: true, groupId, source: 'local', members, totalMembers: members.length,
+    status: classifyZaloRosterStatus({
+      restricted: roster.restricted,
+      complete: roster.complete,
+      expectedCount: roster.expectedCount ?? undefined,
+      syncedCount: members.length,
+    }),
     complete: roster.complete, expectedCount: roster.expectedCount,
     detailedMembers: members.filter(member => member.displayName).length,
   };
@@ -146,7 +162,13 @@ export async function scanGroupViaBackend(params: ScanParams): Promise<ScanGroup
       });
       const result = await response.json().catch(() => null) as ScanGroupResult | null;
       if (response.ok && result?.success && result.groupId === groupId && Array.isArray(result.members)) {
-        return { ...result, source: 'gotek' };
+        const status = classifyZaloRosterStatus({
+          restricted: result.code === 'MEMBERS_RESTRICTED',
+          complete: result.complete,
+          expectedCount: result.expectedCount ?? undefined,
+          syncedCount: result.members.length,
+        });
+        return { ...result, status, source: 'gotek' };
       }
       if (response.status === 429) {
         const wait = Math.min(120, Math.max(1, Math.ceil(Number(result?.retryAfterSeconds || response.headers.get('Retry-After')) || 10)));

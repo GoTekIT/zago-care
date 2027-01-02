@@ -522,7 +522,36 @@ export default function KanbanPipelinePanel({ ownerZaloId }: { ownerZaloId?: str
                                                                     </p>
                                                                 )}
                                                             </div>
-                                                            <TierBadge tier={l.tier} score={l.score} />
+                                                            <div className="flex flex-col items-end gap-1 shrink-0">
+                                                                <TierBadge tier={l.tier} score={l.score} />
+                                                                <div className="flex items-center gap-0.5">
+                                                                    {(['hot', 'warm', 'cold'] as const).map((t) => (
+                                                                        <button
+                                                                            key={t}
+                                                                            type="button"
+                                                                            title={`Đặt thủ công: ${t === 'hot' ? 'Nóng' : t === 'warm' ? 'Ấm' : 'Lạnh'}`}
+                                                                            onClick={async (e) => {
+                                                                                e.stopPropagation();
+                                                                                await ipc.growth?.leadsSetTier?.({
+                                                                                    ownerZaloId: l.owner_zalo_id,
+                                                                                    contactId: l.contact_id,
+                                                                                    tier: l.tier_locked && l.manual_tier === t ? null : t,
+                                                                                    displayName: l.display_name,
+                                                                                    channel: l.channel,
+                                                                                });
+                                                                                void loadLeads();
+                                                                            }}
+                                                                            className={`px-1 py-0.2 rounded text-[8px] font-bold border transition-colors ${
+                                                                                l.tier === t
+                                                                                    ? t === 'hot' ? 'bg-red-500/20 border-red-500 text-red-400' : t === 'warm' ? 'bg-amber-500/20 border-amber-500 text-amber-400' : 'bg-sky-500/20 border-sky-500 text-sky-400'
+                                                                                    : 'border-border/50 text-muted-foreground hover:text-foreground'
+                                                                            }`}
+                                                                        >
+                                                                            {t === 'hot' ? 'N' : t === 'warm' ? 'Ấ' : 'L'}
+                                                                        </button>
+                                                                    ))}
+                                                                </div>
+                                                            </div>
                                                         </div>
 
                                                         {/* AI Tags */}
@@ -794,13 +823,22 @@ export default function KanbanPipelinePanel({ ownerZaloId }: { ownerZaloId?: str
                                         className="accent-blue-600 w-4 h-4"
                                     />
                                 </label>
-                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
                                     <div>
                                         <label className="block text-[11px] text-muted-foreground mb-1">Ngưỡng điểm Khách Nóng</label>
                                         <input
                                             type="number"
                                             value={config.hotThreshold}
                                             onChange={(e) => void handleSaveConfig({ hotThreshold: Number(e.target.value) })}
+                                            className="w-full rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-[11px] text-muted-foreground mb-1">Ngưỡng điểm Khách Ấm</label>
+                                        <input
+                                            type="number"
+                                            value={config.warmThreshold ?? 40}
+                                            onChange={(e) => void handleSaveConfig({ warmThreshold: Number(e.target.value) })}
                                             className="w-full rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs"
                                         />
                                     </div>

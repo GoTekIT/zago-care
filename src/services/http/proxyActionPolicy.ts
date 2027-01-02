@@ -38,7 +38,7 @@ export const EMPLOYEE_PROXY_IPC_CHANNELS: ReadonlySet<string> = new Set([
   'ai:learning:distillConversation', 'ai:learning:recordFeedback', 'ai:learning:promoteToKb',
   'ai:learning:proposeActions', 'ai:learning:applyProposal', 'ai:learning:staffCoaching',
   'ai:system:ask', 'ai:system:generateCampaignVariants',
-  'ai:followup:enroll', 'ai:followup:preview', 'ai:followup:list', 'ai:followup:cancelStep', 'ai:followup:cancelSequence', 'ai:followup:sendNow',
+  'ai:followup:enroll', 'ai:followup:preview', 'ai:followup:list', 'ai:followup:cancelStep', 'ai:followup:cancelSequence', 'ai:followup:sendNow', 'ai:followup:scanEnroll', 'ai:followup:dncList', 'ai:followup:dncRemove',
   // CRM (module crm)
   'crm:saveNote', 'crm:deleteNote', 'crm:saveCampaign', 'crm:deleteCampaign', 'crm:cloneCampaign',
   'crm:updateCampaignStatus', 'crm:addCampaignContacts', 'crm:deleteCampaignContacts', 'crm:deleteAllCampaignContacts',

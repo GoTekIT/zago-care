@@ -17,6 +17,7 @@ import {
     Zap,
 } from 'lucide-react';
 import ipc from '@/lib/ipc';
+import ExternalCRMSyncPanel from '../sync/ExternalCRMSyncPanel';
 import { useAppStore } from '@/store/app/appStore';
 import { useAccountStore } from '@/store/accounts/accountStore';
 
@@ -31,6 +32,7 @@ export default function GrowthAutomationPanel() {
     const [roundRobin, setRoundRobin] = useState<any>(null);
     const [smartSpin, setSmartSpin] = useState<any>(null);
     const [duplicates, setDuplicates] = useState<any[]>([]);
+    const [ownerLocks, setOwnerLocks] = useState<any[]>([]);
     const [scanningDup, setScanningDup] = useState(false);
 
     // GoTek Website Lead states
@@ -64,9 +66,16 @@ export default function GrowthAutomationPanel() {
         }
     }, []);
 
+    const loadOwnerLocks = useCallback(async () => {
+        if (!ipc.growth?.protectionListOwners) return;
+        const res = await ipc.growth.protectionListOwners();
+        if (res?.success) setOwnerLocks(res.owners || []);
+    }, []);
+
     useEffect(() => {
         void loadAll();
-    }, [loadAll]);
+        void loadOwnerLocks();
+    }, [loadAll, loadOwnerLocks]);
 
     useEffect(() => {
         const unsub = (window as any).electronAPI?.on?.('gotek:leadProcessed', () => {
@@ -501,20 +510,40 @@ export default function GrowthAutomationPanel() {
                                                 <tr>
                                                     <th className="px-3 py-2">Khách hàng</th>
                                                     <th className="px-3 py-2">SĐT</th>
-                                                    <th className="px-3 py-2">Các tài khoản đang nhắn trùng</th>
+                                                    <th className="px-3 py-2">Các tài khoản đang nhắn trùng (bấm để khóa phụ trách)</th>
                                                 </tr>
                                             </thead>
                                             <tbody className="divide-y divide-border/60">
                                                 {duplicates.map((d) => (
-                                                    <tr key={d.contact_id}>
+                                                    <tr key={`${d.contact_id}_${d.phone || ''}`}>
                                                         <td className="px-3 py-2 font-semibold text-foreground">{d.display_name}</td>
                                                         <td className="px-3 py-2 font-mono text-muted-foreground">{d.phone || '—'}</td>
                                                         <td className="px-3 py-2">
                                                             <div className="flex flex-wrap gap-1.5">
                                                                 {d.accounts.map((a: any) => (
-                                                                    <span key={a.owner_zalo_id} className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500 text-[10px] font-semibold">
-                                                                        {a.account_name} ({a.msg_count} tin)
-                                                                    </span>
+                                                                    <button
+                                                                        key={a.owner_zalo_id}
+                                                                        type="button"
+                                                                        title={`Khóa "${a.account_name}" làm tài khoản phụ trách chính`}
+                                                                        onClick={async () => {
+                                                                            if (!ipc.growth?.protectionAssignOwner) return;
+                                                                            const res = await ipc.growth.protectionAssignOwner({
+                                                                                phone: d.phone || undefined,
+                                                                                contactId: d.contact_id,
+                                                                                primaryOwnerZaloId: a.owner_zalo_id,
+                                                                                displayName: d.display_name,
+                                                                            });
+                                                                            if (res?.success) {
+                                                                                showNotification?.('success', `Đã khóa "${a.account_name}" phụ trách khách ${d.display_name}`);
+                                                                                await loadOwnerLocks();
+                                                                            } else {
+                                                                                showNotification?.('error', res?.error || 'Không thể khóa phụ trách');
+                                                                            }
+                                                                        }}
+                                                                        className="px-2 py-0.5 rounded-full bg-amber-500/15 hover:bg-emerald-500/20 text-amber-500 hover:text-emerald-500 text-[10px] font-semibold transition-colors"
+                                                                    >
+                                                                        {a.account_name} ({a.msg_count} tin) · Khóa
+                                                                    </button>
                                                                 ))}
                                                             </div>
                                                         </td>
@@ -522,6 +551,47 @@ export default function GrowthAutomationPanel() {
                                                 ))}
                                             </tbody>
                                         </table>
+                                    </div>
+                                )}
+
+                                {ownerLocks.length > 0 && (
+                                    <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2">
+                                        <div className="flex items-center justify-between">
+                                            <span className="text-xs font-semibold text-emerald-500">
+                                                Khách đã khóa tài khoản phụ trách chính ({ownerLocks.length})
+                                            </span>
+                                            <button
+                                                type="button"
+                                                onClick={() => void loadOwnerLocks()}
+                                                className="text-[11px] text-muted-foreground hover:text-foreground"
+                                            >
+                                                Làm mới
+                                            </button>
+                                        </div>
+                                        <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                                            {ownerLocks.map((lk: any) => (
+                                                <div key={lk.normalized_key} className="flex items-center justify-between gap-2 text-[11px] bg-background/60 rounded-lg px-2.5 py-1.5 border border-border/60">
+                                                    <div className="min-w-0 truncate">
+                                                        <span className="font-semibold text-foreground">{lk.display_name || lk.normalized_key}</span>
+                                                        <span className="text-muted-foreground"> · {lk.primary_owner_zalo_id}</span>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={async () => {
+                                                            if (!ipc.growth?.protectionReleaseOwner) return;
+                                                            const res = await ipc.growth.protectionReleaseOwner({ normalizedKey: lk.normalized_key });
+                                                            if (res?.success) {
+                                                                showNotification?.('success', 'Đã gỡ khóa phụ trách khách hàng');
+                                                                await loadOwnerLocks();
+                                                            }
+                                                        }}
+                                                        className="px-2 py-0.5 rounded border border-border text-muted-foreground hover:text-red-400 shrink-0"
+                                                    >
+                                                        Gỡ khóa
+                                                    </button>
+                                                </div>
+                                            ))}
+                                        </div>
                                     </div>
                                 )}
                             </div>
@@ -768,6 +838,11 @@ export default function GrowthAutomationPanel() {
                                     </tbody>
                                 </table>
                             </div>
+                        </div>
+
+                        {/* ZAGO15 #7: Bidirectional Customer Sync for BOTH SaleMate CRM & GoTek CRM */}
+                        <div className="pt-4 border-t border-border">
+                            <ExternalCRMSyncPanel />
                         </div>
                     </div>
                 )}

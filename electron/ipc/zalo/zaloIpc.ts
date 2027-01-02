@@ -659,6 +659,42 @@ export function registerZaloIpc() {
         s.getGroupMembersInfo(p.groupId, p.memberIds)
     );
 
+    ipcMain.handle('zalo:setGroupRosterStatus', async (_e, params: {
+        ownerZaloId: string;
+        groupId: string;
+        status: 'complete' | 'partial' | 'restricted_permission' | 'error';
+        expectedCount?: number;
+        syncedCount?: number;
+        errorCode?: string;
+        errorMessage?: string;
+    }) => {
+        try {
+            const db = DatabaseService.getInstance();
+            db.upsertGroupRosterStatus({
+                ownerZaloId: String(params?.ownerZaloId || ''),
+                groupId: String(params?.groupId || ''),
+                status: params?.status || 'error',
+                expectedCount: Number(params?.expectedCount) || 0,
+                syncedCount: Number(params?.syncedCount) || 0,
+                errorCode: params?.errorCode,
+                errorMessage: params?.errorMessage,
+            });
+            db.save();
+            return { success: true };
+        } catch (err: any) {
+            return { success: false, error: err?.message || String(err) };
+        }
+    });
+
+    ipcMain.handle('zalo:getGroupRosterStatuses', async (_e, { ownerZaloId }: { ownerZaloId: string }) => {
+        try {
+            const items = DatabaseService.getInstance().listGroupRosterStatuses(String(ownerZaloId || ''));
+            return { success: true, items };
+        } catch (err: any) {
+            return { success: false, error: err?.message || String(err), items: [] };
+        }
+    });
+
     wrap('zalo:addGroupBlockedMember', (s, p) =>
         s.addGroupBlockedMember(p.userId, p.groupId)
     );

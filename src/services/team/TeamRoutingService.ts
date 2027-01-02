@@ -14,6 +14,8 @@ import Logger from '../../utils/Logger';
 export interface TeamRoutingConfig {
   enabled: boolean;
   roundRobinEnabled: boolean;
+  strategy: 'round_robin' | 'least_loaded';
+  maxActivePerRep: number;
   slaEscalationEnabled: boolean;
   slaMinutes: number; // default 5 minutes
   notifyLarkOnEscalation: boolean;
@@ -26,6 +28,8 @@ const ROUTING_CONFIG_KEY = 'team_routing_sla_config_v1';
 const DEFAULT_ROUTING_CONFIG: TeamRoutingConfig = {
   enabled: false,
   roundRobinEnabled: true,
+  strategy: 'least_loaded',
+  maxActivePerRep: 30,
   slaEscalationEnabled: true,
   slaMinutes: 5,
   notifyLarkOnEscalation: false,
@@ -87,7 +91,7 @@ class TeamRoutingService {
     const db = DatabaseService.getInstance();
     try {
       const rows = db.query<any>(
-        `SELECT id, COALESCE(NULLIF(full_name, ''), NULLIF(username, ''), id) AS name, COALESCE(role, 'staff') AS role, COALESCE(is_active, 1) AS is_active
+        `SELECT employee_id AS id, COALESCE(NULLIF(display_name, ''), NULLIF(username, ''), employee_id) AS name, COALESCE(role, 'employee') AS role, COALESCE(is_active, 1) AS is_active
          FROM employees ORDER BY created_at ASC`,
       );
       return (rows || []).map((r) => ({
@@ -113,6 +117,142 @@ class TeamRoutingService {
       `SELECT * FROM conversation_assignments ORDER BY assigned_at DESC LIMIT ?`,
       [Math.min(300, Math.max(10, limit))],
     );
+  }
+
+  public listRules(): any[] {
+    return DatabaseService.getInstance().query<any>(
+      `SELECT * FROM team_routing_rules ORDER BY priority ASC, id ASC`,
+    ) || [];
+  }
+
+  public saveRule(rule: {
+    id?: number;
+    name: string;
+    enabled?: boolean;
+    priority?: number;
+    channel?: string;
+    accountId?: string;
+    keywordPattern?: string;
+    targetEmployeeId: string;
+  }): { success: boolean; id: number } {
+    const db = DatabaseService.getInstance();
+    if (rule.id) {
+      db.run(
+        `UPDATE team_routing_rules SET name=?, enabled=?, priority=?, channel=?, account_id=?, keyword_pattern=?, target_employee_id=? WHERE id=?`,
+        [rule.name, rule.enabled === false ? 0 : 1, Number(rule.priority) || 100, rule.channel || 'all', rule.accountId || '', rule.keywordPattern || '', rule.targetEmployeeId, Number(rule.id)],
+      );
+      db.save();
+      return { success: true, id: Number(rule.id) };
+    }
+    const id = db.runInsert(
+      `INSERT INTO team_routing_rules (name, enabled, priority, channel, account_id, keyword_pattern, target_employee_id, created_at)
+       VALUES (?,?,?,?,?,?,?,?)`,
+      [rule.name, rule.enabled === false ? 0 : 1, Number(rule.priority) || 100, rule.channel || 'all', rule.accountId || '', rule.keywordPattern || '', rule.targetEmployeeId, Date.now()],
+    );
+    db.save();
+    return { success: true, id };
+  }
+
+  public deleteRule(id: number): { success: boolean } {
+    const db = DatabaseService.getInstance();
+    db.run(`DELETE FROM team_routing_rules WHERE id = ?`, [Number(id)]);
+    db.save();
+    return { success: true };
+  }
+
+  public getWorkloadSummary(): Array<{ employeeId: string; name: string; activeCount: number; maxCap: number }> {
+    const db = DatabaseService.getInstance();
+    const cfg = this.getConfig();
+    const staff = this.listEmployees();
+    const counts = new Map<string, number>();
+    try {
+      const rows = db.query<{ assignee_id: string; cnt: number }>(
+        `SELECT assignee_id, COUNT(*) AS cnt FROM conversation_assignments GROUP BY assignee_id`,
+      ) || [];
+      for (const r of rows) counts.set(String(r.assignee_id), Number(r.cnt) || 0);
+    } catch {}
+    return staff.map((s) => ({
+      employeeId: s.id,
+      name: s.name,
+      activeCount: counts.get(s.id) || 0,
+      maxCap: Math.max(1, Number(cfg.maxActivePerRep) || 30),
+    }));
+  }
+
+  public reassignThread(params: { ownerZaloId: string; threadId: string; assigneeId: string; assigneeName?: string }): { success: boolean } {
+    const db = DatabaseService.getInstance();
+    const staff = this.listEmployees().find((e) => e.id === params.assigneeId);
+    const name = params.assigneeName || staff?.name || params.assigneeId;
+    const cfg = this.getConfig();
+    const now = Date.now();
+    const slaDue = cfg.slaEscalationEnabled ? now + Math.max(1, cfg.slaMinutes) * 60_000 : 0;
+    db.run(
+      `INSERT INTO conversation_assignments (owner_zalo_id, thread_id, assignee_id, assignee_name, assigned_at, auto_assigned, sla_due_at, escalated_count, routing_rule_id)
+       VALUES (?,?,?,?,?,0,?,0,0)
+       ON CONFLICT(owner_zalo_id, thread_id) DO UPDATE SET
+         assignee_id=excluded.assignee_id, assignee_name=excluded.assignee_name, assigned_at=excluded.assigned_at, sla_due_at=excluded.sla_due_at`,
+      [params.ownerZaloId, params.threadId, params.assigneeId, name, now, slaDue],
+    );
+    db.save();
+    EventBroadcaster.emit('chat:threadAssigned', { ownerZaloId: params.ownerZaloId, threadId: params.threadId, assigneeId: params.assigneeId, assigneeName: name });
+    return { success: true };
+  }
+
+  /** Pick target Sales rep using rules → account access → least_loaded / round_robin. */
+  public simulateRoute(params: { ownerId: string; channel: string; text?: string; threadId?: string }): {
+    assigneeId: string;
+    assigneeName: string;
+    ruleId: number;
+    reason: string;
+  } | null {
+    const activeStaff = this.listEmployees().filter((e) => e.active);
+    if (activeStaff.length === 0) return null;
+    const db = DatabaseService.getInstance();
+
+    // Respect `team_routing_rules` by priority
+    const rules = this.listRules().filter((r) => Number(r.enabled) === 1);
+    const msgText = String(params.text || '');
+    for (const r of rules) {
+      if (r.channel && r.channel !== 'all' && r.channel !== params.channel) continue;
+      if (r.account_id && String(r.account_id) !== params.ownerId) continue;
+      if (r.keyword_pattern) {
+        try {
+          if (!new RegExp(String(r.keyword_pattern), 'i').test(msgText)) continue;
+        } catch {
+          if (!msgText.toLowerCase().includes(String(r.keyword_pattern).toLowerCase())) continue;
+        }
+      }
+      const target = activeStaff.find((s) => s.id === String(r.target_employee_id));
+      if (target) {
+        return { assigneeId: target.id, assigneeName: target.name, ruleId: Number(r.id), reason: `rule:${r.name}` };
+      }
+    }
+
+    // Filter by employee_account_access if configured
+    let pool = activeStaff;
+    try {
+      const accessRows = db.query<{ employee_id: string }>(
+        `SELECT employee_id FROM employee_account_access WHERE zalo_id = ?`,
+        [params.ownerId],
+      ) || [];
+      if (accessRows.length > 0) {
+        const allowed = new Set(accessRows.map((a) => String(a.employee_id)));
+        const filtered = activeStaff.filter((s) => allowed.has(s.id));
+        if (filtered.length > 0) pool = filtered;
+      }
+    } catch {}
+
+    const cfg = this.getConfig();
+    if (cfg.strategy === 'least_loaded') {
+      const workload = new Map(this.getWorkloadSummary().map((w) => [w.employeeId, w.activeCount]));
+      const sorted = [...pool].sort((a, b) => (workload.get(a.id) || 0) - (workload.get(b.id) || 0));
+      const picked = sorted[0];
+      return { assigneeId: picked.id, assigneeName: picked.name, ruleId: 0, reason: `least_loaded(${workload.get(picked.id) || 0})` };
+    }
+
+    const picked = pool[this.rrCursor % pool.length];
+    this.rrCursor = (this.rrCursor + 1) % pool.length;
+    return { assigneeId: picked.id, assigneeName: picked.name, ruleId: 0, reason: 'round_robin' };
   }
 
   public start(): void {
@@ -143,12 +283,22 @@ class TeamRoutingService {
 
       const db = DatabaseService.getInstance();
       if (cfg.skipMutedAndOthers) {
-        const c = db.queryOne<{ is_muted: number; mute_until: number; is_in_others: number }>(
-          `SELECT COALESCE(is_muted,0) AS is_muted, COALESCE(mute_until,0) AS mute_until, COALESCE(is_in_others,0) AS is_in_others
-           FROM contacts WHERE owner_zalo_id = ? AND contact_id = ? LIMIT 1`,
-          [params.ownerId, params.threadId],
-        );
-        if (c && (c.is_in_others === 1 || c.is_muted === 1 || c.mute_until > Date.now())) return;
+        if (params.channel === 'facebook') {
+          try {
+            const fb = db.queryOne<{ is_muted: number }>(
+              `SELECT COALESCE(is_muted,0) AS is_muted FROM fb_threads WHERE (account_id = ? OR account_id IN (SELECT id FROM fb_accounts WHERE facebook_id = ?)) AND id = ? LIMIT 1`,
+              [params.ownerId, params.ownerId, params.threadId],
+            );
+            if (fb && fb.is_muted === 1) return;
+          } catch {}
+        } else {
+          const c = db.queryOne<{ is_muted: number; mute_until: number; is_in_others: number }>(
+            `SELECT COALESCE(is_muted,0) AS is_muted, COALESCE(mute_until,0) AS mute_until, COALESCE(is_in_others,0) AS is_in_others
+             FROM contacts WHERE owner_zalo_id = ? AND contact_id = ? LIMIT 1`,
+            [params.ownerId, params.threadId],
+          );
+          if (c && (c.is_in_others === 1 || c.is_muted === 1 || c.mute_until > Date.now())) return;
+        }
       }
 
       const activeStaff = this.listEmployees().filter((e) => e.active);
@@ -160,16 +310,26 @@ class TeamRoutingService {
       );
 
       if (!current && cfg.roundRobinEnabled) {
-        const picked = activeStaff[this.rrCursor % activeStaff.length];
-        this.rrCursor = (this.rrCursor + 1) % activeStaff.length;
-        db.run(
-          `INSERT INTO conversation_assignments (owner_zalo_id, thread_id, assignee_id, assignee_name, assigned_at, auto_assigned)
-           VALUES (?,?,?,?,?,1)
-           ON CONFLICT(owner_zalo_id, thread_id) DO UPDATE SET
-             assignee_id=excluded.assignee_id, assignee_name=excluded.assignee_name, assigned_at=excluded.assigned_at`,
-          [params.ownerId, params.threadId, picked.id, picked.name, Date.now()],
-        );
-        current = { assignee_id: picked.id, assignee_name: picked.name };
+        const picked = this.simulateRoute({ ownerId: params.ownerId, channel: params.channel, threadId: params.threadId });
+        if (picked) {
+          const now = Date.now();
+          const slaDue = cfg.slaEscalationEnabled ? now + Math.max(1, cfg.slaMinutes) * 60_000 : 0;
+          db.run(
+            `INSERT INTO conversation_assignments (owner_zalo_id, thread_id, assignee_id, assignee_name, assigned_at, auto_assigned, sla_due_at, escalated_count, routing_rule_id)
+             VALUES (?,?,?,?,?,1,?,0,?)
+             ON CONFLICT(owner_zalo_id, thread_id) DO UPDATE SET
+               assignee_id=excluded.assignee_id, assignee_name=excluded.assignee_name, assigned_at=excluded.assigned_at, sla_due_at=excluded.sla_due_at, routing_rule_id=excluded.routing_rule_id`,
+            [params.ownerId, params.threadId, picked.assigneeId, picked.assigneeName, now, slaDue, picked.ruleId],
+          );
+          db.save();
+          current = { assignee_id: picked.assigneeId, assignee_name: picked.assigneeName };
+          EventBroadcaster.emit('chat:threadAssigned', {
+            ownerZaloId: params.ownerId,
+            threadId: params.threadId,
+            assigneeId: picked.assigneeId,
+            assigneeName: picked.assigneeName,
+          });
+        }
       }
 
       if (current && cfg.slaEscalationEnabled && !this.activeWatches.has(key)) {

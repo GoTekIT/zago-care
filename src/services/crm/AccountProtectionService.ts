@@ -381,8 +381,52 @@ class AccountProtectionService {
         return merged;
     }
 
+    public assignPrimaryOwner(params: {
+        contactId?: string;
+        phone?: string;
+        primaryOwnerZaloId: string;
+        displayName?: string;
+        note?: string;
+    }): { success: boolean; normalizedKey: string } {
+        const db = DatabaseService.getInstance();
+        const normPhone = normalizePhoneDigits(params.phone);
+        const key = normPhone.length >= 9 ? `phone:${normPhone.slice(-9)}` : `uid:${String(params.contactId || '').trim()}`;
+        const keyType = normPhone.length >= 9 ? 'phone' : 'uid';
+        db.run(
+            `INSERT INTO crm_dedup_owners (normalized_key, key_type, primary_owner_zalo_id, contact_id, phone, display_name, note, locked_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(normalized_key) DO UPDATE SET
+               primary_owner_zalo_id = excluded.primary_owner_zalo_id,
+               contact_id = CASE WHEN excluded.contact_id != '' THEN excluded.contact_id ELSE crm_dedup_owners.contact_id END,
+               phone = CASE WHEN excluded.phone != '' THEN excluded.phone ELSE crm_dedup_owners.phone END,
+               display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE crm_dedup_owners.display_name END,
+               note = excluded.note,
+               locked_at = excluded.locked_at`,
+            [key, keyType, params.primaryOwnerZaloId, String(params.contactId || ''), normPhone, String(params.displayName || ''), String(params.note || ''), Date.now()],
+        );
+        db.save();
+        return { success: true, normalizedKey: key };
+    }
+
+    public releasePrimaryOwner(normalizedKey: string): { success: boolean } {
+        const db = DatabaseService.getInstance();
+        db.run(`DELETE FROM crm_dedup_owners WHERE normalized_key = ?`, [normalizedKey]);
+        db.save();
+        return { success: true };
+    }
+
+    public listPrimaryOwners(): any[] {
+        const db = DatabaseService.getInstance();
+        return (db as any).query(
+            `SELECT o.*, COALESCE(a.full_name, o.primary_owner_zalo_id) AS owner_name
+             FROM crm_dedup_owners o
+             LEFT JOIN accounts a ON a.zalo_id = o.primary_owner_zalo_id
+             ORDER BY o.locked_at DESC LIMIT 300`,
+        ) || [];
+    }
+
     /**
-     * Check if another active account in Zago Care already messaged or is caring for this contact/phone
+     * Check if another active account in Zago Care already messaged, locked, or is caring for this contact/phone
      * within the configured dedup window.
      */
     public checkCrossAccountDuplicate(params: {
@@ -394,6 +438,7 @@ class AccountProtectionService {
         otherAccountId?: string;
         otherAccountName?: string;
         lastContactedAt?: number;
+        source?: 'owner_lock' | 'message' | 'phone' | 'campaign';
         reason?: string;
     } {
         const cfg = this.getDedupConfig();
@@ -404,9 +449,33 @@ class AccountProtectionService {
         const normPhone = normalizePhoneDigits(params.phone);
 
         try {
+            // 0. Check explicit primary-owner lock (`crm_dedup_owners`)
+            const candidateKeys = [`uid:${String(params.contactId || '').trim()}`];
+            if (normPhone && normPhone.length >= 9) candidateKeys.unshift(`phone:${normPhone.slice(-9)}`);
+            const ph = candidateKeys.map(() => '?').join(',');
+            const ownerLock = (db as any).queryOne(
+                `SELECT o.primary_owner_zalo_id, o.locked_at, COALESCE(a.full_name, o.primary_owner_zalo_id) AS acc_name
+                 FROM crm_dedup_owners o
+                 LEFT JOIN accounts a ON a.zalo_id = o.primary_owner_zalo_id
+                 WHERE o.normalized_key IN (${ph}) AND o.primary_owner_zalo_id != ?
+                 LIMIT 1`,
+                [...candidateKeys, params.senderZaloId],
+            );
+            if (ownerLock?.primary_owner_zalo_id) {
+                const accLabel = ownerLock.acc_name || ownerLock.primary_owner_zalo_id;
+                return {
+                    isDuplicate: true,
+                    otherAccountId: String(ownerLock.primary_owner_zalo_id),
+                    otherAccountName: String(accLabel),
+                    lastContactedAt: Number(ownerLock.locked_at) || 0,
+                    source: 'owner_lock',
+                    reason: `Khách đã được khoá phụ trách bởi tài khoản "${accLabel}".`,
+                };
+            }
+
             // 1. Check recent outgoing messages from OTHER accounts to same thread_id
             const msgHit = (db as any).queryOne(
-                `SELECT m.owner_zalo_id, MAX(m.timestamp) AS last_ts, a.display_name AS acc_name
+                `SELECT m.owner_zalo_id, MAX(m.timestamp) AS last_ts, COALESCE(a.full_name, m.owner_zalo_id) AS acc_name
                  FROM messages m
                  LEFT JOIN accounts a ON a.zalo_id = m.owner_zalo_id
                  WHERE m.thread_id = ?
@@ -425,24 +494,26 @@ class AccountProtectionService {
                     otherAccountId: String(msgHit.owner_zalo_id),
                     otherAccountName: String(accLabel),
                     lastContactedAt: Number(msgHit.last_ts) || 0,
+                    source: 'message',
                     reason: `Trùng khách: tài khoản "${accLabel}" đã nhắn khách này trong ${cfg.windowDays} ngày qua.`,
                 };
             }
 
-            // 2. Check by phone number across contacts/campaigns of OTHER accounts
+            // 2. Check by phone number across contacts of OTHER accounts (fixed column contact_id + subquery filter)
             if (normPhone && normPhone.length >= 9) {
                 const phoneSuffix = normPhone.slice(-9);
                 const contactHit = (db as any).queryOne(
-                    `SELECT c.owner_zalo_id, c.zalo_id AS contact_id, a.display_name AS acc_name,
-                            (SELECT MAX(m.timestamp) FROM messages m WHERE m.owner_zalo_id = c.owner_zalo_id AND m.thread_id = c.zalo_id AND m.is_sent = 1) AS last_ts
+                    `SELECT c.owner_zalo_id, c.contact_id, COALESCE(a.full_name, c.owner_zalo_id) AS acc_name,
+                            MAX(m.timestamp) AS last_ts
                      FROM contacts c
+                     INNER JOIN messages m ON m.owner_zalo_id = c.owner_zalo_id AND m.thread_id = c.contact_id AND m.is_sent = 1 AND m.timestamp >= ?
                      LEFT JOIN accounts a ON a.zalo_id = c.owner_zalo_id
                      WHERE c.owner_zalo_id != ?
-                       AND REPLACE(REPLACE(COALESCE(c.phone, ''), ' ', ''), '+', '') LIKE ?
-                     HAVING last_ts >= ?
+                       AND REPLACE(REPLACE(REPLACE(COALESCE(c.phone, ''), ' ', ''), '-', ''), '+', '') LIKE ?
+                     GROUP BY c.owner_zalo_id, c.contact_id
                      ORDER BY last_ts DESC
                      LIMIT 1`,
-                    [params.senderZaloId, `%${phoneSuffix}`, cutoff],
+                    [cutoff, params.senderZaloId, `%${phoneSuffix}`],
                 );
                 if (contactHit?.owner_zalo_id) {
                     const accLabel = contactHit.acc_name || contactHit.owner_zalo_id;
@@ -451,9 +522,34 @@ class AccountProtectionService {
                         otherAccountId: String(contactHit.owner_zalo_id),
                         otherAccountName: String(accLabel),
                         lastContactedAt: Number(contactHit.last_ts) || 0,
+                        source: 'phone',
                         reason: `Trùng SĐT (${normPhone}): tài khoản "${accLabel}" đang chăm sóc khách này.`,
                     };
                 }
+            }
+
+            // 3. Check in-flight or recent campaign rows on OTHER accounts
+            const campHit = (db as any).queryOne(
+                `SELECT cc.owner_zalo_id, cc.sent_at, COALESCE(a.full_name, cc.owner_zalo_id) AS acc_name
+                 FROM crm_campaign_contacts cc
+                 LEFT JOIN accounts a ON a.zalo_id = cc.owner_zalo_id
+                 WHERE cc.contact_id = ?
+                   AND cc.owner_zalo_id != ?
+                   AND (cc.status = 'sending' OR (cc.status = 'sent' AND cc.sent_at >= ?))
+                 ORDER BY cc.sent_at DESC
+                 LIMIT 1`,
+                [params.contactId, params.senderZaloId, cutoff],
+            );
+            if (campHit?.owner_zalo_id) {
+                const accLabel = campHit.acc_name || campHit.owner_zalo_id;
+                return {
+                    isDuplicate: true,
+                    otherAccountId: String(campHit.owner_zalo_id),
+                    otherAccountName: String(accLabel),
+                    lastContactedAt: Number(campHit.sent_at) || 0,
+                    source: 'campaign',
+                    reason: `Trùng chiến dịch: tài khoản "${accLabel}" đã/đang gửi chiến dịch cho khách này.`,
+                };
             }
         } catch (err: any) {
             Logger.warn(`[AccountProtection] checkCrossAccountDuplicate error: ${err?.message || err}`);
@@ -462,13 +558,16 @@ class AccountProtectionService {
         return { isDuplicate: false };
     }
 
-    /** Scan SQLite for customers currently messaged by >= 2 different staff accounts. */
+    /** Scan SQLite for customers currently messaged by >= 2 different staff accounts (by UID or normalized phone). */
     public scanCrossAccountDuplicates(limit = 50): DuplicateContactHit[] {
         const db = DatabaseService.getInstance();
         const cfg = this.getDedupConfig();
         const cutoff = Date.now() - Math.max(cfg.windowDays, 30) * 24 * 60 * 60 * 1000;
+        const results: DuplicateContactHit[] = [];
+        const seenKeys = new Set<string>();
 
         try {
+            // 1. Duplicates by shared thread_id
             const dupThreads = (db as any).query(
                 `SELECT thread_id, COUNT(DISTINCT owner_zalo_id) AS acc_count, MAX(timestamp) AS max_ts
                  FROM messages
@@ -480,10 +579,9 @@ class AccountProtectionService {
                 [cutoff, limit],
             ) as Array<{ thread_id: string; acc_count: number; max_ts: number }>;
 
-            const results: DuplicateContactHit[] = [];
             for (const row of dupThreads || []) {
                 const details = (db as any).query(
-                    `SELECT m.owner_zalo_id, COALESCE(a.display_name, m.owner_zalo_id) AS account_name,
+                    `SELECT m.owner_zalo_id, COALESCE(a.full_name, m.owner_zalo_id) AS account_name,
                             MAX(m.timestamp) AS last_sent_at, COUNT(*) AS msg_count
                      FROM messages m
                      LEFT JOIN accounts a ON a.zalo_id = m.owner_zalo_id
@@ -497,7 +595,7 @@ class AccountProtectionService {
                 let phone = '';
                 try {
                     const c = (db as any).queryOne(
-                        `SELECT display_name, alias, phone FROM contacts WHERE zalo_id = ? AND display_name != '' LIMIT 1`,
+                        `SELECT display_name, alias, phone FROM contacts WHERE contact_id = ? AND display_name != '' LIMIT 1`,
                         [row.thread_id],
                     );
                     if (c) {
@@ -505,6 +603,10 @@ class AccountProtectionService {
                         phone = String(c.phone || '');
                     }
                 } catch {}
+
+                seenKeys.add(`uid:${row.thread_id}`);
+                const normP = normalizePhoneDigits(phone);
+                if (normP.length >= 9) seenKeys.add(`phone:${normP.slice(-9)}`);
 
                 results.push({
                     contact_id: row.thread_id,
@@ -517,6 +619,48 @@ class AccountProtectionService {
                         msg_count: Number(d.msg_count) || 0,
                     })),
                 });
+            }
+
+            // 2. Duplicates by normalized phone across different accounts
+            if (results.length < limit) {
+                const phoneRows = (db as any).query(
+                    `SELECT SUBSTR(REPLACE(REPLACE(REPLACE(COALESCE(c.phone, ''), ' ', ''), '-', ''), '+', ''), -9) AS psuf,
+                            COUNT(DISTINCT c.owner_zalo_id) AS acc_count,
+                            MAX(c.phone) AS sample_phone,
+                            MAX(c.contact_id) AS sample_cid,
+                            MAX(COALESCE(NULLIF(c.alias, ''), NULLIF(c.display_name, ''), c.contact_id)) AS sample_name
+                     FROM contacts c
+                     WHERE LENGTH(REPLACE(REPLACE(REPLACE(COALESCE(c.phone, ''), ' ', ''), '-', ''), '+', '')) >= 9
+                     GROUP BY psuf
+                     HAVING acc_count >= 2
+                     LIMIT ?`,
+                    [limit - results.length],
+                ) as Array<{ psuf: string; sample_phone: string; sample_cid: string; sample_name: string }>;
+
+                for (const p of phoneRows || []) {
+                    if (!p.psuf || seenKeys.has(`phone:${p.psuf}`)) continue;
+                    const accs = (db as any).query(
+                        `SELECT c.owner_zalo_id, COALESCE(a.full_name, c.owner_zalo_id) AS account_name,
+                                MAX(c.last_message_time) AS last_sent_at, COUNT(*) AS msg_count
+                         FROM contacts c
+                         LEFT JOIN accounts a ON a.zalo_id = c.owner_zalo_id
+                         WHERE SUBSTR(REPLACE(REPLACE(REPLACE(COALESCE(c.phone, ''), ' ', ''), '-', ''), '+', ''), -9) = ?
+                         GROUP BY c.owner_zalo_id`,
+                        [p.psuf],
+                    ) as Array<{ owner_zalo_id: string; account_name: string; last_sent_at: number; msg_count: number }>;
+                    if ((accs || []).length < 2) continue;
+                    results.push({
+                        contact_id: p.sample_cid,
+                        phone: p.sample_phone,
+                        display_name: p.sample_name || p.sample_phone,
+                        accounts: accs.map((d) => ({
+                            owner_zalo_id: String(d.owner_zalo_id),
+                            account_name: String(d.account_name || d.owner_zalo_id),
+                            last_sent_at: Number(d.last_sent_at) || 0,
+                            msg_count: Number(d.msg_count) || 0,
+                        })),
+                    });
+                }
             }
             return results;
         } catch (err: any) {

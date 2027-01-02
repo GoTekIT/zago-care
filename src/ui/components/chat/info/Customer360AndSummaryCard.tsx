@@ -289,6 +289,24 @@ export default function Customer360AndSummaryCard({ ownerZaloId, contactId, chan
           <p className="text-[10px] text-muted-foreground">Chưa phát hiện kênh khác trùng SĐT này.</p>
         ) : null}
 
+        {(profile360?.leads || []).length > 0 && (
+          <div className="pt-1 border-t border-border/60 space-y-1">
+            <p className="text-[10px] font-semibold text-muted-foreground">Nhu cầu mua & Phân loại AI</p>
+            {(profile360.leads || []).slice(0, 2).map((l: any, idx: number) => (
+              <div key={idx} className="rounded-lg border border-border bg-card/70 px-2 py-1.5 flex items-center justify-between gap-2 text-[10px]">
+                <span className="truncate text-foreground/90">{l.intent_summary || l.stage || 'Đang theo dõi'}</span>
+                <span className={`shrink-0 px-1.5 py-0.5 rounded font-bold ${
+                  l.tier === 'hot' ? 'bg-red-500/15 text-red-400'
+                    : l.tier === 'warm' ? 'bg-amber-500/15 text-amber-400'
+                      : 'bg-sky-500/15 text-sky-400'
+                }`}>
+                  {l.tier === 'hot' ? 'NÓNG' : l.tier === 'warm' ? 'ẤM' : 'LẠNH'} {l.score ?? 0}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
         {(profile360?.recentCrossMessages || []).length > 0 && (
           <div className="pt-1 border-t border-border/60 space-y-1">
             <p className="text-[10px] font-semibold text-muted-foreground flex items-center gap-1">

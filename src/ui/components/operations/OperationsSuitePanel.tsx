@@ -751,6 +751,9 @@ export default function OperationsSuitePanel({ defaultTab = 'fanpage', visibleTa
               {health?.summary && (
                 <p className="text-[11px] text-muted-foreground mt-0.5">
                   Tổng: <strong>{health.summary.total}</strong> · Online: <strong className="text-emerald-400">{health.summary.online}</strong> · Cảnh báo: <strong className="text-amber-400">{health.summary.warning}</strong> · Lỗi/Mất kết nối: <strong className="text-red-400">{health.summary.critical}</strong>
+                  {typeof health.summary.rateLimited === 'number' && health.summary.rateLimited > 0 && (
+                    <> · Chạm giới hạn: <strong className="text-orange-400">{health.summary.rateLimited}</strong></>
+                  )}
                 </p>
               )}
             </div>
@@ -791,6 +794,14 @@ export default function OperationsSuitePanel({ defaultTab = 'fanpage', visibleTa
                     <ShieldCheck className="w-3 h-3 text-blue-400" />
                     Cầu nối E2EE: <strong className={a.e2eeStatus === 'connected' ? 'text-emerald-400' : 'text-amber-400'}>{a.e2eeStatus}</strong>
                   </p>
+                )}
+                {a.isActive && (
+                  <div className="flex flex-wrap items-center gap-3 text-[10px] text-muted-foreground">
+                    <span>Token giờ: <strong className={(a.hourlyTokensRemaining ?? 60) <= 5 ? 'text-amber-400' : 'text-foreground'}>{a.hourlyTokensRemaining ?? 60}/{a.hourlyTokensMax ?? 60}</strong></span>
+                    {(a.warmupDailyCap ?? 0) > 0 && (
+                      <span>Warm-up ngày: <strong className={(a.warmupUsagePct ?? 0) >= 80 ? 'text-amber-400' : 'text-foreground'}>{a.warmupDailySent}/{a.warmupDailyCap} ({a.warmupUsagePct}%)</strong></span>
+                    )}
+                  </div>
                 )}
                 {(a.warnings || []).length > 0 ? (
                   <div className="space-y-1">

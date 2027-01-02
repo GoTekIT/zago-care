@@ -13,6 +13,7 @@
 import { ipcMain } from 'electron';
 import { v4 as uuid } from 'uuid';
 import DatabaseService from '../../../src/services/database/DatabaseService';
+import WorkspaceManager from '../../../src/utils/app/WorkspaceManager';
 import AIAssistantService from '../../../src/services/ai/AIAssistantService';
 import AIAutoReplyService from '../../../src/services/ai/AIAutoReplyService';
 import AIStaffQAService from '../../../src/services/ai/AIStaffQAService';
@@ -63,9 +64,9 @@ export function registerOperationsSuiteIpc(): void {
         db.run(
           `INSERT INTO crm_lead_scores
            (owner_zalo_id, contact_id, display_name, phone, tier, score, stage, deal_value, intent_summary, source, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'hot', 90, 'proposal', ?, ?, 'ai_order_extract', ?, ?)
+           VALUES (?, ?, ?, ?, 'hot', 90, 'quoted', ?, ?, 'ai_order_extract', ?, ?)
            ON CONFLICT(owner_zalo_id, contact_id) DO UPDATE SET
-             tier='hot',
+             tier=CASE WHEN crm_lead_scores.tier_locked = 1 THEN crm_lead_scores.manual_tier ELSE 'hot' END,
              score=MAX(crm_lead_scores.score, 90),
              phone=CASE WHEN excluded.phone != '' THEN excluded.phone ELSE crm_lead_scores.phone END,
              deal_value=CASE WHEN excluded.deal_value > 0 THEN excluded.deal_value ELSE crm_lead_scores.deal_value END,
@@ -171,6 +172,14 @@ export function registerOperationsSuiteIpc(): void {
     }
   });
 
+  ipcMain.handle('ops:staffQaThreadReviews', async (_e, params?: { reportDate?: string; staffId?: string; limit?: number }) => {
+    try {
+      return { success: true, reviews: AIStaffQAService.getInstance().listThreadReviews(params) };
+    } catch (err: any) {
+      return { success: false, error: err?.message || String(err), reviews: [] };
+    }
+  });
+
   // ── 6. Storage Optimizer (DB + WAL + Media Cache) ──────────────────────
   ipcMain.handle('ops:storageAnalyze', async () => {
     try {
@@ -206,10 +215,27 @@ export function registerOperationsSuiteIpc(): void {
         employees: svc.listEmployees(),
         slaEvents: svc.listSlaEvents(50),
         assignments: svc.listAssignments(60),
+        rules: svc.listRules(),
+        workload: svc.getWorkloadSummary(),
       };
     } catch (err: any) {
       return { success: false, error: err?.message || String(err) };
     }
+  });
+
+  ipcMain.handle('ops:routingRuleSave', async (_e, rule: any) => {
+    try { return TeamRoutingService.getInstance().saveRule(rule); }
+    catch (err: any) { return { success: false, error: err?.message || String(err) }; }
+  });
+
+  ipcMain.handle('ops:routingRuleDelete', async (_e, { id }: { id: number }) => {
+    try { return TeamRoutingService.getInstance().deleteRule(Number(id)); }
+    catch (err: any) { return { success: false, error: err?.message || String(err) }; }
+  });
+
+  ipcMain.handle('ops:routingReassign', async (_e, params: { ownerZaloId: string; threadId: string; assigneeId: string; assigneeName?: string }) => {
+    try { return TeamRoutingService.getInstance().reassignThread(params); }
+    catch (err: any) { return { success: false, error: err?.message || String(err) }; }
   });
 
   ipcMain.handle('ops:routingSave', async (_e, patch: any) => {
@@ -221,12 +247,32 @@ export function registerOperationsSuiteIpc(): void {
     }
   });
 
-  // ── 8. Account Health Radar ────────────────────────────────────────────
+  // ── 8. Account Health Radar (with Boss proxy + proactive 1-click reconnect) ──
   ipcMain.handle('ops:healthSnapshot', async () => {
     try {
+      const ws = WorkspaceManager.getInstance().getActiveWorkspace();
+      if (ws?.type === 'remote') {
+        const { proxyToBossWithResult } = require('../network/proxyHelper');
+        return await proxyToBossWithResult('ops:healthSnapshot', {});
+      }
       return { success: true, ...AccountHealthService.getInstance().getHealthSnapshot() };
     } catch (err: any) {
       return { success: false, error: err?.message || String(err), accounts: [] };
+    }
+  });
+
+  // ── 9. Real-time All-Accounts Command Center (ZAGO15 #12) ──────────────
+  ipcMain.handle('ops:liveDashboardSnapshot', async () => {
+    try {
+      const ws = WorkspaceManager.getInstance().getActiveWorkspace();
+      if (ws?.type === 'remote') {
+        const { proxyToBossWithResult } = require('../network/proxyHelper');
+        return await proxyToBossWithResult('ops:liveDashboardSnapshot', {});
+      }
+      const LiveDashboardService = require('../../../src/services/operations/LiveDashboardService').default;
+      return { success: true, ...LiveDashboardService.getInstance().getSnapshot() };
+    } catch (err: any) {
+      return { success: false, error: err?.message || String(err), accounts: [], recentEvents: [] };
     }
   });
 

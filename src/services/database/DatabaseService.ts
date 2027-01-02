@@ -1612,6 +1612,191 @@ class DatabaseService {
             CREATE INDEX IF NOT EXISTS idx_crm_lead_scores_tier ON crm_lead_scores(tier, score DESC);
             CREATE INDEX IF NOT EXISTS idx_crm_lead_scores_owner ON crm_lead_scores(owner_zalo_id, updated_at DESC);
         `);
+        // ZAGO15 schema extensions (Items #1–#15) — safe idempotent migrations
+        try { this.exec(`ALTER TABLE crm_lead_scores ADD COLUMN intent_category TEXT NOT NULL DEFAULT 'unknown'`); } catch {}
+        try { this.exec(`ALTER TABLE crm_lead_scores ADD COLUMN intent_confidence INTEGER NOT NULL DEFAULT 0`); } catch {}
+        try { this.exec(`ALTER TABLE crm_lead_scores ADD COLUMN manual_tier TEXT NOT NULL DEFAULT ''`); } catch {}
+        try { this.exec(`ALTER TABLE crm_lead_scores ADD COLUMN tier_locked INTEGER NOT NULL DEFAULT 0`); } catch {}
+        try { this.exec(`ALTER TABLE crm_lead_scores ADD COLUMN manual_override_at INTEGER NOT NULL DEFAULT 0`); } catch {}
+        try { this.exec(`ALTER TABLE crm_lead_scores ADD COLUMN campaign_id INTEGER NOT NULL DEFAULT 0`); } catch {}
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN budget_vnd REAL NOT NULL DEFAULT 0`); } catch {}
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN cost_vnd REAL NOT NULL DEFAULT 0`); } catch {}
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN attribution_window_days INTEGER NOT NULL DEFAULT 14`); } catch {}
+        try { this.exec(`ALTER TABLE conversation_assignments ADD COLUMN sla_due_at INTEGER NOT NULL DEFAULT 0`); } catch {}
+        try { this.exec(`ALTER TABLE conversation_assignments ADD COLUMN escalated_count INTEGER NOT NULL DEFAULT 0`); } catch {}
+        try { this.exec(`ALTER TABLE conversation_assignments ADD COLUMN routing_rule_id INTEGER NOT NULL DEFAULT 0`); } catch {}
+
+        this.exec(`
+            CREATE TABLE IF NOT EXISTS zalo_group_roster_status (
+                owner_zalo_id TEXT NOT NULL,
+                group_id TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'error',
+                expected_count INTEGER NOT NULL DEFAULT 0,
+                synced_count INTEGER NOT NULL DEFAULT 0,
+                error_code TEXT NOT NULL DEFAULT '',
+                error_message TEXT NOT NULL DEFAULT '',
+                checked_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (owner_zalo_id, group_id)
+            );
+            CREATE TABLE IF NOT EXISTS crm_dedup_owners (
+                normalized_key TEXT PRIMARY KEY,
+                key_type TEXT NOT NULL DEFAULT 'phone',
+                primary_owner_zalo_id TEXT NOT NULL,
+                contact_id TEXT NOT NULL DEFAULT '',
+                phone TEXT NOT NULL DEFAULT '',
+                display_name TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                locked_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS ai_followup_dnc (
+                owner_zalo_id TEXT NOT NULL,
+                contact_id TEXT NOT NULL,
+                phone TEXT NOT NULL DEFAULT '',
+                reason TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (owner_zalo_id, contact_id)
+            );
+            CREATE TABLE IF NOT EXISTS crm_sync_links (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                provider TEXT NOT NULL,
+                owner_zalo_id TEXT NOT NULL DEFAULT '',
+                local_contact_id TEXT NOT NULL DEFAULT '',
+                normalized_phone TEXT NOT NULL DEFAULT '',
+                external_id TEXT NOT NULL,
+                last_direction TEXT NOT NULL DEFAULT 'push',
+                last_local_hash TEXT NOT NULL DEFAULT '',
+                last_remote_hash TEXT NOT NULL DEFAULT '',
+                last_synced_at INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(provider, local_contact_id, owner_zalo_id),
+                UNIQUE(provider, external_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_crm_sync_links_phone ON crm_sync_links(provider, normalized_phone);
+            CREATE TABLE IF NOT EXISTS crm_sync_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                provider TEXT NOT NULL,
+                direction TEXT NOT NULL,
+                dry_run INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'ok',
+                created_count INTEGER NOT NULL DEFAULT 0,
+                updated_count INTEGER NOT NULL DEFAULT 0,
+                skipped_count INTEGER NOT NULL DEFAULT 0,
+                failed_count INTEGER NOT NULL DEFAULT 0,
+                latency_ms INTEGER NOT NULL DEFAULT 0,
+                summary TEXT NOT NULL DEFAULT '',
+                error TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS crm_sync_retry_queue (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                provider TEXT NOT NULL,
+                direction TEXT NOT NULL DEFAULT 'push',
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                next_retry_at INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS crm_orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_code TEXT NOT NULL DEFAULT '',
+                owner_zalo_id TEXT NOT NULL DEFAULT '',
+                contact_id TEXT NOT NULL DEFAULT '',
+                phone TEXT NOT NULL DEFAULT '',
+                customer_name TEXT NOT NULL DEFAULT '',
+                channel TEXT NOT NULL DEFAULT 'zalo',
+                amount_vnd REAL NOT NULL DEFAULT 0,
+                items_json TEXT NOT NULL DEFAULT '[]',
+                source TEXT NOT NULL DEFAULT 'manual',
+                status TEXT NOT NULL DEFAULT 'paid',
+                campaign_id INTEGER NOT NULL DEFAULT 0,
+                attribution_type TEXT NOT NULL DEFAULT '',
+                ordered_at INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_crm_orders_campaign ON crm_orders(campaign_id, ordered_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_crm_orders_contact ON crm_orders(owner_zalo_id, contact_id);
+            CREATE INDEX IF NOT EXISTS idx_crm_orders_phone ON crm_orders(phone);
+            CREATE TABLE IF NOT EXISTS ai_staff_qa_thread_reviews (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                report_date TEXT NOT NULL,
+                staff_id TEXT NOT NULL,
+                staff_name TEXT NOT NULL DEFAULT '',
+                owner_zalo_id TEXT NOT NULL,
+                channel TEXT NOT NULL DEFAULT 'zalo',
+                thread_id TEXT NOT NULL,
+                thread_name TEXT NOT NULL DEFAULT '',
+                score_total INTEGER NOT NULL DEFAULT 0,
+                score_greeting INTEGER NOT NULL DEFAULT 0,
+                score_discovery INTEGER NOT NULL DEFAULT 0,
+                score_accuracy INTEGER NOT NULL DEFAULT 0,
+                score_closing INTEGER NOT NULL DEFAULT 0,
+                used_llm INTEGER NOT NULL DEFAULT 0,
+                coaching_tip TEXT NOT NULL DEFAULT '',
+                flagged_quote TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_qa_reviews_date_staff ON ai_staff_qa_thread_reviews(report_date, staff_id);
+            CREATE TABLE IF NOT EXISTS team_routing_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                priority INTEGER NOT NULL DEFAULT 100,
+                channel TEXT NOT NULL DEFAULT 'all',
+                account_id TEXT NOT NULL DEFAULT '',
+                keyword_pattern TEXT NOT NULL DEFAULT '',
+                target_employee_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS message_transcriptions (
+                owner_zalo_id TEXT NOT NULL,
+                msg_id TEXT NOT NULL,
+                thread_id TEXT NOT NULL DEFAULT '',
+                transcript TEXT NOT NULL DEFAULT '',
+                language TEXT NOT NULL DEFAULT 'vi',
+                provider TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT '',
+                duration_sec REAL NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (owner_zalo_id, msg_id)
+            );
+            CREATE TABLE IF NOT EXISTS message_vision_results (
+                owner_zalo_id TEXT NOT NULL,
+                msg_id TEXT NOT NULL,
+                image_key TEXT NOT NULL DEFAULT 'default',
+                mode TEXT NOT NULL DEFAULT 'auto',
+                result_json TEXT NOT NULL DEFAULT '{}',
+                summary TEXT NOT NULL DEFAULT '',
+                provider TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (owner_zalo_id, msg_id, image_key, mode)
+            );
+            CREATE TABLE IF NOT EXISTS mobile_users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                display_name TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL DEFAULT 'viewer',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                token_version INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS mobile_audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER,
+                username TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL,
+                target TEXT NOT NULL DEFAULT '',
+                ip TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'ok',
+                detail TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_mobile_audit_created ON mobile_audit_logs(created_at DESC);
+        `);
 
         // Account Warm-up Scheduler per Zalo/Channel Account (Feature #4)
         this.exec(`
@@ -10052,15 +10237,148 @@ class DatabaseService {
         return res;
     }
 
-    public hasIncomingReplySince(ownerZaloId: string, threadId: string, sinceMs: number): boolean {
+    public hasIncomingReplySince(ownerZaloId: string, threadId: string, sinceMs: number, channel?: string): boolean {
+        if (!this.initialized) return false;
+        const ch = String(channel || '').toLowerCase();
+        if (ch !== 'facebook') {
+            const row = this.queryOne<{ one: number }>(
+                `SELECT 1 AS one FROM messages
+                 WHERE owner_zalo_id = ? AND CAST(thread_id AS TEXT) = ? AND is_sent = 0 AND timestamp > ?
+                 LIMIT 1`,
+                [ownerZaloId, String(threadId), sinceMs],
+            );
+            if (row) return true;
+        }
+        // Also check Facebook messages (resolving fb_accounts.id ↔ facebook_id)
+        try {
+            const acctIds = new Set<string>([String(ownerZaloId)]);
+            const fbRow = this.queryOne<{ id: string; facebook_id: string }>(
+                `SELECT id, facebook_id FROM fb_accounts WHERE id = ? OR facebook_id = ? LIMIT 1`,
+                [ownerZaloId, ownerZaloId],
+            );
+            if (fbRow?.id) acctIds.add(String(fbRow.id));
+            if (fbRow?.facebook_id) acctIds.add(String(fbRow.facebook_id));
+            const ids = Array.from(acctIds);
+            const ph = ids.map(() => '?').join(',');
+            const row = this.queryOne<{ one: number }>(
+                `SELECT 1 AS one FROM fb_messages
+                 WHERE account_id IN (${ph}) AND CAST(thread_id AS TEXT) = ? AND is_self = 0 AND timestamp > ?
+                 LIMIT 1`,
+                [...ids, String(threadId), sinceMs],
+            );
+            if (row) return true;
+        } catch {}
+        return false;
+    }
+
+    /** Atomically claim one AI follow-up step (`pending` → `sending`) to guarantee zero double-send. */
+    public claimAIFollowupStepAtomic(id: number): boolean {
+        if (!this.initialized) return false;
+        const changes = this.runChanges(
+            `UPDATE ai_followup_sequences SET status = 'sending' WHERE id = ? AND status = 'pending'`,
+            [id],
+        );
+        return changes > 0;
+    }
+
+    /** Atomically claim one legacy CRM follow-up row (`pending` → `sending`). */
+    public claimCRMFollowupAtomic(id: number): boolean {
+        if (!this.initialized) return false;
+        const changes = this.runChanges(
+            `UPDATE crm_followups SET status = 'sending' WHERE id = ? AND status = 'pending'`,
+            [id],
+        );
+        return changes > 0;
+    }
+
+    // ─── AI Follow-up Do-Not-Contact (DNC / Opt-out) ───────────────────────
+
+    public addFollowupDnc(entry: { ownerZaloId: string; contactId: string; phone?: string; reason?: string }): void {
+        if (!this.initialized) return;
+        this.run(
+            `INSERT INTO ai_followup_dnc (owner_zalo_id, contact_id, phone, reason, created_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(owner_zalo_id, contact_id) DO UPDATE SET
+               phone = CASE WHEN excluded.phone != '' THEN excluded.phone ELSE ai_followup_dnc.phone END,
+               reason = excluded.reason,
+               created_at = excluded.created_at`,
+            [entry.ownerZaloId, String(entry.contactId), String(entry.phone || ''), String(entry.reason || 'Khách từ chối nhận tin'), Date.now()],
+        );
+    }
+
+    public isFollowupDnc(ownerZaloId: string, contactId: string): boolean {
         if (!this.initialized) return false;
         const row = this.queryOne<{ one: number }>(
-            `SELECT 1 AS one FROM messages
-             WHERE owner_zalo_id = ? AND CAST(thread_id AS TEXT) = ? AND is_sent = 0 AND timestamp > ?
-             LIMIT 1`,
-            [ownerZaloId, String(threadId), sinceMs],
+            `SELECT 1 AS one FROM ai_followup_dnc WHERE owner_zalo_id = ? AND contact_id = ? LIMIT 1`,
+            [ownerZaloId, String(contactId)],
         );
         return !!row;
+    }
+
+    public listFollowupDnc(ownerZaloId?: string): Array<{ owner_zalo_id: string; contact_id: string; phone: string; reason: string; created_at: number }> {
+        if (!this.initialized) return [];
+        if (ownerZaloId) {
+            return this.query<any>(`SELECT * FROM ai_followup_dnc WHERE owner_zalo_id = ? ORDER BY created_at DESC LIMIT 300`, [ownerZaloId]);
+        }
+        return this.query<any>(`SELECT * FROM ai_followup_dnc ORDER BY created_at DESC LIMIT 300`);
+    }
+
+    public removeFollowupDnc(ownerZaloId: string, contactId: string): void {
+        if (!this.initialized) return;
+        this.run(`DELETE FROM ai_followup_dnc WHERE owner_zalo_id = ? AND contact_id = ?`, [ownerZaloId, String(contactId)]);
+    }
+
+    // ─── Zalo Group Roster Permission & Completeness Status (ZAGO15 #1) ────
+
+    public upsertGroupRosterStatus(rec: {
+        ownerZaloId: string;
+        groupId: string;
+        status: 'complete' | 'partial' | 'restricted_permission' | 'error';
+        expectedCount: number;
+        syncedCount: number;
+        errorCode?: string;
+        errorMessage?: string;
+        checkedAt?: number;
+    }): void {
+        if (!this.initialized) return;
+        this.run(
+            `INSERT INTO zalo_group_roster_status
+             (owner_zalo_id, group_id, status, expected_count, synced_count, error_code, error_message, checked_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(owner_zalo_id, group_id) DO UPDATE SET
+               status = excluded.status,
+               expected_count = excluded.expected_count,
+               synced_count = excluded.synced_count,
+               error_code = excluded.error_code,
+               error_message = excluded.error_message,
+               checked_at = excluded.checked_at`,
+            [
+                rec.ownerZaloId,
+                String(rec.groupId),
+                rec.status,
+                Math.max(0, Number(rec.expectedCount) || 0),
+                Math.max(0, Number(rec.syncedCount) || 0),
+                String(rec.errorCode || ''),
+                String(rec.errorMessage || ''),
+                Number(rec.checkedAt) || Date.now(),
+            ],
+        );
+    }
+
+    public getGroupRosterStatus(ownerZaloId: string, groupId: string): any | null {
+        if (!this.initialized) return null;
+        return this.queryOne<any>(
+            `SELECT * FROM zalo_group_roster_status WHERE owner_zalo_id = ? AND group_id = ? LIMIT 1`,
+            [ownerZaloId, String(groupId)],
+        ) || null;
+    }
+
+    public listGroupRosterStatuses(ownerZaloId: string): any[] {
+        if (!this.initialized) return [];
+        return this.query<any>(
+            `SELECT * FROM zalo_group_roster_status WHERE owner_zalo_id = ? ORDER BY checked_at DESC`,
+            [ownerZaloId],
+        );
     }
 
     // ─── Reusable CRM Campaign Templates ──────────────────────────────────

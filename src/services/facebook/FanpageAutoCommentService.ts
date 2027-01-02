@@ -144,7 +144,7 @@ class FanpageAutoCommentService {
       return db.queryOne<FanpageCommentRule>(`SELECT * FROM fb_fanpage_comment_rules WHERE id=?`, [input.id]) || null;
     }
 
-    const res: any = db.run(
+    const id = db.runInsert(
       `INSERT INTO fb_fanpage_comment_rules
        (page_account_id, page_name, post_id, keywords, detect_phone, auto_hide_comment, auto_inbox_enabled, inbox_template, push_hot_pipeline, enabled, created_at, updated_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -163,7 +163,6 @@ class FanpageAutoCommentService {
         now,
       ],
     );
-    const id = Number(res?.lastInsertRowid || 0);
     return id ? (db.queryOne<FanpageCommentRule>(`SELECT * FROM fb_fanpage_comment_rules WHERE id=?`, [id]) || null) : null;
   }
 

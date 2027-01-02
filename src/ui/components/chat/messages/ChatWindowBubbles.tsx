@@ -620,6 +620,10 @@ export function MediaBubble({msg, onView, isSent, allContacts, groupMembersList,
     const [loadFailed, setLoadFailed] = React.useState(false);
     const [saving, setSaving] = React.useState(false);
     const [zaloRepairing, setZaloRepairing] = React.useState(false);
+    const [ocrResult, setOcrResult] = React.useState<any>(null);
+    const [ocrLoading, setOcrLoading] = React.useState(false);
+    const [ocrError, setOcrError] = React.useState('');
+    const [ocrOrderId, setOcrOrderId] = React.useState<number | null>(null);
     const zaloRepairingRef = React.useRef(false);
     const repairKey = `${msg?.owner_zalo_id}:${msg?.msg_id}`;
 
@@ -1061,10 +1065,97 @@ export function MediaBubble({msg, onView, isSent, allContacts, groupMembersList,
         );
     }
 
+    const handleAnalyzeOcr = async (e: React.MouseEvent) => {
+        e.stopPropagation();
+        if (!localFilePath || ocrLoading) return;
+        setOcrLoading(true);
+        setOcrError('');
+        try {
+            const res = await ipc.ai?.visionAnalyzeImage?.({
+                ownerZaloId: String(msg.owner_zalo_id || ''),
+                msgId: String(msg.msg_id || msg.id || ''),
+                imagePath: localFilePath,
+                mode: 'auto',
+            });
+            if (res?.success && res.data) {
+                setOcrResult(res.data);
+            } else {
+                setOcrError(res?.error || tr('Không đọc được nội dung ảnh'));
+            }
+        } catch (err: any) {
+            setOcrError(err?.message || tr('Lỗi phân tích ảnh AI'));
+        } finally {
+            setOcrLoading(false);
+        }
+    };
+
+    const handleCreateOcrOrder = async () => {
+        if (!ocrResult || ocrOrderId) return;
+        try {
+            const res = await ipc.ai?.visionCreateOrder?.({
+                ownerZaloId: String(msg.owner_zalo_id || ''),
+                contactId: String(msg.thread_id || msg.sender_id || ''),
+                data: ocrResult,
+                channel: String(msg.channel || 'zalo'),
+            });
+            if (res?.success && res.orderId) setOcrOrderId(Number(res.orderId));
+            else if (res?.order?.id) setOcrOrderId(Number(res.order.id));
+            else if (res?.id) setOcrOrderId(Number(res.id));
+            else setOcrError(res?.error || tr('Không tạo được đơn ERP'));
+        } catch (err: any) {
+            setOcrError(err?.message || tr('Lỗi tạo đơn ERP'));
+        }
+    };
+
+    const ocrPanel = (ocrResult || ocrError) ? (
+        <div className="mt-1.5 rounded-lg border border-border/80 bg-card/95 p-2 text-[11px] space-y-1 max-w-[280px] text-foreground">
+            {ocrError && <p className="text-red-500">{ocrError}</p>}
+            {ocrResult && (
+                <>
+                    <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-primary uppercase text-[10px]">{ocrResult.docType || 'OCR'}</span>
+                        {ocrResult.totalAmountVnd ? (
+                            <span className="font-bold text-emerald-500">{Number(ocrResult.totalAmountVnd).toLocaleString('vi-VN')}đ</span>
+                        ) : null}
+                    </div>
+                    {ocrResult.summary && <p className="text-foreground/90 leading-snug">{ocrResult.summary}</p>}
+                    {(ocrResult.customerName || ocrResult.phone) && (
+                        <p className="text-muted-foreground">{[ocrResult.customerName, ocrResult.phone].filter(Boolean).join(' · ')}</p>
+                    )}
+                    {ocrResult.transactionRef && (
+                        <p className="text-[10px] font-mono text-muted-foreground">Mã GD: {ocrResult.transactionRef}</p>
+                    )}
+                    <div className="flex items-center gap-1.5 pt-1">
+                        {ocrOrderId ? (
+                            <span className="text-emerald-500 font-semibold text-[10px]">Đã tạo đơn #{ocrOrderId}</span>
+                        ) : (
+                            <button type="button" onClick={handleCreateOcrOrder}
+                                    className="px-2 py-0.5 rounded bg-primary text-primary-foreground text-[10px] font-semibold hover:bg-primary-hover">
+                                {tr('Tạo đơn ERP')}
+                            </button>
+                        )}
+                        <button type="button" onClick={() => { setOcrResult(null); setOcrError(''); }}
+                                className="px-1.5 py-0.5 rounded border border-border text-[10px] text-muted-foreground hover:text-foreground">
+                            {tr('Đóng')}
+                        </button>
+                    </div>
+                </>
+            )}
+        </div>
+    ) : null;
+
     // Button shown on hover over the image: open the folder / save to this machine
     // (Solid translucent bg avoids per-image GPU backdrop-filter readback during scroll)
     const mediaActions = (
         <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover/media:opacity-100 transition-opacity">
+            {localFilePath && (
+                <button type="button" onClick={handleAnalyzeOcr} disabled={ocrLoading} title={tr('AI đọc đơn / hóa đơn (OCR)')}
+                        className="w-7 h-7 bg-black/70 hover:bg-black/85 rounded-lg flex items-center justify-center text-white-important transition-colors disabled:opacity-40">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <path d="M12 3l1.9 5.8h6.1l-4.9 3.6 1.9 5.8-5-3.6-5 3.6 1.9-5.8-4.9-3.6h6.1z"/>
+                    </svg>
+                </button>
+            )}
             {localFilePath && (
                 <button onClick={handleShowInFolder} title={tr('Mở trong thư mục')}
                         className="w-7 h-7 bg-black/70 hover:bg-black/85 rounded-lg flex items-center justify-center text-white-important transition-colors">
@@ -1157,7 +1248,9 @@ export function MediaBubble({msg, onView, isSent, allContacts, groupMembersList,
         );
     }
 
-    if (!caption) return imgNode;
+    if (!caption) {
+        return ocrPanel ? <div className="flex flex-col">{imgNode}{ocrPanel}</div> : imgNode;
+    }
 
     // With a caption: image on top, caption below, in one bubble (background + border by sent/received). As in Telegram, the bubble
     // is as wide as the caption (up to CAPTION_BUBBLE_MAX_WIDTH), not shrunk to a narrow image, so the text does not pile into a narrow column: the image
@@ -1193,6 +1286,7 @@ export function MediaBubble({msg, onView, isSent, allContacts, groupMembersList,
                 <TextWithInlineTime timestamp={mediaTime}>
                     {captionNode}
                 </TextWithInlineTime>
+                {ocrPanel}
             </div>
         </div>
     );
@@ -1481,6 +1575,9 @@ export function VoiceBubble({msg, isSent}: { msg: any; isSent: boolean }) {
     const [progress, setProgress] = React.useState(0);
     const [currentTime, setCurrentTime] = React.useState(0);
     const [duration, setDuration] = React.useState(0);
+    const [transcript, setTranscript] = React.useState('');
+    const [transcribing, setTranscribing] = React.useState(false);
+    const [transcribeError, setTranscribeError] = React.useState('');
     const audioRef = React.useRef<HTMLAudioElement | null>(null);
     const animRef = React.useRef<number>(0);
 
@@ -1581,10 +1678,38 @@ export function VoiceBubble({msg, isSent}: { msg: any; isSent: boolean }) {
         setCurrentTime(audio.currentTime);
     };
 
+    const handleTranscribe = async () => {
+        if (transcribing) return;
+        if (!localPath) {
+            setTranscribeError(tr('Cần tải file thoại về máy trước khi chuyển văn bản'));
+            return;
+        }
+        setTranscribing(true);
+        setTranscribeError('');
+        try {
+            const res = await ipc.ai?.voiceTranscribe?.({
+                ownerZaloId: String(msg.owner_zalo_id || ''),
+                threadId: String(msg.thread_id || ''),
+                msgId: String(msg.msg_id || msg.id || ''),
+                audioPath: localPath,
+            });
+            if (res?.success && res.transcript) {
+                setTranscript(String(res.transcript));
+            } else {
+                setTranscribeError(res?.error || tr('Không chuyển được thoại thành văn bản'));
+            }
+        } catch (err: any) {
+            setTranscribeError(err?.message || tr('Lỗi chuyển văn bản AI'));
+        } finally {
+            setTranscribing(false);
+        }
+    };
+
     // ChatWindow already wraps voice messages in a bubble (background + time) → do not draw another background frame inside;
     // the play button / waveform use the primary color so they stand out on both the white (received) and light blue (sent) bubbles.
     return (
-        <div className="flex items-center gap-2.5 px-3 py-2 rounded-2xl min-w-[200px] max-w-[280px]">
+        <div className="flex flex-col min-w-[200px] max-w-[280px]">
+            <div className="flex items-center gap-2.5 px-3 py-2 rounded-2xl">
             <audio
                 ref={audioRef}
                 src={audioSrc}
@@ -1643,6 +1768,25 @@ export function VoiceBubble({msg, isSent}: { msg: any; isSent: boolean }) {
                 <path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/>
                 <path d="M19 10v2a7 7 0 01-14 0v-2"/>
             </svg>
+            </div>
+            <div className="px-3 pb-1.5 flex items-center justify-between gap-2">
+                <button
+                    type="button"
+                    onClick={handleTranscribe}
+                    disabled={transcribing}
+                    className="text-[10px] font-medium text-primary hover:underline disabled:opacity-50"
+                >
+                    {transcribing ? tr('Đang chuyển văn bản...') : transcript ? tr('Cập nhật văn bản AI') : tr('AI chuyển văn bản')}
+                </button>
+            </div>
+            {transcribeError && (
+                <p className="px-3 pb-1.5 text-[10px] text-red-500">{transcribeError}</p>
+            )}
+            {transcript && (
+                <div className="mx-3 mb-2 rounded-lg bg-background/70 border border-border/60 px-2 py-1.5 text-[11px] text-foreground/90 whitespace-pre-wrap leading-snug">
+                    {transcript}
+                </div>
+            )}
         </div>
     );
 }

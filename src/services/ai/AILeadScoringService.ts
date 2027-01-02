@@ -16,6 +16,15 @@ import Logger from '../../utils/Logger';
 
 export type LeadTier = 'hot' | 'warm' | 'cold';
 export type PipelineStage = 'new' | 'consulting' | 'quoted' | 'negotiating' | 'won' | 'lost';
+export type IntentCategory =
+    | 'buying_ready'
+    | 'price_inquiry'
+    | 'demo_request'
+    | 'callback_request'
+    | 'objection'
+    | 'support'
+    | 'not_interested'
+    | 'unknown';
 
 export interface LeadRecord {
     id: number;
@@ -30,6 +39,11 @@ export interface LeadRecord {
     stage: PipelineStage;
     deal_value: number;
     tags: string[];
+    intent_category: IntentCategory;
+    intent_confidence: number;
+    manual_tier: LeadTier | '';
+    tier_locked: boolean;
+    manual_override_at: number;
     intent_summary: string;
     suggested_reply: string;
     last_customer_msg: string;
@@ -110,16 +124,16 @@ interface BuyingSignalRule {
 const BUYING_SIGNAL_RULES: BuyingSignalRule[] = [
     {
         tag: 'Chốt / Chuyển khoản',
-        weight: 45,
+        weight: 48,
         suggestStage: 'won',
-        pattern: /\b(đã chuyển khoản|chuyển khoản rồi|ck rồi|gửi stk|số tài khoản|ký hợp đồng|chốt luôn|làm luôn|đăng ký gói|xuất hóa đơn|xuất hoá đơn|cọc)\b/i,
+        pattern: /(đã chuyển khoản|chuyển khoản rồi|chuyển khoản|ck rồi|gửi stk|số tài khoản|ký hợp đồng|chốt đơn|chốt luôn|làm luôn|đăng ký gói|mua ngay|xuất hóa đơn|xuất hoá đơn|\bcọc\b)/i,
         replyHint: 'Dạ em cảm ơn Anh/Chị đã tin tưởng ạ! Em gửi ngay thông tin chuyển khoản/hợp đồng và kích hoạt triển khai ngay hôm nay nhé.',
     },
     {
         tag: 'Hỏi báo giá',
-        weight: 32,
+        weight: 34,
         suggestStage: 'quoted',
-        pattern: /\b(báo giá|giá bao nhiêu|bao nhiêu tiền|bảng giá|chi phí|gói cước|giá sao|mấy triệu|mấy trăm|giá thế nào|phí triển khai)\b/i,
+        pattern: /(báo giá|giá bao nhiêu|bao nhiêu tiền|bảng giá|chi phí|gói cước|giá sao|mấy triệu|mấy trăm|giá thế nào|phí triển khai)/i,
         replyHint: 'Dạ em gửi Anh/Chị bảng giá chi tiết theo đúng nhu cầu bên mình kèm ưu đãi triển khai tháng này ạ. Anh/Chị đang cần dùng cho bao nhiêu nhân sự để em chọn gói tối ưu nhất nhé?',
     },
     {
@@ -174,10 +188,26 @@ function formatVnd(val: number): string {
     return `${Math.round(val).toLocaleString('vi-VN')}đ`;
 }
 
+const NEGATIVE_SIGNAL_PATTERN = /(không mua|ko mua|k mua|không có nhu cầu|ko có nhu cầu|k có nhu cầu|khỏi cần|thôi em|hủy giúp|hủy đơn|đừng nhắn|nhầm số|ko cần|k cần)/i;
+
+function classifyIntentCategory(tags: string[], text: string): { category: IntentCategory; confidence: number } {
+    if (NEGATIVE_SIGNAL_PATTERN.test(text)) return { category: 'not_interested', confidence: 90 };
+    if (tags.includes('Chốt / Chuyển khoản')) return { category: 'buying_ready', confidence: 92 };
+    if (tags.includes('Hỏi báo giá')) return { category: 'price_inquiry', confidence: 86 };
+    if (tags.includes('Xin demo / Dùng thử')) return { category: 'demo_request', confidence: 84 };
+    if (tags.includes('Cần gọi lại / Để lại SĐT') || tags.includes('Hẹn lịch gặp / Họp')) return { category: 'callback_request', confidence: 82 };
+    if (tags.includes('Chê giá cao / Cân nhắc')) return { category: 'objection', confidence: 76 };
+    if (tags.includes('Cần xử lý gấp')) return { category: 'support', confidence: 74 };
+    if (tags.length > 0) return { category: 'price_inquiry', confidence: 65 };
+    return { category: 'unknown', confidence: 30 };
+}
+
 function scoreMessageHeuristic(text: string, prevScore = 0): {
     score: number;
     tier: LeadTier;
     tags: string[];
+    intentCategory: IntentCategory;
+    intentConfidence: number;
     suggestedStage: PipelineStage | null;
     summary: string;
     suggestedReply: string;
@@ -188,9 +218,25 @@ function scoreMessageHeuristic(text: string, prevScore = 0): {
             score: prevScore,
             tier: prevScore >= 70 ? 'hot' : prevScore >= 40 ? 'warm' : 'cold',
             tags: [],
+            intentCategory: 'unknown',
+            intentConfidence: 0,
             suggestedStage: null,
             summary: '',
             suggestedReply: '',
+        };
+    }
+
+    if (NEGATIVE_SIGNAL_PATTERN.test(clean)) {
+        const cooled = Math.max(0, Math.min(25, Math.round(prevScore * 0.25)));
+        return {
+            score: cooled,
+            tier: 'cold',
+            tags: ['Không có nhu cầu'],
+            intentCategory: 'not_interested',
+            intentConfidence: 90,
+            suggestedStage: null,
+            summary: `Khách có dấu hiệu từ chối / giảm nhu cầu: "${clean.slice(0, 90)}"`,
+            suggestedReply: 'Dạ em cảm ơn Anh/Chị đã phản hồi ạ. Khi nào mình cần hỗ trợ thêm cứ nhắn em nhé!',
         };
     }
 
@@ -217,6 +263,7 @@ function scoreMessageHeuristic(text: string, prevScore = 0): {
     // Combine smoothly with previous score (keep peak buying momentum)
     const score = Math.max(0, Math.min(100, Math.max(delta, Math.round(prevScore * 0.65 + delta * 0.75))));
     const tier: LeadTier = score >= 70 ? 'hot' : score >= 40 ? 'warm' : 'cold';
+    const intent = classifyIntentCategory(matchedTags, clean);
     const summary = matchedTags.length > 0
         ? `Khách thể hiện tín hiệu: ${matchedTags.join(', ')} ("${clean.slice(0, 90)}")`
         : `Khách nhắn: "${clean.slice(0, 100)}"`;
@@ -225,6 +272,8 @@ function scoreMessageHeuristic(text: string, prevScore = 0): {
         score,
         tier,
         tags: matchedTags,
+        intentCategory: intent.category,
+        intentConfidence: intent.confidence,
         suggestedStage: bestStage,
         summary,
         suggestedReply: bestReply || 'Dạ em cảm ơn Anh/Chị đã nhắn tin ạ! Em xin phép hỗ trợ chi tiết ngay cho mình nhé.',
@@ -384,6 +433,11 @@ class AILeadScoringService {
             stage: (r.stage || 'new') as PipelineStage,
             deal_value: Number(r.deal_value) || 0,
             tags,
+            intent_category: (r.intent_category || 'unknown') as IntentCategory,
+            intent_confidence: Number(r.intent_confidence) || 0,
+            manual_tier: (r.manual_tier || '') as LeadTier | '',
+            tier_locked: Number(r.tier_locked) === 1,
+            manual_override_at: Number(r.manual_override_at) || 0,
             intent_summary: String(r.intent_summary || ''),
             suggested_reply: String(r.suggested_reply || ''),
             last_customer_msg: String(r.last_customer_msg || ''),
@@ -459,10 +513,17 @@ class AILeadScoringService {
         const finalScore = typeof params.forceScore === 'number'
             ? Math.max(evalRes.score, params.forceScore)
             : evalRes.score;
-        const finalTier: LeadTier =
+        const autoTier: LeadTier =
             finalScore >= cfg.hotThreshold ? 'hot'
                 : finalScore >= cfg.warmThreshold ? 'warm'
                     : 'cold';
+        // Respect manual Hot/Warm/Cold override locked by Sales/Manager
+        const finalTier: LeadTier =
+            existing?.tier_locked && existing?.manual_tier
+                ? existing.manual_tier
+                : autoTier;
+        const finalIntentCategory = evalRes.intentCategory;
+        const finalIntentConfidence = evalRes.intentConfidence;
 
         const mergedTags = Array.from(new Set([...(existing?.tags || []), ...evalRes.tags, ...(params.extraTags || [])])).slice(0, 8);
 
@@ -479,9 +540,8 @@ class AILeadScoringService {
         let intentSummary = evalRes.summary || existing?.intent_summary || '';
         let suggestedReply = evalRes.suggestedReply || existing?.suggested_reply || '';
 
-        // Optional fast AI enrichment for hot leads if an AI assistant is configured
-        // Guarded by quiet-chat check, per-contact 15-min cooldown, global 20s gap, and max 1 concurrent call
-        if (cfg.useAiEnrichment && finalTier === 'hot' && params.content.length >= 15) {
+        // Optional fast AI enrichment for warm & hot leads using recent context
+        if (cfg.useAiEnrichment && (finalTier === 'hot' || finalTier === 'warm') && params.content.length >= 15) {
             const enrichKey = `${params.ownerZaloId}:${params.contactId}`;
             const lastForContact = this.aiEnrichLastAt.get(enrichKey) || 0;
             const canEnrichNow =
@@ -567,19 +627,21 @@ class AILeadScoringService {
         db.run(
             `INSERT INTO crm_lead_scores (
                 owner_zalo_id, contact_id, channel, display_name, phone, avatar,
-                tier, score, stage, deal_value, tags_json, intent_summary, suggested_reply,
+                tier, score, stage, deal_value, tags_json, intent_category, intent_confidence, intent_summary, suggested_reply,
                 last_customer_msg, last_customer_at, last_staff_reply_at, lark_alerted_at,
                 source, notes, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(owner_zalo_id, contact_id) DO UPDATE SET
                 channel = excluded.channel,
                 display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE crm_lead_scores.display_name END,
                 phone = CASE WHEN excluded.phone != '' THEN excluded.phone ELSE crm_lead_scores.phone END,
                 avatar = CASE WHEN excluded.avatar != '' THEN excluded.avatar ELSE crm_lead_scores.avatar END,
-                tier = excluded.tier,
+                tier = CASE WHEN crm_lead_scores.tier_locked = 1 AND crm_lead_scores.manual_tier != '' THEN crm_lead_scores.manual_tier ELSE excluded.tier END,
                 score = excluded.score,
                 stage = excluded.stage,
                 tags_json = excluded.tags_json,
+                intent_category = excluded.intent_category,
+                intent_confidence = excluded.intent_confidence,
                 intent_summary = excluded.intent_summary,
                 suggested_reply = excluded.suggested_reply,
                 last_customer_msg = excluded.last_customer_msg,
@@ -598,6 +660,8 @@ class AILeadScoringService {
                 finalStage,
                 existing?.deal_value || 0,
                 JSON.stringify(mergedTags),
+                finalIntentCategory,
+                finalIntentConfidence,
                 intentSummary,
                 suggestedReply,
                 params.content.slice(0, 500),
@@ -807,7 +871,10 @@ class AILeadScoringService {
             sets.push('deal_value = ?');
             args.push(Math.max(0, params.dealValue));
         }
-        if (params.tier) { sets.push('tier = ?'); args.push(params.tier); }
+        if (params.tier) {
+            sets.push('tier = ?', 'manual_tier = ?', 'tier_locked = 1', 'manual_override_at = ?');
+            args.push(params.tier, params.tier, Date.now());
+        }
         if (typeof params.notes === 'string') { sets.push('notes = ?'); args.push(params.notes); }
         if (Array.isArray(params.tags)) { sets.push('tags_json = ?'); args.push(JSON.stringify(params.tags)); }
 
@@ -821,6 +888,63 @@ class AILeadScoringService {
             [params.ownerZaloId, params.contactId],
         );
         const lead = row ? this.rowToLead(row) : undefined;
+        if (lead) EventBroadcaster.emit('crm:leadScored', { lead });
+        return { success: Boolean(lead), lead };
+    }
+
+    public getLeadByContact(ownerZaloId: string, contactId: string): LeadRecord | null {
+        const db = DatabaseService.getInstance();
+        const row = (db as any).queryOne(
+            `SELECT * FROM crm_lead_scores WHERE owner_zalo_id = ? AND contact_id = ? LIMIT 1`,
+            [ownerZaloId, contactId],
+        );
+        return row ? this.rowToLead(row) : null;
+    }
+
+    public getLeadsMapByOwner(ownerZaloId: string): Record<string, LeadRecord> {
+        const db = DatabaseService.getInstance();
+        const rows = (db as any).query(
+            `SELECT * FROM crm_lead_scores WHERE owner_zalo_id = ? ORDER BY updated_at DESC LIMIT 1000`,
+            [ownerZaloId],
+        ) as any[];
+        const map: Record<string, LeadRecord> = {};
+        for (const r of rows || []) {
+            const lead = this.rowToLead(r);
+            map[lead.contact_id] = lead;
+        }
+        return map;
+    }
+
+    public setManualTier(params: { ownerZaloId: string; contactId: string; tier: LeadTier | null; displayName?: string; channel?: string }): { success: boolean; lead?: LeadRecord } {
+        const db = DatabaseService.getInstance();
+        const now = Date.now();
+        const existing = this.getLeadByContact(params.ownerZaloId, params.contactId);
+        if (!existing && params.tier) {
+            const score = params.tier === 'hot' ? 85 : params.tier === 'warm' ? 55 : 20;
+            db.run(
+                `INSERT INTO crm_lead_scores (
+                    owner_zalo_id, contact_id, channel, display_name, tier, manual_tier, tier_locked, manual_override_at,
+                    score, stage, source, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 'new', 'manual', ?, ?)`,
+                [params.ownerZaloId, params.contactId, params.channel || 'zalo', params.displayName || params.contactId, params.tier, params.tier, now, score, now, now],
+            );
+        } else if (existing) {
+            if (params.tier) {
+                db.run(
+                    `UPDATE crm_lead_scores SET tier = ?, manual_tier = ?, tier_locked = 1, manual_override_at = ?, updated_at = ? WHERE owner_zalo_id = ? AND contact_id = ?`,
+                    [params.tier, params.tier, now, now, params.ownerZaloId, params.contactId],
+                );
+            } else {
+                const cfg = this.getConfig();
+                const autoTier: LeadTier = existing.score >= cfg.hotThreshold ? 'hot' : existing.score >= cfg.warmThreshold ? 'warm' : 'cold';
+                db.run(
+                    `UPDATE crm_lead_scores SET tier = ?, manual_tier = '', tier_locked = 0, manual_override_at = 0, updated_at = ? WHERE owner_zalo_id = ? AND contact_id = ?`,
+                    [autoTier, now, params.ownerZaloId, params.contactId],
+                );
+            }
+        }
+        db.save();
+        const lead = this.getLeadByContact(params.ownerZaloId, params.contactId) || undefined;
         if (lead) EventBroadcaster.emit('crm:leadScored', { lead });
         return { success: Boolean(lead), lead };
     }
@@ -907,7 +1031,7 @@ class AILeadScoringService {
                 ON CONFLICT(owner_zalo_id, contact_id) DO UPDATE SET
                     display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE crm_lead_scores.display_name END,
                     phone = CASE WHEN excluded.phone != '' THEN excluded.phone ELSE crm_lead_scores.phone END,
-                    tier = excluded.tier,
+                    tier = CASE WHEN crm_lead_scores.tier_locked = 1 AND crm_lead_scores.manual_tier != '' THEN crm_lead_scores.manual_tier ELSE excluded.tier END,
                     score = MAX(crm_lead_scores.score, excluded.score),
                     tags_json = excluded.tags_json,
                     intent_summary = excluded.intent_summary,

@@ -9,6 +9,7 @@ import { proxyToBossWithResult, uploadEmployeeMedia } from '../network/proxyHelp
 import { getCRMChannelDecision, validateCampaignForChannel } from '../../../src/services/crm/CRMChannelCapabilityService';
 import { cloneCampaignToAccounts } from '../../../src/services/crm/campaignClone';
 import { resolveZaloCampaignNames, scanZaloCampaignHealth } from '../../../src/services/crm/zaloCampaignNameResolver';
+import CampaignRevenueService from '../../../src/services/crm/CampaignRevenueService';
 import { campaignMissingInviteGroups, type CampaignCloneParams } from '../../../src/shared/crm/campaignCopy';
 import { tr } from '../../../src/shared/i18n';
 
@@ -292,6 +293,36 @@ export function registerCRMIpc(): void {
     ipcMain.handle('crm:getActivityStats', async (_e, { zaloId, sinceTs, untilTs }: { zaloId: string; sinceTs: number; untilTs?: number }) => {
         try { return { success: true, ...DatabaseService.getInstance().getActivityStats(zaloId, sinceTs, untilTs) }; }
         catch (e: any) { return { success: false, error: e.message }; }
+    });
+
+    // ─── ZAGO15 #8: Campaign Effectiveness to Revenue & ROI ────────────────
+    ipcMain.handle('crm:revenue:getCampaignReport', async (_e, { campaignId }: { campaignId: number }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:revenue:getCampaignReport', { campaignId });
+            return { success: true, report: CampaignRevenueService.getInstance().getCampaignRevenueReport(Number(campaignId)) };
+        } catch (e: any) { return { success: false, error: e?.message || String(e) }; }
+    });
+
+    ipcMain.handle('crm:revenue:summary', async (_e, opts?: { ownerZaloId?: string }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:revenue:summary', opts || {});
+            return { success: true, items: CampaignRevenueService.getInstance().getAllCampaignsRevenueSummary(opts?.ownerZaloId) };
+        } catch (e: any) { return { success: false, items: [], error: e?.message || String(e) }; }
+    });
+
+    ipcMain.handle('crm:revenue:recordOrder', async (_e, input: any) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:revenue:recordOrder', input);
+            return { success: true, ...CampaignRevenueService.getInstance().recordOrderAndAttribute(input) };
+        } catch (e: any) { return { success: false, error: e?.message || String(e) }; }
+    });
+
+    ipcMain.handle('crm:revenue:updateBudget', async (_e, params: { campaignId: number; budgetVnd?: number; costVnd?: number; attributionWindowDays?: number }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:revenue:updateBudget', params);
+            CampaignRevenueService.getInstance().updateCampaignBudget(Number(params.campaignId), params);
+            return { success: true };
+        } catch (e: any) { return { success: false, error: e?.message || String(e) }; }
     });
 
     // ─── Queue status & Platform Rate Limits ───────────────────────────────────

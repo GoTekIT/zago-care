@@ -426,6 +426,14 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
     } catch { return 0; }
   }, [campaign.rotation_account_ids]);
   const [followupCounts, setFollowupCounts] = useState<{ pending: number; sent: number; skipped_replied: number; failed: number } | null>(null);
+  const [revenueReport, setRevenueReport] = useState<any | null>(null);
+  useEffect(() => {
+    let alive = true;
+    (ipc.crm as any)?.revenueGetCampaignReport?.({ campaignId: campaign.id })
+      ?.then((res: any) => { if (alive && res?.success) setRevenueReport(res.report); })
+      ?.catch(() => {});
+    return () => { alive = false; };
+  }, [campaign.id, stats.sent]);
   useEffect(() => {
     if (Number(campaign.followup_enabled) !== 1 || !ipc.crm?.getFollowupCounts) {
       setFollowupCounts(null);
@@ -770,6 +778,12 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
                 </span>
               )}
               {campaign.created_at > 0 && <span className="text-subtle-foreground">{trx('Tạo {{v1}}', { v1: formatDay(campaign.created_at) })}</span>}
+              {revenueReport && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 text-[11px] font-medium">
+                  Doanh thu: {Number(revenueReport.revenueVnd || 0).toLocaleString('vi-VN')}đ · {revenueReport.funnel?.orders || 0} đơn
+                  {revenueReport.roiPct !== null && revenueReport.roiPct !== undefined ? ` · ROI ${revenueReport.roiPct}%` : ''}
+                </span>
+              )}
             </div>
           </div>
           <div className="flex flex-shrink-0 flex-wrap items-center gap-2">

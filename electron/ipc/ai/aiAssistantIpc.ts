@@ -1042,6 +1042,74 @@ export function registerAIAssistantIpc(): void {
     }
   });
 
+  ipcMain.handle('ai:followup:dncList', async (_e, params?: { ownerZaloId?: string }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:followup:dncList', params || {});
+      return { success: true, items: DatabaseService.getInstance().listFollowupDnc(params?.ownerZaloId) };
+    } catch (e: any) {
+      return { success: false, items: [], error: e?.message || String(e) };
+    }
+  });
+
+  ipcMain.handle('ai:followup:dncRemove', async (_e, params: { ownerZaloId: string; contactId: string }) => {
+    try {
+      if (isEmployeeMode()) return await proxyToBossWithResult('ai:followup:dncRemove', params);
+      const db = DatabaseService.getInstance();
+      db.removeFollowupDnc(params.ownerZaloId, params.contactId);
+      db.save();
+      return { success: true };
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  });
+
+  // ─── ZAGO15 #13: AI Speech-to-Text (Voice Transcription) ───────────────
+  ipcMain.handle('ai:voice:transcribe', async (_e, params: { ownerZaloId: string; msgId: string; threadId?: string; audioPath: string; language?: string; force?: boolean }) => {
+    try {
+      const AITranscriptionService = require('../../../src/services/ai/AITranscriptionService').default;
+      return await AITranscriptionService.getInstance().transcribeAudio(params);
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  });
+
+  ipcMain.handle('ai:voice:getTranscript', async (_e, params: { ownerZaloId: string; msgId: string }) => {
+    try {
+      const AITranscriptionService = require('../../../src/services/ai/AITranscriptionService').default;
+      return { success: true, record: AITranscriptionService.getInstance().getTranscript(params.ownerZaloId, params.msgId) };
+    } catch (e: any) {
+      return { success: false, record: null, error: e?.message || String(e) };
+    }
+  });
+
+  // ─── ZAGO15 #14: AI Vision / OCR (Orders, Invoices, Products) ──────────
+  ipcMain.handle('ai:vision:analyzeImage', async (_e, params: { ownerZaloId: string; msgId: string; imagePath: string; imageKey?: string; mode?: any; force?: boolean }) => {
+    try {
+      const AIVisionService = require('../../../src/services/ai/AIVisionService').default;
+      return await AIVisionService.getInstance().analyzeImage(params);
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  });
+
+  ipcMain.handle('ai:vision:getResult', async (_e, params: { ownerZaloId: string; msgId: string; imageKey?: string; mode?: any }) => {
+    try {
+      const AIVisionService = require('../../../src/services/ai/AIVisionService').default;
+      return { success: true, result: AIVisionService.getInstance().getResult(params.ownerZaloId, params.msgId, params.imageKey, params.mode) };
+    } catch (e: any) {
+      return { success: false, result: null, error: e?.message || String(e) };
+    }
+  });
+
+  ipcMain.handle('ai:vision:createOrderFromResult', async (_e, params: { ownerZaloId: string; contactId: string; data: any; channel?: string }) => {
+    try {
+      const AIVisionService = require('../../../src/services/ai/AIVisionService').default;
+      return { success: true, ...AIVisionService.getInstance().createOrderFromVisionResult(params) };
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  });
+
   // ─── Local Official AI CLI (Codex CLI / Claude Code / Gemini CLI — Device Code, zero Cloudflare) ──
   ipcMain.handle('ai:cli:listStatuses', async () => {
     try {

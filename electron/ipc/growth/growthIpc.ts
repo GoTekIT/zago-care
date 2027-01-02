@@ -13,6 +13,7 @@ import LarkAlertService from '../../../src/services/notifications/LarkAlertServi
 import AccountProtectionService from '../../../src/services/crm/AccountProtectionService';
 import { getSmartSpinConfig, saveSmartSpinConfig } from '../../../src/services/crm/campaignSmartSpin';
 import GotekLeadWebhookService from '../../../src/services/crm/GotekLeadWebhookService';
+import ExternalCRMSyncService, { type ExternalCRMProvider, type SyncDirection } from '../../../src/services/crm/ExternalCRMSyncService';
 import WorkspaceManager from '../../../src/utils/app/WorkspaceManager';
 import { proxyToBossWithResult } from '../network/proxyHelper';
 
@@ -32,6 +33,69 @@ export function registerGrowthIpc(): void {
             return { success: true, ...AILeadScoringService.getInstance().listPipelineLeads(opts) };
         } catch (e: any) {
             return { success: false, leads: [], error: e?.message || String(e) };
+        }
+    });
+
+    ipcMain.handle('growth:leads:get', async (_e, params: { ownerZaloId: string; contactId: string }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('growth:leads:get', params || {});
+            return { success: true, lead: AILeadScoringService.getInstance().getLeadByContact(params.ownerZaloId, params.contactId) };
+        } catch (e: any) {
+            return { success: false, lead: null, error: e?.message || String(e) };
+        }
+    });
+
+    ipcMain.handle('growth:leads:map', async (_e, params: { ownerZaloId: string }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('growth:leads:map', params || {});
+            return { success: true, map: AILeadScoringService.getInstance().getLeadsMapByOwner(params.ownerZaloId) };
+        } catch (e: any) {
+            return { success: false, map: {}, error: e?.message || String(e) };
+        }
+    });
+
+    ipcMain.handle('growth:leads:setTier', async (_e, params: { ownerZaloId: string; contactId: string; tier: 'hot' | 'warm' | 'cold' | null; displayName?: string; channel?: string }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('growth:leads:setTier', params || {});
+            return AILeadScoringService.getInstance().setManualTier(params);
+        } catch (e: any) {
+            return { success: false, error: e?.message || String(e) };
+        }
+    });
+
+    ipcMain.handle('growth:protection:checkDuplicate', async (_e, params: { senderZaloId: string; contactId: string; phone?: string }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('growth:protection:checkDuplicate', params || {});
+            return { success: true, ...AccountProtectionService.getInstance().checkCrossAccountDuplicate(params) };
+        } catch (e: any) {
+            return { success: false, isDuplicate: false, error: e?.message || String(e) };
+        }
+    });
+
+    ipcMain.handle('growth:protection:assignOwner', async (_e, params: { contactId?: string; phone?: string; primaryOwnerZaloId: string; displayName?: string; note?: string }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('growth:protection:assignOwner', params || {});
+            return AccountProtectionService.getInstance().assignPrimaryOwner(params);
+        } catch (e: any) {
+            return { success: false, error: e?.message || String(e) };
+        }
+    });
+
+    ipcMain.handle('growth:protection:releaseOwner', async (_e, params: { normalizedKey: string }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('growth:protection:releaseOwner', params || {});
+            return AccountProtectionService.getInstance().releasePrimaryOwner(params.normalizedKey);
+        } catch (e: any) {
+            return { success: false, error: e?.message || String(e) };
+        }
+    });
+
+    ipcMain.handle('growth:protection:listOwners', async () => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('growth:protection:listOwners', {});
+            return { success: true, items: AccountProtectionService.getInstance().listPrimaryOwners() };
+        } catch (e: any) {
+            return { success: false, items: [], error: e?.message || String(e) };
         }
     });
 
@@ -246,6 +310,53 @@ export function registerGrowthIpc(): void {
             return await GotekLeadWebhookService.getInstance().syncPipelineToGotek();
         } catch (e: any) {
             return { success: false, synced: 0, error: e?.message || String(e) };
+        }
+    });
+
+    // ─── ZAGO15 #7: Bidirectional Customer Sync (SaleMate CRM & GoTek CRM) ──
+    ipcMain.handle('crm:externalSync:getConfigs', async () => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:externalSync:getConfigs', {});
+            const svc = ExternalCRMSyncService.getInstance();
+            return { success: true, configs: svc.getConfigs(), logs: svc.listLogs(undefined, 30), retries: svc.listRetries() };
+        } catch (e: any) {
+            return { success: false, error: e?.message || String(e) };
+        }
+    });
+
+    ipcMain.handle('crm:externalSync:saveConfig', async (_e, params: { provider: ExternalCRMProvider; patch: any }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:externalSync:saveConfig', params);
+            return { success: true, config: ExternalCRMSyncService.getInstance().saveConfig(params.provider, params.patch || {}) };
+        } catch (e: any) {
+            return { success: false, error: e?.message || String(e) };
+        }
+    });
+
+    ipcMain.handle('crm:externalSync:testConnection', async (_e, params: { provider: ExternalCRMProvider }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:externalSync:testConnection', params);
+            return await ExternalCRMSyncService.getInstance().testConnection(params.provider);
+        } catch (e: any) {
+            return { success: false, mockMode: true, latencyMs: 0, message: e?.message || String(e) };
+        }
+    });
+
+    ipcMain.handle('crm:externalSync:runSync', async (_e, params: { provider: ExternalCRMProvider; direction?: SyncDirection; dryRun?: boolean; limit?: number }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:externalSync:runSync', params, { timeoutMs: 45_000 });
+            return await ExternalCRMSyncService.getInstance().runSync(params);
+        } catch (e: any) {
+            return { success: false, error: e?.message || String(e) };
+        }
+    });
+
+    ipcMain.handle('crm:externalSync:retryFailed', async (_e, params: { provider: ExternalCRMProvider }) => {
+        try {
+            if (isEmployeeMode()) return await proxyToBossWithResult('crm:externalSync:retryFailed', params);
+            return { success: true, ...(await ExternalCRMSyncService.getInstance().retryPending(params.provider)) };
+        } catch (e: any) {
+            return { success: false, retried: 0, succeeded: 0, failed: 0, error: e?.message || String(e) };
         }
     });
 }

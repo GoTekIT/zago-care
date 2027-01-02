@@ -522,6 +522,16 @@ declare global {
         addGroupDeputy: (params: any) => Promise<any>;
         removeGroupDeputy: (params: any) => Promise<any>;
         getGroupMembersInfo: (params: any) => Promise<any>;
+        setGroupRosterStatus?: (params: {
+          ownerZaloId: string;
+          groupId: string;
+          status: 'complete' | 'partial' | 'restricted_permission' | 'error';
+          expectedCount?: number;
+          syncedCount?: number;
+          errorCode?: string;
+          errorMessage?: string;
+        }) => Promise<{ success: boolean; error?: string }>;
+        getGroupRosterStatuses?: (params: { ownerZaloId: string }) => Promise<{ success: boolean; items: any[]; error?: string }>;
         addGroupBlockedMember: (params: any) => Promise<any>;
         removeGroupBlockedMember: (params: any) => Promise<any>;
         getGroupBlockedMember: (params: any) => Promise<any>;
@@ -1158,6 +1168,13 @@ declare global {
         followupCancelSequence:  (params: { ownerZaloId: string; contactId: string; sequenceKey: string }) => Promise<{ success: boolean; cancelled: number; error?: string }>;
         followupSendNow:         (params: { id: number }) => Promise<{ success: boolean; message?: string; status?: string; error?: string }>;
         followupScanEnroll?:     (params?: { ownerZaloId?: string; daysInactiveMinHours?: number; maxDaysOld?: number; limit?: number; careGoal?: 'customer_care' | 'post_purchase' | 'lead_nurture' | 'reactivation' }) => Promise<{ success: boolean; enrolled: number; scanned: number; items: any[]; error?: string }>;
+        followupDncList?:        (params?: { ownerZaloId?: string }) => Promise<{ success: boolean; items: Array<{ owner_zalo_id: string; contact_id: string; phone: string; reason: string; created_at: number }>; error?: string }>;
+        followupDncRemove?:      (params: { ownerZaloId: string; contactId: string }) => Promise<{ success: boolean; error?: string }>;
+        voiceTranscribe?:        (params: { ownerZaloId: string; msgId: string; threadId?: string; audioPath: string; language?: string; force?: boolean }) => Promise<any>;
+        voiceGetTranscript?:     (params: { ownerZaloId: string; msgId: string }) => Promise<any>;
+        visionAnalyzeImage?:     (params: { ownerZaloId: string; msgId: string; imagePath: string; imageKey?: string; mode?: string; force?: boolean }) => Promise<any>;
+        visionGetResult?:        (params: { ownerZaloId: string; msgId: string; imageKey?: string; mode?: string }) => Promise<any>;
+        visionCreateOrder?:      (params: { ownerZaloId: string; contactId: string; data: any; channel?: string }) => Promise<any>;
       };
       collab: {
         setPresence: (params: { zaloId: string; threadId: string; state: 'viewing' | 'typing' | 'leave'; agentId?: string; agentName?: string }) => Promise<{ success: boolean; agents: any[] }>;
@@ -1804,6 +1821,9 @@ export const ipc = {
   collab: window.electronAPI?.collab,
   growth: (window.electronAPI as any)?.growth as {
     leadsList: (opts?: any) => Promise<any>;
+    leadsGet?: (params: { ownerZaloId: string; contactId: string }) => Promise<any>;
+    leadsMap?: (params: { ownerZaloId: string }) => Promise<{ success: boolean; map: Record<string, any> }>;
+    leadsSetTier?: (params: { ownerZaloId: string; contactId: string; tier: 'hot' | 'warm' | 'cold' | null; displayName?: string; channel?: string }) => Promise<any>;
     leadsUpdate: (params: any) => Promise<any>;
     leadsDelete: (params: { ownerZaloId: string; contactId: string }) => Promise<any>;
     leadsRescan: (params?: any) => Promise<any>;
@@ -1818,6 +1838,10 @@ export const ipc = {
     protectionSaveWarmup: (params: any) => Promise<any>;
     protectionSaveDedup: (patch: any) => Promise<any>;
     protectionScanDuplicates: (opts?: any) => Promise<any>;
+    protectionCheckDuplicate?: (params: { senderZaloId: string; contactId: string; phone?: string }) => Promise<any>;
+    protectionAssignOwner?: (params: { contactId?: string; phone?: string; primaryOwnerZaloId: string; displayName?: string; note?: string }) => Promise<any>;
+    protectionReleaseOwner?: (params: { normalizedKey: string }) => Promise<any>;
+    protectionListOwners?: () => Promise<any>;
     protectionSaveRoundRobin: (patch: any) => Promise<any>;
     protectionSaveSmartSpin: (patch: any) => Promise<any>;
     gotekGetConfig: () => Promise<any>;
@@ -1826,6 +1850,11 @@ export const ipc = {
     gotekPollNow: () => Promise<any>;
     gotekTestLead: (lead: any) => Promise<any>;
     gotekSyncPipeline: () => Promise<any>;
+    externalSyncGetConfigs?: () => Promise<any>;
+    externalSyncSaveConfig?: (params: { provider: 'salemate' | 'gotek_crm'; patch: any }) => Promise<any>;
+    externalSyncTest?: (params: { provider: 'salemate' | 'gotek_crm' }) => Promise<any>;
+    externalSyncRun?: (params: { provider: 'salemate' | 'gotek_crm'; direction?: 'push' | 'pull' | 'both'; dryRun?: boolean; limit?: number }) => Promise<any>;
+    externalSyncRetryFailed?: (params: { provider: 'salemate' | 'gotek_crm' }) => Promise<any>;
   } | undefined,
   ops: (window.electronAPI as any)?.ops as {
     customer360:        (params: { ownerZaloId: string; contactId: string }) => Promise<any>;
@@ -1845,6 +1874,26 @@ export const ipc = {
     routingGet:         () => Promise<any>;
     routingSave:        (patch: any) => Promise<any>;
     healthSnapshot:     () => Promise<any>;
+    liveDashboardSnapshot?: () => Promise<any>;
+    staffQaThreadReviews?: (params?: { reportDate?: string; staffId?: string; limit?: number }) => Promise<any>;
+    routingRuleSave?:    (rule: any) => Promise<any>;
+    routingRuleDelete?:  (params: { id: number }) => Promise<any>;
+    routingReassign?:    (params: any) => Promise<any>;
+  } | undefined,
+  mobile: (window.electronAPI as any)?.mobile as {
+    getStatus: () => Promise<any>;
+    setEnabled: (params: { enabled: boolean }) => Promise<any>;
+    createUser: (params: any) => Promise<any>;
+    updateUser: (params: any) => Promise<any>;
+    revokeSessions: (params: { id: number }) => Promise<any>;
+  } | undefined,
+  localBackup: (window.electronAPI as any)?.localBackup as {
+    list: () => Promise<any>;
+    create: (params?: any) => Promise<any>;
+    verify: (params: { backupPath: string }) => Promise<any>;
+    restore: (params: { backupPath: string; dryRun?: boolean }) => Promise<any>;
+    listPreRestore: () => Promise<any>;
+    rollback: (params: { snapshotPath: string }) => Promise<any>;
   } | undefined,
   env: (window.electronAPI as any)?.env as {
     checkStatus:              () => Promise<{ success: boolean; status?: any; error?: string }>;

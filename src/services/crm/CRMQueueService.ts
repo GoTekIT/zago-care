@@ -297,7 +297,15 @@ class CRMQueueService {
             let mutated = false;
             for (const f of dueList) {
                 try {
-                    if (Number(f.followup_stop_on_reply ?? 1) === 1 && db.hasIncomingReplySince(f.owner_zalo_id, f.contact_id, f.trigger_sent_at)) {
+                    if (!db.claimCRMFollowupAtomic(Number(f.id))) {
+                        continue;
+                    }
+                    if (db.isFollowupDnc(f.owner_zalo_id, f.contact_id)) {
+                        db.updateCRMFollowupStatus(f.id, 'skipped_replied', 'Khách nằm trong danh sách DNC (từ chối nhận tin)');
+                        mutated = true;
+                        continue;
+                    }
+                    if (Number(f.followup_stop_on_reply ?? 1) === 1 && db.hasIncomingReplySince(f.owner_zalo_id, f.contact_id, f.trigger_sent_at, f.channel)) {
                         db.updateCRMFollowupStatus(f.id, 'skipped_replied');
                         mutated = true;
                         Logger.log(`[CRMQueue] Follow-up #${f.id} skipped (customer ${f.contact_id} already replied)`);
@@ -308,10 +316,16 @@ class CRMQueueService {
                     let api: any = null;
                     if (ch === 'zalo') {
                         api = ConnectionManager.getConnection(f.owner_zalo_id)?.api;
-                        if (!api) continue; // Account offline — retry later
+                        if (!api) {
+                            db.run(`UPDATE crm_followups SET status = 'pending' WHERE id = ?`, [f.id]);
+                            continue; // Account offline — retry later
+                        }
                     } else if (ch === 'facebook') {
                         const fb = FacebookConnectionManager.get(f.owner_zalo_id);
-                        if (!fb?.isConnected?.()) continue;
+                        if (!fb?.isConnected?.()) {
+                            db.run(`UPDATE crm_followups SET status = 'pending' WHERE id = ?`, [f.id]);
+                            continue;
+                        }
                     }
 
                     let messageToSend = f.message;
@@ -329,6 +343,7 @@ class CRMQueueService {
                                 allowWebAi: false,
                             });
                             if (drafted?.shouldCancelOptOut) {
+                                db.addFollowupDnc({ ownerZaloId: f.owner_zalo_id, contactId: f.contact_id, reason: drafted.contextSnapshot });
                                 db.updateCRMFollowupStatus(f.id, 'skipped_replied', 'Khách từ chối nhận tin');
                                 mutated = true;
                                 Logger.log(`[CRMQueue] Follow-up #${f.id} cancelled (customer ${f.contact_id} opted out)`);
@@ -337,7 +352,14 @@ class CRMQueueService {
                             if (drafted?.message && drafted.message.trim().length >= 8) {
                                 messageToSend = drafted.message.trim();
                             }
-                        } catch { /* fallback to static template */ }
+                        } catch {
+                            // Never bypass DNC / opt-out on draft failure
+                            if (db.isFollowupDnc(f.owner_zalo_id, f.contact_id)) {
+                                db.updateCRMFollowupStatus(f.id, 'skipped_replied', 'Khách nằm trong danh sách DNC');
+                                mutated = true;
+                                continue;
+                            }
+                        }
                     }
 
                     await sendCampaignBlock(
@@ -1191,7 +1213,7 @@ class CRMQueueService {
                         phone: templateVars.phone,
                     });
                     if (dupCheck.isDuplicate && dedupCfg.mode === 'skip') {
-                        const skipMsg = dupCheck.reason || tr('Bỏ qua do tài khoản khác đang chăm sóc khách này');
+                        const skipMsg = `[Trùng khách] ${dupCheck.reason || tr('Bỏ qua do tài khoản khác đang chăm sóc khách này')}`;
                         Logger.log(`[CRMQueue] [C#${campaignId}] Dedup skip ${effectiveContactId}: ${skipMsg}`);
                         db.updateCampaignContactStatus(item.id!, 'failed', skipMsg);
                         db.save();
@@ -1200,6 +1222,17 @@ class CRMQueueService {
                         this.broadcastProgress(zaloId, campaignId, effectiveContactId, 'failed', skipMsg);
                         this.checkCampaignCompletion(campaignId, zaloId);
                         return;
+                    }
+                    if (dupCheck.isDuplicate && dedupCfg.mode === 'warn') {
+                        Logger.warn(`[CRMQueue] [C#${campaignId}] Dedup WARN ${effectiveContactId}: ${dupCheck.reason}`);
+                        EventBroadcaster.emit('crm:dedupWarning', {
+                            zaloId: sendingZaloId,
+                            campaignId,
+                            contactId: effectiveContactId,
+                            otherAccountId: dupCheck.otherAccountId,
+                            otherAccountName: dupCheck.otherAccountName,
+                            reason: dupCheck.reason,
+                        });
                     }
                 }
             }

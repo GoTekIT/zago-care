@@ -72,6 +72,7 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
     const [coaching, setCoaching] = useState<any>(null);
     const [loadingCoaching, setLoadingCoaching] = useState(false);
     const [followupItems, setFollowupItems] = useState<any[]>([]);
+    const [dncItems, setDncItems] = useState<any[]>([]);
     const [loadingFollowups, setLoadingFollowups] = useState(false);
     const [busyFollowupId, setBusyFollowupId] = useState<number | null>(null);
     const [scanningFollowups, setScanningFollowups] = useState(false);
@@ -145,8 +146,12 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
         if (!ipc.ai?.followupList) return;
         setLoadingFollowups(true);
         try {
-            const res = await ipc.ai.followupList({ ownerZaloId: activeAccountId || undefined, limit: 100 });
+            const [res, dncRes] = await Promise.all([
+                ipc.ai.followupList({ ownerZaloId: activeAccountId || undefined, limit: 100 }),
+                ipc.ai.followupDncList?.({ ownerZaloId: activeAccountId || undefined }).catch(() => null),
+            ]);
             if (res?.success) setFollowupItems(res.items || []);
+            if (dncRes?.success) setDncItems(dncRes.items || []);
         } finally {
             setLoadingFollowups(false);
         }
@@ -927,6 +932,38 @@ export default function GlobalAICopilotDrawer({ open = true, embedded = true, on
                                     ))}
                                 </div>
                             )}
+
+                            <details className="rounded-xl border border-border bg-background/40 p-3 mt-2">
+                                <summary className="cursor-pointer font-semibold text-foreground/90 text-[11px] flex items-center justify-between">
+                                    <span>Danh sách khách từ chối nhận tin / DNC ({dncItems.length})</span>
+                                    <span className="text-[10px] text-muted-foreground font-normal">Tự chặn gửi Follow-up lặp lại</span>
+                                </summary>
+                                <div className="mt-2 space-y-1.5 max-h-48 overflow-y-auto">
+                                    {dncItems.length === 0 ? (
+                                        <p className="text-[11px] text-muted-foreground py-2">Chưa có khách nào trong danh sách từ chối nhận tin.</p>
+                                    ) : (
+                                        dncItems.map((d: any) => (
+                                            <div key={`${d.owner_zalo_id}:${d.contact_id}`} className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-background/70 px-2.5 py-1.5 text-[11px]">
+                                                <div className="min-w-0">
+                                                    <span className="font-mono font-semibold text-foreground">{d.phone || d.contact_id}</span>
+                                                    {d.reason && <span className="text-muted-foreground"> · {d.reason}</span>}
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={async () => {
+                                                        if (!ipc.ai?.followupDncRemove) return;
+                                                        await ipc.ai.followupDncRemove({ ownerZaloId: d.owner_zalo_id, contactId: String(d.contact_id) });
+                                                        await loadFollowups();
+                                                    }}
+                                                    className="px-2 py-0.5 rounded border border-border text-muted-foreground hover:text-emerald-400 shrink-0"
+                                                >
+                                                    Bỏ chặn
+                                                </button>
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+                            </details>
                         </div>
                     ) : tab === 'usage' ? (
                         <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">

@@ -605,6 +605,18 @@ class HttpRelayService {
     private handleHttpRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
         // readBody needs res to return 413 when the body exceeds the limit.
         (req as any).__relayRes = res;
+        // ── Strict LAN/Loopback-only Mobile Remote Management App (ZAGO15 #15) ──
+        const rawPathname = String(req.url || '/').split('?')[0];
+        if (rawPathname === '/mobile' || rawPathname.startsWith('/mobile/') || rawPathname.startsWith('/api/v1/mobile/')) {
+            const { handleMobileRemoteRequest } = require('../api/routes/mobile');
+            void handleMobileRemoteRequest(req, res, rawPathname).catch((err: any) => {
+                if (!res.headersSent) {
+                    res.writeHead(500, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: err?.message || 'Internal error' }));
+                }
+            });
+            return;
+        }
         // ── Public API v1 + /docs (ApiPlatform): handled separately, does not touch the employee routes ──
         if (ApiPlatform.getInstance().handles(req.url || '')) {
             ApiPlatform.getInstance().handle(req, res).catch((err: any) => {

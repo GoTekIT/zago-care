@@ -1450,4 +1450,74 @@ export function registerDatabaseIpc() {
             return { success: true };
         } catch (error: any) { return { success: false, error: error.message }; }
     });
+
+    // ─── ZAGO15 #11: Local Auto Backup & Verified Restore ─────────────────
+    ipcMain.handle('db:backup:list', async () => {
+        try {
+            const LocalBackupService = require('../../../src/services/backup/LocalBackupService').default;
+            return { success: true, items: LocalBackupService.getInstance().listBackups(), dir: LocalBackupService.getInstance().getDefaultBackupDir() };
+        } catch (e: any) { return { success: false, items: [], error: e?.message || String(e) }; }
+    });
+
+    ipcMain.handle('db:backup:create', async (_e, params?: { keepCount?: number }) => {
+        try {
+            const LocalBackupService = require('../../../src/services/backup/LocalBackupService').default;
+            const dbPath = DatabaseService.getInstance().getDbPath();
+            const meta = await LocalBackupService.getInstance().createBackup({ sourceDbPath: dbPath, keepCount: params?.keepCount || 10 });
+            return { success: true, meta };
+        } catch (e: any) { return { success: false, error: e?.message || String(e) }; }
+    });
+
+    ipcMain.handle('db:backup:verify', async (_e, { backupPath }: { backupPath: string }) => {
+        try {
+            const LocalBackupService = require('../../../src/services/backup/LocalBackupService').default;
+            return { success: true, report: LocalBackupService.getInstance().verifyBackup(backupPath) };
+        } catch (e: any) { return { success: false, error: e?.message || String(e) }; }
+    });
+
+    ipcMain.handle('db:backup:restore', async (_e, { backupPath, dryRun }: { backupPath: string; dryRun?: boolean }) => {
+        const dbSvc = DatabaseService.getInstance();
+        const dbPath = dbSvc.getDbPath();
+        if (dryRun) {
+            try {
+                const LocalBackupService = require('../../../src/services/backup/LocalBackupService').default;
+                return LocalBackupService.getInstance().restoreFromBackup({ backupPath, targetDbPath: dbPath, dryRun: true });
+            } catch (e: any) { return { ok: false, dryRun: true, error: e?.message || String(e) }; }
+        }
+        try {
+            const LocalBackupService = require('../../../src/services/backup/LocalBackupService').default;
+            dbSvc.close();
+            return LocalBackupService.getInstance().restoreFromBackup({ backupPath, targetDbPath: dbPath, dryRun: false });
+        } catch (e: any) {
+            return { ok: false, dryRun: false, error: e?.message || String(e) };
+        } finally {
+            try { await dbSvc.reinitialize(); } catch (reErr: any) {
+                Logger.warn(`[databaseIpc] db:backup:restore reinitialize failed: ${reErr?.message || reErr}`);
+            }
+        }
+    });
+
+    ipcMain.handle('db:backup:listPreRestore', async () => {
+        try {
+            const LocalBackupService = require('../../../src/services/backup/LocalBackupService').default;
+            const dbPath = DatabaseService.getInstance().getDbPath();
+            return { success: true, items: LocalBackupService.getInstance().listPreRestoreSnapshots(dbPath) };
+        } catch (e: any) { return { success: false, items: [], error: e?.message || String(e) }; }
+    });
+
+    ipcMain.handle('db:backup:rollback', async (_e, { snapshotPath }: { snapshotPath: string }) => {
+        const dbSvc = DatabaseService.getInstance();
+        const dbPath = dbSvc.getDbPath();
+        try {
+            const LocalBackupService = require('../../../src/services/backup/LocalBackupService').default;
+            dbSvc.close();
+            return LocalBackupService.getInstance().rollbackToPreRestore(snapshotPath, dbPath);
+        } catch (e: any) {
+            return { ok: false, error: e?.message || String(e) };
+        } finally {
+            try { await dbSvc.reinitialize(); } catch (reErr: any) {
+                Logger.warn(`[databaseIpc] db:backup:rollback reinitialize failed: ${reErr?.message || reErr}`);
+            }
+        }
+    });
 }

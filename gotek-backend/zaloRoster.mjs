@@ -12,7 +12,15 @@ export function readZaloRoster(info, accountId) {
     && (!ownId || (ownId !== owner && !admins.has(ownId)));
   const expected = info?.totalMember == null || info.totalMember === '' ? NaN : Number(info.totalMember);
   const expectedCount = Number.isSafeInteger(expected) && expected >= 0 ? expected : null;
-  if (restricted) return { members: [], expectedCount, complete: false, restricted };
+  if (restricted) {
+    return {
+      members: [],
+      expectedCount,
+      complete: false,
+      restricted: true,
+      status: 'restricted_permission',
+    };
+  }
 
   const current = Array.isArray(info?.currentMems) ? info.currentMems : [];
   const detailed = new Map(current.map(member => [zaloId(member?.id), member]));
@@ -34,5 +42,11 @@ export function readZaloRoster(info, accountId) {
   const complete = expectedCount !== null
     ? members.length === expectedCount
     : members.length > 0 && Number(info?.hasMoreMember) === 0;
-  return { members, expectedCount, complete, restricted };
+  return {
+    members,
+    expectedCount,
+    complete,
+    restricted: false,
+    status: complete ? 'complete' : 'partial',
+  };
 }

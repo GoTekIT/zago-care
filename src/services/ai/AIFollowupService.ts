@@ -112,9 +112,11 @@ const OPT_OUT_PATTERNS = [
     /ngừng\s+nhắn/i,
     /không\s+cần\s+nữa/i,
     /khong\s+can\s+nua/i,
-    /làm\s+phiền/i,
-    /lam\s+phien/i,
-    /\b(?:stop|unsubscribe|spam|hủy nhận tin|huỷ nhận tin)\b/i,
+    /không\s+quan\s+tâm/i,
+    /khong\s+quan\s+tam/i,
+    /không\s+có\s+nhu\s+cầu/i,
+    /khong\s+co\s+nhu\s+cau/i,
+    /\b(?:ko\s+cần|k\s+cần|thôi\s+em|đã\s+mua|da\s+mua|đừng\s+gọi|dung\s+goi|nhầm\s+số|nham\s+so|chặn|block|stop|unsubscribe|spam|hủy\s+nhận\s+tin|huỷ\s+nhận\s+tin|hủy\s+đăng\s+ký|huỷ\s+đăng\s+ký)\b/i,
 ];
 
 function isCustomerOptOut(text: string): boolean {
@@ -202,19 +204,33 @@ class AIFollowupService {
 
         // Real-time incoming message sync: immediately stop pending follow-ups when customer replies
         // Uses O(1) in-memory Set check so high-volume multi-account / supergroup traffic does ZERO SQLite queries!
-        const handleIncomingReply = (ownerId: string, threadId: string, isSelf: boolean, isGroup = false) => {
+        const handleIncomingReply = (ownerId: string, threadId: string, messageText: string, isSelf: boolean, isGroup = false) => {
             if (!ownerId || !threadId || isSelf || isGroup) return;
+            const db = DatabaseService.getInstance();
+            const isOptOut = isCustomerOptOut(messageText);
+            if (isOptOut) {
+                try {
+                    db.addFollowupDnc({ ownerZaloId: ownerId, contactId: threadId, reason: `Khách từ chối: "${messageText.slice(0, 80)}"` });
+                    db.run(
+                        `UPDATE ai_followup_sequences SET status = 'cancelled', context_snapshot = ?, error = 'Khách từ chối nhận tin', updated_at = ? WHERE owner_zalo_id = ? AND contact_id = ? AND status = 'pending'`,
+                        [`Opt-out realtime: "${messageText.slice(0, 80)}"`, Date.now(), ownerId, threadId],
+                    );
+                    db.save();
+                    EventBroadcaster.emit('ai:followupUpdated', { ownerZaloId: ownerId, contactId: threadId, reason: 'customer_opt_out' });
+                } catch {}
+            }
             const key = `${ownerId}::${threadId}`;
             const pendingSet = this.ensurePendingKeys();
             if (!pendingSet.has(key)) return;
             try {
-                const db = DatabaseService.getInstance();
                 const pending = db.listAIFollowupSteps({ ownerZaloId: ownerId, contactId: threadId, status: 'pending', limit: 20 });
                 let changed = false;
                 for (const step of pending) {
-                    if (step.stop_on_reply) {
-                        db.updateAIFollowupStepStatus(step.id, 'skipped_replied', {
-                            contextSnapshot: 'Khách vừa phản hồi realtime — tự động dừng chuỗi Follow-up',
+                    if (isOptOut || step.stop_on_reply) {
+                        db.updateAIFollowupStepStatus(step.id, isOptOut ? 'cancelled' : 'skipped_replied', {
+                            contextSnapshot: isOptOut
+                                ? `Khách từ chối nhận tin: "${messageText.slice(0, 80)}"`
+                                : 'Khách vừa phản hồi realtime — tự động dừng chuỗi Follow-up',
                         });
                         changed = true;
                     }
@@ -225,12 +241,12 @@ class AIFollowupService {
                     EventBroadcaster.emit('ai:followupUpdated', {
                         ownerZaloId: ownerId,
                         contactId: threadId,
-                        reason: 'customer_replied_realtime',
+                        reason: isOptOut ? 'customer_opt_out' : 'customer_replied_realtime',
                     });
                     AIActivityService.getInstance().record({
                         kind: 'followup',
                         status: 'success',
-                        title: 'Tự dừng Follow-up vì khách vừa phản hồi realtime',
+                        title: isOptOut ? 'Tự dừng Follow-up & đưa vào DNC (khách từ chối)' : 'Tự dừng Follow-up vì khách vừa phản hồi realtime',
                         detail: `Hội thoại ${threadId} đã tự dừng chuỗi chăm sóc theo lịch`,
                         channel: db.normalizeAIChannel(undefined, ownerId),
                     });
@@ -243,15 +259,26 @@ class AIFollowupService {
             if (!msg || msg.isSelf || Number(msg.type) === 1) return;
             const ownerId = String(payload?.zaloId || '');
             const threadId = String(msg?.threadId || msg?.data?.uidFrom || msg?.data?.idTo || '');
-            handleIncomingReply(ownerId, threadId, false, false);
+            const text = String(msg?.data?.content || msg?.content || msg?.text || '');
+            handleIncomingReply(ownerId, threadId, text, false, false);
         });
 
         EventBroadcaster.onBeforeSend('fb:onMessage', (payload: any) => {
             const msg = payload?.message || payload;
             if (!msg || msg.isSelf || msg.is_sent || msg.isGroup === true || msg.type === 'group') return;
-            const ownerId = String(payload?.fbAccountId || payload?.accountId || payload?.zaloId || '');
+            const rawOwner = String(payload?.fbAccountId || payload?.accountId || payload?.zaloId || '');
+            const db = DatabaseService.getInstance();
+            let ownerId = rawOwner;
+            try {
+                const fb = db.queryOne<{ id: string; facebook_id: string }>(
+                    `SELECT id, facebook_id FROM fb_accounts WHERE id = ? OR facebook_id = ? LIMIT 1`,
+                    [rawOwner, rawOwner],
+                );
+                if (fb?.facebook_id) ownerId = String(fb.facebook_id);
+            } catch {}
             const threadId = String(msg?.threadId || msg?.thread_id || '');
-            handleIncomingReply(ownerId, threadId, false, false);
+            const text = String(msg?.body || msg?.text || msg?.content || '');
+            handleIncomingReply(ownerId, threadId, text, false, false);
         });
 
         Logger.log('[AIFollowup] Started realtime contextual 1-3-7-30 day AI follow-up engine (30s scheduler + live reply sync)');
@@ -264,9 +291,24 @@ class AIFollowupService {
         }
     }
 
-    /** Enroll a customer into a multi-day (default 1, 3, 7, 30 days) contextual AI care sequence. */
-    public enrollSequence(params: EnrollFollowupParams): { success: boolean; sequenceKey: string; scheduledCount: number; steps: any[] } {
+    /** Enroll a customer into a multi-day (default 1, 3, 7, 30 days) contextual AI care sequence (with DNC & duplicate guards). */
+    public enrollSequence(params: EnrollFollowupParams): { success: boolean; sequenceKey: string; scheduledCount: number; steps: any[]; skippedReason?: string } {
         const db = DatabaseService.getInstance();
+        const cid = String(params.contactId);
+        if (db.isFollowupDnc(params.ownerZaloId, cid)) {
+            return { success: false, sequenceKey: '', scheduledCount: 0, steps: [], skippedReason: 'dnc' };
+        }
+        const campaignId = Number(params.campaignId) || 0;
+        const existingPending = db.listAIFollowupSteps({ ownerZaloId: params.ownerZaloId, contactId: cid, status: 'pending', limit: 10 });
+        if (existingPending.length > 0 && campaignId === 0) {
+            return {
+                success: false,
+                sequenceKey: String(existingPending[0].sequence_key || ''),
+                scheduledCount: 0,
+                steps: existingPending,
+                skippedReason: 'duplicate_active_sequence',
+            };
+        }
         const days = parseScheduleDays(params.days?.length ? params.days : [...DEFAULT_FOLLOWUP_DAYS]);
         const finalDays = days.length > 0 ? days : [...DEFAULT_FOLLOWUP_DAYS];
         const careGoal: FollowupCareGoal = params.careGoal && CARE_GOAL_META[params.careGoal] ? params.careGoal : 'customer_care';
@@ -276,10 +318,9 @@ class AIFollowupService {
         const useAiContext = params.useAiContext !== false;
         const now = Date.now();
         const triggerSentAt = params.triggerSentAt || now;
-        const campaignId = Number(params.campaignId) || 0;
         const sequenceKey = campaignId > 0
             ? `camp_${campaignId}`
-            : `care_${careGoal}_${Math.floor(now / 1000)}`;
+            : `care_${careGoal}`;
 
         const contact = db.getContactById(params.ownerZaloId, String(params.contactId));
         const displayName = (params.displayName || contact?.alias || contact?.display_name || '').trim();
@@ -729,118 +770,173 @@ class AIFollowupService {
     }
 
     /** Send a specific scheduled step immediately (manual trigger from UI or scheduler). */
-    public async sendStepNow(id: number): Promise<{ success: boolean; message?: string; status?: string; error?: string }> {
+    public async sendStepNow(id: number, opts?: { dryRun?: boolean }): Promise<{ success: boolean; message?: string; status?: string; error?: string }> {
         const db = DatabaseService.getInstance();
         const step = db.getAIFollowupStepById(id);
         if (!step) return { success: false, error: 'Không tìm thấy bước Follow-up này' };
-        return await this.executeStep(step, true);
+        return await this.executeStep(step, true, Boolean(opts?.dryRun));
     }
 
-    private async executeStep(step: any, forceManual: boolean): Promise<{ success: boolean; message?: string; status?: string; error?: string }> {
+    private async executeStep(step: any, forceManual: boolean, dryRun = false): Promise<{ success: boolean; message?: string; status?: string; error?: string }> {
         const db = DatabaseService.getInstance();
 
-        // 1. Check stop-on-reply logic (unless forced manually by staff)
-        if (!forceManual && Number(step.stop_on_reply) === 1) {
-            if (db.hasIncomingReplySince(step.owner_zalo_id, step.contact_id, Number(step.trigger_sent_at) || 0)) {
-                db.cancelRemainingSequenceSteps(step.owner_zalo_id, step.contact_id, step.sequence_key, 'skipped_replied');
-                EventBroadcaster.emit('ai:followupUpdated', { ownerZaloId: step.owner_zalo_id, contactId: step.contact_id });
-                Logger.log(`[AIFollowup] Sequence ${step.sequence_key} (${step.contact_id}) skipped — customer already replied`);
-                return { success: true, status: 'skipped_replied' };
-            }
+        // 0. Atomic anti-duplicate claim (`pending` → `sending`)
+        if (!dryRun && !db.claimAIFollowupStepAtomic(Number(step.id))) {
+            return { success: false, status: 'skipped_duplicate', error: 'Bước Follow-up này đang được gửi hoặc đã xử lý trước đó' };
         }
+        const releaseBackToPending = (errText: string) => {
+            if (!dryRun) {
+                db.updateAIFollowupStepStatus(step.id, 'pending', { error: errText });
+                db.save();
+            }
+        };
 
-        // 2. Draft contextual care message using AI + conversation history + Knowledge Base
-        const drafted = await this.draftContextualMessage({
-            ownerZaloId: step.owner_zalo_id,
-            contactId: step.contact_id,
-            displayName: step.display_name,
-            stepDay: Number(step.step_day) || 1,
-            careGoal: (step.care_goal || 'customer_care') as FollowupCareGoal,
-            templateMessage: step.template_message,
-            useAiContext: Number(step.use_ai_context) === 1,
-            allowWebAi: forceManual, // Background scheduler uses fast API models or fallback; manual trigger allows Web AI too
-        });
+        try {
+            // 0b. DNC (opt-out) check
+            if (db.isFollowupDnc(step.owner_zalo_id, step.contact_id)) {
+                db.cancelRemainingSequenceSteps(step.owner_zalo_id, step.contact_id, step.sequence_key, 'cancelled');
+                db.updateAIFollowupStepStatus(step.id, 'cancelled', { contextSnapshot: 'Khách nằm trong danh sách DNC (từ chối nhận tin)' });
+                db.save();
+                return { success: false, status: 'cancelled', error: 'Khách nằm trong danh sách từ chối nhận tin (DNC)' };
+            }
 
-        if (drafted.shouldCancelOptOut) {
-            db.cancelRemainingSequenceSteps(step.owner_zalo_id, step.contact_id, step.sequence_key, 'cancelled');
-            db.updateAIFollowupStepStatus(step.id, 'cancelled', {
-                contextSnapshot: drafted.contextSnapshot,
-                error: 'Khách từ chối nhận tin',
+            // 1. Check stop-on-reply logic across ALL channels (Zalo/Telegram + Facebook)
+            if (!forceManual && Number(step.stop_on_reply) === 1) {
+                if (db.hasIncomingReplySince(step.owner_zalo_id, step.contact_id, Number(step.trigger_sent_at) || 0, step.channel)) {
+                    db.cancelRemainingSequenceSteps(step.owner_zalo_id, step.contact_id, step.sequence_key, 'skipped_replied');
+                    db.updateAIFollowupStepStatus(step.id, 'skipped_replied', { contextSnapshot: 'Khách đã phản hồi trước giờ gửi' });
+                    db.save();
+                    EventBroadcaster.emit('ai:followupUpdated', { ownerZaloId: step.owner_zalo_id, contactId: step.contact_id });
+                    Logger.log(`[AIFollowup] Sequence ${step.sequence_key} (${step.contact_id}) skipped — customer already replied`);
+                    return { success: true, status: 'skipped_replied' };
+                }
+            }
+
+            // 1b. Cross-account anti-duplicate guard
+            if (!forceManual && String(step.channel || 'zalo').toLowerCase() === 'zalo') {
+                try {
+                    const AccountProtectionService = require('../crm/AccountProtectionService').default;
+                    const dup = AccountProtectionService.getInstance().checkCrossAccountDuplicate({
+                        senderZaloId: step.owner_zalo_id,
+                        contactId: String(step.contact_id),
+                    });
+                    if (dup.isDuplicate) {
+                        db.updateAIFollowupStepStatus(step.id, 'cancelled', {
+                            contextSnapshot: dup.reason || 'Trùng khách đa tài khoản',
+                            error: dup.reason || 'Trùng khách đa tài khoản',
+                        });
+                        db.save();
+                        return { success: false, status: 'skipped_duplicate', error: dup.reason };
+                    }
+                } catch {}
+            }
+
+            // 2. Draft contextual care message using AI + conversation history + Knowledge Base
+            const drafted = await this.draftContextualMessage({
+                ownerZaloId: step.owner_zalo_id,
+                contactId: step.contact_id,
+                displayName: step.display_name,
+                stepDay: Number(step.step_day) || 1,
+                careGoal: (step.care_goal || 'customer_care') as FollowupCareGoal,
+                templateMessage: step.template_message,
+                useAiContext: Number(step.use_ai_context) === 1,
+                allowWebAi: forceManual && !dryRun,
             });
-            EventBroadcaster.emit('ai:followupUpdated', { ownerZaloId: step.owner_zalo_id, contactId: step.contact_id });
-            return { success: false, status: 'cancelled', error: drafted.contextSnapshot };
-        }
 
-        const textToSend = (drafted.message || '').trim();
-        if (!textToSend) {
-            db.updateAIFollowupStepStatus(step.id, 'failed', { error: 'Nội dung follow-up trống' });
-            return { success: false, error: 'Nội dung follow-up trống' };
-        }
+            if (drafted.shouldCancelOptOut) {
+                db.addFollowupDnc({ ownerZaloId: step.owner_zalo_id, contactId: String(step.contact_id), reason: drafted.contextSnapshot });
+                db.cancelRemainingSequenceSteps(step.owner_zalo_id, step.contact_id, step.sequence_key, 'cancelled');
+                db.updateAIFollowupStepStatus(step.id, 'cancelled', {
+                    contextSnapshot: drafted.contextSnapshot,
+                    error: 'Khách từ chối nhận tin',
+                });
+                db.save();
+                EventBroadcaster.emit('ai:followupUpdated', { ownerZaloId: step.owner_zalo_id, contactId: step.contact_id });
+                return { success: false, status: 'cancelled', error: drafted.contextSnapshot };
+            }
 
-        // 3. Send via unified multi-channel campaign block sender (Zalo / Facebook / Telegram Bot / Telegram User)
-        const channel = String(step.channel || 'zalo').toLowerCase();
-        let api: any = null;
-        if (channel === 'zalo') {
-            api = ConnectionManager.getConnection(step.owner_zalo_id)?.api;
-            if (!api) {
-                return {
-                    success: false,
-                    error: forceManual
+            const textToSend = (drafted.message || '').trim();
+            if (!textToSend) {
+                db.updateAIFollowupStepStatus(step.id, 'failed', { error: 'Nội dung follow-up trống' });
+                db.save();
+                return { success: false, error: 'Nội dung follow-up trống' };
+            }
+
+            if (dryRun) {
+                return { success: true, status: 'dry_run', message: textToSend };
+            }
+
+            // 3. Send via unified multi-channel campaign block sender (Zalo / Facebook / Telegram Bot / Telegram User)
+            const channel = String(step.channel || 'zalo').toLowerCase();
+            let api: any = null;
+            if (channel === 'zalo') {
+                api = ConnectionManager.getConnection(step.owner_zalo_id)?.api;
+                if (!api) {
+                    const err = forceManual
                         ? 'Tài khoản Zalo đang ngoại tuyến — hãy kết nối lại rồi thử gửi.'
-                        : 'Tài khoản Zalo đang ngoại tuyến',
-                };
+                        : 'Tài khoản Zalo đang ngoại tuyến';
+                    releaseBackToPending(err);
+                    return { success: false, error: err };
+                }
+            } else if (channel === 'facebook') {
+                const fb = FacebookConnectionManager.get(step.owner_zalo_id);
+                if (!fb?.isConnected?.()) {
+                    const err = 'Tài khoản Facebook đang ngoại tuyến';
+                    releaseBackToPending(err);
+                    return { success: false, error: err };
+                }
             }
-        } else if (channel === 'facebook') {
-            const fb = FacebookConnectionManager.get(step.owner_zalo_id);
-            if (!fb?.isConnected?.()) {
-                return { success: false, error: 'Tài khoản Facebook đang ngoại tuyến' };
-            }
-        }
 
-        await sendCampaignBlock(
-            { text: textToSend, images: [], videos: [], files: [] },
-            textToSend,
-            {
+            await sendCampaignBlock(
+                { text: textToSend, images: [], videos: [], files: [] },
+                textToSend,
+                {
+                    channel: channel as any,
+                    accountId: step.owner_zalo_id,
+                    threadId: String(step.contact_id),
+                    threadType: 0,
+                    zaloApi: api,
+                    options: DEFAULT_CAMPAIGN_SEND_OPTIONS,
+                },
+            );
+
+            // 4. Mark sent + log to CRM send history
+            const now = Date.now();
+            db.updateAIFollowupStepStatus(step.id, 'sent', {
+                sentAt: now,
+                generatedMessage: textToSend,
+                contextSnapshot: drafted.contextSnapshot,
+            });
+            db.saveSendLog({
+                owner_zalo_id: step.owner_zalo_id,
                 channel: channel as any,
-                accountId: step.owner_zalo_id,
-                threadId: String(step.contact_id),
-                threadType: 0,
-                zaloApi: api,
-                options: DEFAULT_CAMPAIGN_SEND_OPTIONS,
-            },
-        );
+                contact_id: step.contact_id,
+                display_name: step.display_name || '',
+                phone: '',
+                contact_type: 'user',
+                campaign_id: Number(step.campaign_id) || undefined,
+                message: `[AI Follow-up Ngày ${step.step_day}] ${textToSend}`,
+                status: 'sent',
+                error: '',
+                send_type: 'ai_followup',
+                sent_at: now,
+            });
+            db.save();
 
-        // 4. Mark sent + log to CRM send history
-        const now = Date.now();
-        db.updateAIFollowupStepStatus(step.id, 'sent', {
-            sentAt: now,
-            generatedMessage: textToSend,
-            contextSnapshot: drafted.contextSnapshot,
-        });
-        db.saveSendLog({
-            owner_zalo_id: step.owner_zalo_id,
-            channel: channel as any,
-            contact_id: step.contact_id,
-            display_name: step.display_name || '',
-            phone: '',
-            contact_type: 'user',
-            campaign_id: Number(step.campaign_id) || undefined,
-            message: `[AI Follow-up Ngày ${step.step_day}] ${textToSend}`,
-            status: 'sent',
-            error: '',
-            send_type: 'ai_followup',
-            sent_at: now,
-        });
-        db.save();
-
-        EventBroadcaster.emit('ai:followupUpdated', {
-            ownerZaloId: step.owner_zalo_id,
-            contactId: step.contact_id,
-            id: step.id,
-            status: 'sent',
-        });
-        Logger.log(`[AIFollowup] Sent Day ${step.step_day} contextual care message to ${step.contact_id} (AI=${drafted.usedAi})`);
-        return { success: true, status: 'sent', message: textToSend };
+            EventBroadcaster.emit('ai:followupUpdated', {
+                ownerZaloId: step.owner_zalo_id,
+                contactId: step.contact_id,
+                id: step.id,
+                status: 'sent',
+            });
+            Logger.log(`[AIFollowup] Sent Day ${step.step_day} contextual care message to ${step.contact_id} (AI=${drafted.usedAi})`);
+            return { success: true, status: 'sent', message: textToSend };
+        } catch (err: any) {
+            const errMsg = err?.message || String(err);
+            db.updateAIFollowupStepStatus(step.id, 'failed', { error: errMsg });
+            db.save();
+            return { success: false, status: 'failed', error: errMsg };
+        }
     }
 }
 

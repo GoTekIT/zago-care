@@ -18,6 +18,7 @@ docs/*
 scripts/*
 !scripts/merge-latest-mac-yml.js
 !scripts/sync-upstream-deplao.js
+!scripts/test-zago15-all.cjs
 .vscode/
 src/__tests__/*
 src/.tmp-go-build-cache/*

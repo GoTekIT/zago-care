@@ -77,3 +77,35 @@ export function isLocalRequest(req: IncomingMessage): boolean {
     if (!isLoopback(socketIp)) return false;
     return !req.headers['x-forwarded-for'] && !req.headers['cf-connecting-ip'] && !req.headers['ngrok-trace-id'];
 }
+
+/** True only for loopback (127.0.0.0/8, ::1) or RFC1918 private LAN IPv4 addresses. */
+export function isPrivateLanOrLoopback(ip: string): boolean {
+    const v = normalizeIp(ip);
+    if (!v) return false;
+    if (isLoopback(v)) return true;
+    return (
+        ipMatches(v, '10.0.0.0/8') ||
+        ipMatches(v, '172.16.0.0/12') ||
+        ipMatches(v, '192.168.0.0/16')
+    );
+}
+
+/**
+ * Strict guard for the local/LAN Mobile Remote Management App (ZAGO15 #15).
+ * Rejects ANY public IP AND rejects ANY request carrying tunnel/proxy forwarding headers
+ * (`x-forwarded-for`, `cf-connecting-ip`, `x-real-ip`, `ngrok-trace-id`, `forwarded`).
+ */
+export function isDirectLanRequest(req: IncomingMessage): boolean {
+    const socketIp = normalizeIp(req.socket?.remoteAddress || '');
+    if (!isPrivateLanOrLoopback(socketIp)) return false;
+    if (
+        req.headers['x-forwarded-for'] ||
+        req.headers['cf-connecting-ip'] ||
+        req.headers['x-real-ip'] ||
+        req.headers['ngrok-trace-id'] ||
+        req.headers['forwarded']
+    ) {
+        return false;
+    }
+    return true;
+}

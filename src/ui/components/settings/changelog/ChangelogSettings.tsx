@@ -20,6 +20,63 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.2.12',
+    date: '01/2027',
+    type: 'minor',
+    highlights: [
+      tr('**Bộ nâng cấp ZAGO15 (15 tính năng AI · CRM · Vận hành đội ngũ · Di động LAN)**: AI nhận biết nhu cầu mua & phân loại Nóng/Ấm/Lạnh có khóa tay, AI chuyển thoại thành văn bản & đọc ảnh đơn hàng/hóa đơn (OCR) tạo đơn ERP, AI Follow-up an toàn kèm danh sách DNC, và AI Auto QA chấm điểm cả Zalo & Facebook.'),
+      tr('**Đồng bộ khách 2 chiều SaleMate & GoTek CRM + Đo ROI chiến dịch + Chống trùng khách**: Hỗ trợ cấu hình Endpoint/API Key rõ ràng (mặc định Mock an toàn, xem trước Dry-run), khóa tài khoản phụ trách chính để tránh nhiều sale nhắn trùng, và quy đổi doanh thu/ROI về chiến dịch.'),
+      tr('**Vận hành ổn định & Bảo mật**: Tự sao lưu & phục hồi SQLite có kiểm tra SHA-256/`PRAGMA integrity_check`/rollback, Dashboard tất cả tài khoản thời gian thực, tự chia khách cho Sales, cảnh báo sức khỏe tài khoản, và ứng dụng quản lý từ xa trên điện thoại (PWA chỉ chạy trong mạng LAN có Auth & RBAC).'),
+    ],
+    changes: [
+      {
+        category: 'new',
+        items: [
+          tr('**#1 Kiểm tra quyền & độ đầy đủ thành viên nhóm Zalo**: Hiển thị badge 4 trạng thái (`Đầy đủ`, `Thiếu dữ liệu`, `Giới hạn quyền Zalo`, `Lỗi truy vấn`) ngay trên header nhóm, lưu trạng thái trong SQLite (`zalo_group_roster_status`), tuyệt đối không vượt quyền riêng tư `lockViewMember`.'),
+          tr('**#2 & #3 AI nhận biết nhu cầu mua & phân loại Nóng/Ấm/Lạnh**: Tự nhận diện ý định mua (`intent_category`, `intent_confidence`), bổ sung ngưỡng `warmThreshold` và nút khóa thủ công 1 chạm (`N/Ấ/L`, `tier_locked`) trên `KanbanPipelinePanel` cùng thẻ Khách hàng 360°.'),
+          tr('**#4 Chống trùng khách đa tài khoản Zalo**: Bổ sung bảng khóa phụ trách chính (`crm_dedup_owners`), nút **Khóa** từng tài khoản trùng và bảng **Gỡ khóa** trong `GrowthAutomationPanel`.'),
+          tr('**#5 Cảnh báo sức khỏe tài khoản & hạn mức gửi**: Giám sát chủ động mỗi 60 giây trên Zalo, Facebook (E2EE) và Telegram (`ops:healthUpdated`), hiển thị trạng thái listener, quota warm-up ngày, token gửi giờ và rate limit.'),
+          tr('**#6 AI Follow-up an toàn (DNC & chống gửi trùng)**: Mở rộng nhận diện từ chối tiếng Việt (`OPT_OUT_PATTERNS`), khóa nguyên tử `claimAIFollowupStepAtomic`, kiểm tra phản hồi cả Zalo & Facebook, và bổ sung danh sách **DNC** có nút **Bỏ chặn** trong AI Hub.'),
+          tr('**#7 Đồng bộ khách 2 chiều SaleMate CRM & GoTek CRM**: Tạo `ExternalCRMSyncService` & `ExternalCRMSyncPanel` hỗ trợ cấu hình rõ Endpoint/API Key (không dùng URL suy đoán, mặc định `mockMode: true`), bắt buộc bật **"Kích hoạt đồng bộ thật"**, ánh xạ trường, `Dry-run` và hàng đợi thử lại.'),
+          tr('**#8 Đo hiệu quả chiến dịch tới doanh thu & ROI**: Tạo `CampaignRevenueService`, bảng `crm_orders`, quy đổi đơn hàng `last-touch` trong khung thời gian cấu hình và hiển thị doanh thu/ROI ngay trên `CampaignDetail`.'),
+          tr('**#9 AI đánh giá chất lượng tư vấn (Auto QA)**: Hỗ trợ cả Zalo & Facebook (`fb_threads`/`fb_messages`), lưu rubric 4 tiêu chí theo từng hội thoại vào `ai_staff_qa_thread_reviews`.'),
+          tr('**#10 Tự chia khách cho Sales**: Nâng cấp `TeamRoutingService` với rule ưu tiên theo kênh/từ khóa (`team_routing_rules`), cân bằng tải `least_loaded` / `round_robin`, SLA và chuyển giao hội thoại.'),
+          tr('**#11 Tự sao lưu & phục hồi có kiểm tra**: Tạo `LocalBackupService` & `LocalBackupSection` sao lưu online SQLite kèm SHA-256, `PRAGMA integrity_check`, `dry-run`, tự đóng/mở lại DB khi phục hồi thực và hỗ trợ `rollback` 1 chạm.'),
+          tr('**#12 Dashboard tất cả tài khoản thời gian thực**: Tạo `LiveDashboardService` & `RealtimeAccountsCommandCenter` gắn đầu trang Tổng quan.'),
+          tr('**#13 AI chuyển thoại thành văn bản (Speech-to-Text)**: Tạo `AITranscriptionService` (OpenAI Whisper / Gemini + cache `message_transcriptions`) và nút **AI chuyển văn bản** ngay trên `VoiceBubble` (chỉ chạy khi bấm, không lag khi cuộn).'),
+          tr('**#14 AI đọc ảnh đơn hàng / hóa đơn (OCR)**: Tạo `AIVisionService` (cache `message_vision_results`) và nút hover **AI đọc đơn / hóa đơn (OCR)** trên `MediaBubble` kèm nút **Tạo đơn ERP** 1 chạm.'),
+          tr('**#15 Quản lý từ xa trên điện thoại (PWA LAN-only)**: Tạo `MobileRemoteService`, `/mobile`, API `/api/v1/mobile/*` và `MobileRemoteSettingsPanel` (mặc định tắt, 4 vai trò RBAC, bcrypt + JWT, thu hồi phiên tức thì, chặn proxy/tunnel ngoài).'),
+        ],
+      },
+      {
+        category: 'improved',
+        items: [
+          tr('Bổ sung bộ kiểm thử tự động cô lập `scripts/test-zago15-all.cjs` (15/15 PASS, gồm kiểm thử HTTP 2 chiều loopback cho SaleMate/GoTek CRM và phục hồi thực + rollback DB tạm) cùng báo cáo `ZAGO15_STATUS.md`.'),
+          tr('Cập nhật `.gitignore` thêm ngoại lệ `!scripts/test-zago15-all.cjs` để theo dõi trực tiếp bộ test ZAGO15.'),
+        ],
+      },
+      {
+        category: 'fixed',
+        items: [
+          tr('Sửa lỗi `TeamRoutingService.listEmployees()` truy vấn sai cột `id`/`full_name` thay vì `employee_id`/`display_name`.'),
+          tr('Sửa lỗi regex `\\b` ASCII sau ký tự tiếng Việt có dấu trong `AILeadScoringService` khiến các luật nhu cầu mua không khớp khoảng trắng.'),
+          tr('Sửa lỗi SQL trong `AccountProtectionService` (`c.zalo_id`, `accounts.display_name`, và `HAVING` thiếu `GROUP BY`).'),
+          tr('Sửa lỗi tên cột Facebook (`is_self` thay cho `is_from_me`) trong `DatabaseService.hasIncomingReplySince`, `AIStaffQAService`, và `TeamRoutingService`.'),
+          tr('Sửa lỗi `DatabaseService.claimAIFollowupStepAtomic()` tham chiếu cột `updated_at` không tồn tại trên `ai_followup_sequences`.'),
+          tr('Sửa lỗi `UNIQUE constraint` trên `crm_sync_links` trong `ExternalCRMSyncService` ở cả nhánh `push` và `pull`.'),
+          tr('Sửa lỗi đọc `db.run(...).lastInsertRowid` trả `undefined` → `0` ở 5 service (`AIStaffQAService`, `CampaignRevenueService`, `TeamRoutingService`, `MobileRemoteService`, `FanpageAutoCommentService`), chuyển sang `db.runInsert(...)`.'),
+        ],
+      },
+      {
+        category: 'security',
+        items: [
+          tr('Ứng dụng di động từ xa (`/mobile`, `/api/v1/mobile/*`) mặc định tắt, chỉ chấp nhận kết nối trực tiếp LAN/loopback và từ chối mọi request có header proxy/tunnel (`X-Forwarded-For`, `CF-Connecting-IP`, `X-Real-IP`, `Forwarded`, `ngrok-trace-id`).'),
+          tr('Đồng bộ CRM ngoài (`ExternalCRMSyncService`) mặc định chế độ `Mock`, bỏ toàn bộ URL suy đoán và bắt buộc cấu hình rõ URL + API Key + xác nhận bật đồng bộ thật trước khi gửi HTTP.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.2.11',
     date: '01/2027',
     type: 'minor',

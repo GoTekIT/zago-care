@@ -592,6 +592,30 @@ export default function GroupInfoPanel() {
       setLocalGroupInfo(initialInfo);
       setGroupInfo(accountId, threadId, initialInfo);
 
+      // Persist explicit 4-state roster status (ZAGO15 #1 — zero privacy bypass)
+      try {
+        const rosterStatus = roster.restricted
+          ? 'restricted_permission'
+          : roster.complete ? 'complete' : memberIds.length > 0 ? 'partial' : 'error';
+        void (window as any).electronAPI?.zalo?.setGroupRosterStatus?.({
+          ownerZaloId: accountId,
+          groupId: threadId,
+          status: rosterStatus,
+          expectedCount: roster.expectedCount ?? initialInfo.memberCount ?? 0,
+          syncedCount: memberIds.length,
+          errorCode: roster.restricted ? 'MEMBERS_RESTRICTED' : '',
+          errorMessage: roster.restricted ? tr('Quản trị viên nhóm giới hạn quyền xem danh sách thành viên (lockViewMember).') : '',
+        });
+      } catch {}
+
+      if (roster.restricted) {
+        showNotification(
+          tr('Nhóm này giới hạn quyền xem danh sách thành viên cho quản trị viên (lockViewMember). Zago Care không vượt quyền riêng tư.'),
+          'warning',
+        );
+        return false;
+      }
+
       if (memberIds.length === 0) return false;
       // Cannot read the existing list (employee lost the Boss connection): do not save, since saving now would blank the names already there
       if (existingFailed) {
@@ -1448,10 +1472,10 @@ function MembersPanel({ groupInfo, groupId, onBack, onRefresh, onApiSync, myAcco
       {apiSyncing && (
         <p className="px-4 pb-1 text-[11px] text-subtle-foreground">{tr('Đang đồng bộ thành viên lần đầu…')}</p>
       )}
-      {/* Group hides its member list (Zalo returns only part of it) and the scan is not agreed to: offer the scan, ask before sending */}
-      {isZaloCh(channel) && !hiddenScanConsent.granted && !query && total !== null && officialCount > shownTotal && (
-        <div className="mx-3 mb-1 flex items-center gap-2 rounded-lg bg-muted px-2.5 py-1.5 text-[11px] text-muted-foreground">
-          <span className="min-w-0 flex-1">{trx('Thiếu {{v1}} thành viên (nhóm ẩn danh sách)?', { v1: officialCount - shownTotal })}</span>
+      {/* Group returns only part of its member list: explain permission/completeness clearly (zero privacy bypass) */}
+      {isZaloCh(channel) && !query && total !== null && officialCount > shownTotal && (
+        <div className="mx-3 mb-1 flex items-center gap-2 rounded-lg bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 text-[11px] text-amber-500">
+          <span className="min-w-0 flex-1">{trx('Thiếu {{v1}} thành viên — nhóm có thể đang giới hạn quyền xem danh sách (lockViewMember).', { v1: officialCount - shownTotal })}</span>
           <button
             type="button"
             disabled={hiddenScanning}
@@ -1459,9 +1483,9 @@ function MembersPanel({ groupInfo, groupId, onBack, onRefresh, onApiSync, myAcco
               setHiddenScanning(true);
               try { await syncMembers({ askConsent: true }); } finally { setHiddenScanning(false); }
             }}
-            className="shrink-0 font-medium text-primary underline-offset-2 hover:underline disabled:opacity-50"
+            className="shrink-0 font-medium underline-offset-2 hover:underline disabled:opacity-50"
           >
-            {hiddenScanning ? tr('Đang quét…') : tr('Quét đủ')}
+            {hiddenScanning ? tr('Đang kiểm tra…') : tr('Kiểm tra lại')}
           </button>
         </div>
       )}

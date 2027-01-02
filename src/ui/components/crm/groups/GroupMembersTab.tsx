@@ -21,6 +21,11 @@ import { AlertIcon, CheckIcon, SearchIcon } from '@/components/common/icons';
 import { useGroupMemberSync } from '@/hooks/chat/useGroupMemberSync';
 import { toLocalMediaUrl } from '@/lib/media/localMedia';
 import { groupRoleKind } from '../../../../shared/chat/groupMemberRoles';
+import {
+  GROUP_ROSTER_STATUS_LABEL,
+  GROUP_ROSTER_STATUS_TOOLTIP,
+  type GroupRosterStatus,
+} from '../../../../shared/zalo/groupRosterStatus';
 import { tr, appLocale } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
 
@@ -54,7 +59,7 @@ function Avatar({ src, name, size = 36 }: { src?: string; name: string; size?: n
   const initials = (name || '?').charAt(0).toUpperCase();
   const avatarUrl = src ? toLocalMediaUrl(src) : '';
   if (avatarUrl && avatarUrl !== failedUrl) {
-    return (
+  return (
       <img src={avatarUrl} alt={name} style={{ width: size, height: size }}
         className="rounded-full object-cover flex-shrink-0"
         loading="lazy" decoding="async" onError={() => setFailedUrl(avatarUrl)} />
@@ -84,7 +89,7 @@ function ZaloMemberList({ members, selectedIds, onToggle }: {
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(list);
-    return () => observer.disconnect();
+  return () => observer.disconnect();
   }, []);
   const firstVisible = Math.min(firstRow, Math.max(0, members.length - visibleRows));
   const start = Math.max(0, firstVisible - MEMBER_OVERSCAN);
@@ -97,7 +102,7 @@ function ZaloMemberList({ members, selectedIds, onToggle }: {
         {members.slice(start, end).map((member, index) => {
           const role = roleLabel(member.role);
           const selected = selectedIds.has(member.member_id);
-          return (
+  return (
             <div key={member.member_id} onClick={() => onToggle(member.member_id)}
               style={{ top: (start + index) * MEMBER_ROW_HEIGHT, height: MEMBER_ROW_HEIGHT - 2 }}
               className={`absolute inset-x-0 flex items-center gap-3 px-3 rounded-xl cursor-pointer transition-colors select-none
@@ -176,6 +181,7 @@ function ZaloGroupMembersTab() {
   const [groups, setGroups] = useState<ZaloGroup[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [members, setMembers] = useState<GroupMember[]>([]);
+  const [rosterStatuses, setRosterStatuses] = useState<Record<string, { status: GroupRosterStatus; expected_count?: number; synced_count?: number; error_message?: string }>>({});
   const [groupsLoading, setGroupsLoading] = useState(false);
   const [membersLoading, setMembersLoading] = useState(false);
   const [membersLastFetched, setMembersLastFetched] = useState(0);
@@ -206,6 +212,24 @@ function ZaloGroupMembersTab() {
   membersRef.current = members;
   const selectedGroupIdRef = useRef(selectedGroupId);
   selectedGroupIdRef.current = selectedGroupId;
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeAccountId || !ipc.zalo?.getGroupRosterStatuses) {
+      setRosterStatuses({});
+      return;
+    }
+    ipc.zalo.getGroupRosterStatuses({ ownerZaloId: activeAccountId })
+      .then((res) => {
+        if (cancelled || !res?.success) return;
+        const map: Record<string, any> = {};
+        for (const it of res.items || []) {
+          if (it?.group_id) map[String(it.group_id)] = it;
+        }
+        setRosterStatuses(map);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [activeAccountId, membersLastFetched]);
 
   // ── Progress state ────────────────────────────────────────────────────────
   /** Phase 1: syncing groups from API | Phase 2: enriching member details */
@@ -271,7 +295,7 @@ function ZaloGroupMembersTab() {
       if (groupMenuRef.current && !groupMenuRef.current.contains(e.target as Node)) setShowGroupMenu(false);
     };
     document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
+  return () => document.removeEventListener('mousedown', handler);
   }, [showGroupMenu]);
 
   // ── Link scan state ───────────────────────────────────────────────────────
@@ -968,7 +992,7 @@ function ZaloGroupMembersTab() {
         setActiveTab('scan');
       }
     } catch {}
-    return () => window.removeEventListener('crm:openScanTab', handler);
+  return () => window.removeEventListener('crm:openScanTab', handler);
   }, []);
 
   // ── Filtered lists ────────────────────────────────────────────────────────
@@ -990,7 +1014,7 @@ function ZaloGroupMembersTab() {
     ts ? new Date(ts).toLocaleString(appLocale(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
 
   if (!activeAccountId) {
-    return (
+  return (
       <div className="flex-1 flex items-center justify-center">
         <EmptyState icon={GroupIcon} title={tr('Chưa chọn tài khoản')} desc={tr('Chọn tài khoản Zalo để xem thành viên nhóm')} />
       </div>
@@ -1040,8 +1064,8 @@ function ZaloGroupMembersTab() {
 
             {/* Header */}
             <div className="text-center pb-2 relative">
-              <h2 className="text-lg font-bold text-foreground">{tr('Quét thành viên nhóm ẩn')}</h2>
-              <p className="text-sm text-muted-foreground mt-1">{tr('Tiếp cận hàng nghìn khách hàng tiềm năng từ các nhóm Zalo chất lượng')}</p>
+              <h2 className="text-lg font-bold text-foreground">{tr('Kiểm tra & quét thành viên nhóm Zalo')}</h2>
+              <p className="text-sm text-muted-foreground mt-1">{tr('Tuân thủ quyền riêng tư của Zalo — phân biệt rõ Đầy đủ / Thiếu dữ liệu / Giới hạn quyền / Lỗi')}</p>
             </div>
 
             {/* Send the Zalo cookie to the Zago Care server only when turned on (off by default; turning it on must go through the consent dialog) */}
@@ -1050,10 +1074,10 @@ function ZaloGroupMembersTab() {
             {/* Feature cards */}
             <div className="grid grid-cols-2 gap-3">
               {[
-                { icon: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-purple-400"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>, title: tr('Nhóm ẩn thành viên'), desc: tr('Bạn đã tham gia nhưng admin ẩn danh sách - quét vẫn lấy được hết') },
-                { icon: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-blue-400"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>, title: tr('Nhóm chờ duyệt'), desc: tr('Chưa được duyệt vào nhóm vẫn quét được thành viên - không cần chờ admin phê duyệt') },
-                { icon: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-green-400"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>, title: tr('Nhanh chóng'), desc: tr('1000+ thành viên chỉ trong vài giây') },
-                { icon: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-yellow-400"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>, title: tr('Kết quả chi tiết'), desc: tr('Tên, ảnh đại diện, UID - thêm vào chiến dịch kết bạn, nhắn tin, mời vào nhóm ngay') },
+                { icon: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-purple-400"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>, title: tr('Tôn trọng quyền riêng tư Zalo'), desc: tr('Nếu quản trị viên bật ẩn danh sách (lockViewMember), app báo rõ Giới hạn quyền — tuyệt đối không vượt quyền.') },
+                { icon: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-blue-400"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>, title: tr('Kiểm tra độ đầy đủ'), desc: tr('Tự động so sánh số thành viên lấy được với tổng số của nhóm để gắn nhãn Đầy đủ hoặc Thiếu dữ liệu.') },
+                { icon: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-green-400"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>, title: tr('Nhóm được phép xem'), desc: tr('Tài khoản đã tham gia hoặc là chủ/quản trị viên sẽ đọc được danh sách hợp lệ nhanh chóng.') },
+                { icon: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-yellow-400"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>, title: tr('Kết quả chi tiết'), desc: tr('Tên, ảnh đại diện, UID — thêm vào chiến dịch chăm sóc, kết bạn hoặc nhắn tin ngay.') },
               ].map((f, i) => (
                 <div key={i} className="bg-card border border-border rounded-xl p-3.5 flex gap-3">
                   <div className="w-9 h-9 rounded-lg bg-muted/50 flex items-center justify-center flex-shrink-0">{f.icon}</div>
@@ -1409,7 +1433,27 @@ function ZaloGroupMembersTab() {
                 size="xs"
               />
               <div className="flex-1 min-w-0">
-                <h3 className="text-sm font-semibold text-foreground truncate">{selectedGroup.display_name}</h3>
+                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                  <h3 className="text-sm font-semibold text-foreground truncate">{selectedGroup.display_name}</h3>
+                  {(() => {
+                    const st = rosterStatuses[selectedGroup.contact_id];
+                    if (!st?.status) return null;
+                    const cls =
+                      st.status === 'complete' ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/30'
+                        : st.status === 'partial' ? 'bg-amber-500/15 text-amber-500 border-amber-500/30'
+                        : st.status === 'restricted_permission' ? 'bg-orange-500/15 text-orange-500 border-orange-500/30'
+                        : 'bg-red-500/15 text-red-500 border-red-500/30';
+                    const counts = (st.expected_count || 0) > 0 ? ` (${st.synced_count || 0}/${st.expected_count})` : '';
+                    return (
+                      <span
+                        title={st.error_message || GROUP_ROSTER_STATUS_TOOLTIP[st.status]}
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-semibold shrink-0 ${cls}`}
+                      >
+                        {GROUP_ROSTER_STATUS_LABEL[st.status]}{counts}
+                      </span>
+                    );
+                  })()}
+                </div>
                 <p className="text-[11px] text-muted-foreground mt-0.5">
                   {members.length > 0
                     ? <>{trx('{{count}} thành viên', { count: members.length })}{membersLastFetched > 0 && <span className="ml-2 text-muted-foreground">· {formatTime(membersLastFetched)}</span>}</>
@@ -1906,7 +1950,7 @@ function ZaloGroupMembersTab() {
       {/* ── Share Group Modal ──────────────────────────────────────────── */}
       {showShareModal && shareGroupInfo && (() => {
         const acc = useAccountStore.getState().getActiveAccount();
-        return (
+  return (
           <ShareGroupModal
             groupId={shareGroupInfo.groupId}
             groupName={shareGroupInfo.groupName}
@@ -2353,7 +2397,7 @@ function TelegramGroupMembersTab({ channel }: { channel: 'telegram_user' | 'tele
           )}
           {visibleGroups.map(g => {
             const active = selectedId === g.contact_id;
-            return (
+  return (
               <button key={g.contact_id} onClick={() => selectGroup(g.contact_id)}
                 className={`w-full text-left px-2.5 py-2 rounded-xl flex items-center gap-2.5 transition-colors border
                   ${active ? 'bg-blue-500/15 border-blue-500/40' : 'border-transparent hover:bg-card/70'}`}>
@@ -2466,7 +2510,7 @@ function TelegramGroupMembersTab({ channel }: { channel: 'telegram_user' | 'tele
                     const selected = selectedMemberIds.has(member.id);
                     const name = [member.firstName, member.lastName].filter(Boolean).join(' ') || member.username || member.id;
                     const rl = roleLabel(member.role, channel);
-                    return (
+  return (
                       <button key={member.id} onClick={() => toggleMember(member.id)}
                         className={`w-full px-3 py-2.5 flex gap-3 items-center text-left rounded-xl border transition-colors select-none
                           ${selected ? 'bg-blue-500/15 border-blue-500/30' : 'border-transparent hover:bg-card/60'}`}>

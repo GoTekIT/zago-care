@@ -56,6 +56,17 @@ export function useGroupMemberSync({
 
     if (!result?.success) {
       console.warn('[useGroupMemberSync] scan failed:', result?.error || 'Unknown error');
+      try {
+        void (window as any).electronAPI?.zalo?.setGroupRosterStatus?.({
+          ownerZaloId: accountId,
+          groupId,
+          status: result?.status || (result?.code === 'MEMBERS_RESTRICTED' || result?.code === 'NOT_MEMBER' ? 'restricted_permission' : 'error'),
+          expectedCount: result?.expectedCount ?? 0,
+          syncedCount: 0,
+          errorCode: result?.code || 'ERROR',
+          errorMessage: result?.error || 'Unknown error',
+        });
+      } catch {}
       if (options.askConsent && result?.error) {
         useAppStore.getState().showNotification(tr('Không quét được thành viên: {{error}}', { error: result.error }), 'error');
       }
@@ -95,6 +106,17 @@ export function useGroupMemberSync({
       }),
     });
     if (isReadFailure(saved)) return 'failed';
+    try {
+      void (window as any).electronAPI?.zalo?.setGroupRosterStatus?.({
+        ownerZaloId: accountId,
+        groupId,
+        status: result.status || (result.complete ? 'complete' : 'partial'),
+        expectedCount: result.expectedCount ?? result.totalMembers ?? 0,
+        syncedCount: result.totalMembers ?? (result.members || []).length,
+        errorCode: '',
+        errorMessage: '',
+      });
+    } catch {}
     if (options.askConsent && result.complete === false) {
       useAppStore.getState().showNotification(
         tr('Zalo trả về {{count}} thành viên. Danh sách có thể chưa đầy đủ.', { count: result.totalMembers }), 'warning',

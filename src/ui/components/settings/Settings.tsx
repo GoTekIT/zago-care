@@ -33,6 +33,8 @@ import AutoLaunchSettings from './notifications/AutoLaunchSettings';
 import LarkAlertsSettings from './notifications/LarkAlertsSettings';
 import LogViewer from './logs/LogViewer';
 import OperationsSuitePanel from '@/components/operations/OperationsSuitePanel';
+import LocalBackupSection from './backup/LocalBackupSection';
+import MobileRemoteSettingsPanel from './mobile/MobileRemoteSettingsPanel';
 import { GoTekBrandBadge } from '@/components/common/branding/GoTekBrandBadge';
 import CloudSettings, { type CloudSection } from './cloud/CloudSettings';
 import CloudMediaSummary from './cloud/CloudMediaSummary';
@@ -322,14 +324,22 @@ export default function Settings() {
               onChangeFolder={handleChangeStorageFolder}
               onReset={handleResetStoragePath}
             />
-            <div className="px-6 pb-8 max-w-4xl">
+            <div className="px-6 pb-8 max-w-4xl space-y-4">
+              <LocalBackupSection />
               <OperationsSuitePanel defaultTab="storage" visibleTabs={['storage', 'health']} />
             </div>
           </div>
         )}
         {activeTab === 'chat' && <ChatSettings />}
         {activeTab === 'conversation' && <ConversationSettings />}
-        {activeTab === 'security' && <LockScreenSettings />}
+        {activeTab === 'security' && (
+          <div className="space-y-6">
+            <LockScreenSettings />
+            <div className="px-6 pb-8 max-w-4xl">
+              <MobileRemoteSettingsPanel />
+            </div>
+          </div>
+        )}
         {activeTab === 'logs' && <LogViewer />}
         {activeTab === 'proxy' && <ProxySettings />}
         {activeTab === 'employees' && <EmployeeSettings />}
