@@ -245,8 +245,33 @@ export default function MessageInput() {
     activeAccountId && activeThreadId ? s.groupInfoCache?.[activeAccountId]?.[activeThreadId] : undefined
   ));
 
-  // Channel capability for active thread
-  const storeContact = useChatStore(s => (s.contacts[activeAccountId || ''] || []).find(c => c.contact_id === activeThreadId));
+  // Channel capability for active thread — project only static/capability fields via useShallow
+  // so incoming/outgoing messages (last_message, last_message_time, unread_count) never re-render the 4,924-line composer.
+  const storeContact = useChatStore(useShallow(s => {
+    const c = (s.contacts[activeAccountId || ''] || []).find(item => item.contact_id === activeThreadId);
+    if (!c) return undefined;
+    return {
+      contact_id: c.contact_id,
+      owner_zalo_id: c.owner_zalo_id,
+      display_name: c.display_name,
+      alias: c.alias,
+      avatar_url: c.avatar_url,
+      phone: c.phone,
+      contact_type: c.contact_type,
+      channel: c.channel,
+      is_friend: c.is_friend,
+      is_cov_bot: c.is_cov_bot,
+      has_main_app: c.has_main_app,
+      telegram_peer_type: c.telegram_peer_type,
+      telegram_can_send: c.telegram_can_send,
+      telegram_send_reason: c.telegram_send_reason,
+      telegram_membership_state: c.telegram_membership_state,
+      telegram_join_action: c.telegram_join_action,
+      telegram_members_count: c.telegram_members_count,
+      is_forum: c.is_forum,
+      menu_button: c.menu_button,
+    };
+  }));
   // Comments section: a discussion group not joined yet is not in the conversation list → the contact is given by the comments section
   const targetContact = storeContact ?? (composerTarget?.contact as unknown as typeof storeContact);
   // The real channel (resolveChannel): Telegram / Facebook accounts send through the account's own channel, including old rows that say 'zalo' or a conversation
@@ -667,60 +692,53 @@ export default function MessageInput() {
   };
 
   // ── Inline sticker suggestions like Zalo ("hi", "ok", ":)", "cảm ơn"): Zalo's keyword table (copied into the app) shows
-  // them right away, then after a 1 s pause Zalo's suggestion API adds newer stickers (lib/chat/zalo/zaloStickers)
-  // Only for Zalo (plain text, no reply quote, no clipboard images)
+  // them right away (debounced 150ms + deduped so typing never triggers redundant re-renders), then after a 1s pause
+  // Zalo's suggestion API adds newer stickers (lib/chat/zalo/zaloStickers).
   useEffect(() => {
     if (inlineStickerTimerRef.current) clearTimeout(inlineStickerTimerRef.current);
+    const setSuggestionsIfChanged = (next: ReturnType<typeof mergeStickerSuggestions>) => {
+      setInlineStickerSuggestions((prev) => {
+        if (prev.length === 0 && next.length === 0) return prev;
+        if (prev.length === next.length && prev.every((item, i) => item.id === next[i]?.id)) return prev;
+        return next;
+      });
+    };
     const kw = text.trim().toLowerCase();
 
     // Only for Zalo channel — Telegram/Facebook don't have keyword sticker search
-    if (!isZalo(activeContact?.channel)) {
-      setInlineStickerSuggestions([]);
+    if (!isZalo(activeContact?.channel) || !kw || replyTo || clipboardImages.length > 0 || kw.startsWith('/') || kw.startsWith('@')) {
+      setSuggestionsIfChanged([]);
       return;
     }
 
-    // Clear suggestions when the text is empty
-    if (!kw) {
-      setInlineStickerSuggestions([]);
-      return;
-    }
-
-    // Don't suggest if user has reply quote or clipboard images (only plain text)
-    if (replyTo || clipboardImages.length > 0) {
-      setInlineStickerSuggestions([]);
-      return;
-    }
-
-    // Skip if starts with "/" (quick message trigger) or "@" (mention)
-    if (kw.startsWith('/') || kw.startsWith('@')) {
-      setInlineStickerSuggestions([]);
-      return;
-    }
-
-    // Every change looks again (the table is instant, the API answer is cached per keyword), so the bar always
-    // matches the text, also after the text went back to an earlier keyword
     let cancelled = false;
-    // Step 1: Zalo's keyword table, no network (the user's packs first)
-    const localPromise = zaloKeywordStickerSuggestions(kw, 20);
-    void localPromise.then((local) => { if (!cancelled) setInlineStickerSuggestions(local); });
+    let localPromise: ReturnType<typeof zaloKeywordStickerSuggestions> | null = null;
+    // Step 1: Debounce local keyword lookup by 150ms so fast typing doesn't trigger a 2nd composer re-render per keystroke
+    const localTimer = setTimeout(() => {
+      if (cancelled) return;
+      localPromise = zaloKeywordStickerSuggestions(kw, 20);
+      void localPromise.then((local) => { if (!cancelled) setSuggestionsIfChanged(local); });
+    }, 150);
 
     // Step 2: Zalo's suggestion API (asked once per keyword, cached in the DB) adds what the table does not have
     inlineStickerTimerRef.current = setTimeout(async () => {
       try {
         const account = getActiveAccount();
         const auth = account ? buildZaloAuth(account) : null;
-        const [local, remote] = await Promise.all([localPromise, zaloApiStickerSuggestions(kw, auth, 20)]);
-        if (!cancelled) setInlineStickerSuggestions(mergeStickerSuggestions(local, remote, 30));
+        const localP = localPromise ?? zaloKeywordStickerSuggestions(kw, 20);
+        const [local, remote] = await Promise.all([localP, zaloApiStickerSuggestions(kw, auth, 20)]);
+        if (!cancelled) setSuggestionsIfChanged(mergeStickerSuggestions(local, remote, 30));
       } catch {
         // Keep what the keyword table showed
       }
-    }, 1000); // 1 second debounce
+    }, 1000);
 
     return () => {
       cancelled = true;
+      clearTimeout(localTimer);
       if (inlineStickerTimerRef.current) clearTimeout(inlineStickerTimerRef.current);
     };
-  }, [text, activeAccountId, replyTo, clipboardImages.length]);
+  }, [text, activeAccountId, activeContact?.channel, replyTo, clipboardImages.length]);
 
   // Clear inline sticker suggestions when thread changes
   useEffect(() => {
@@ -1423,13 +1441,26 @@ export default function MessageInput() {
     });
   };
 
-  /** Update activeFmts based on the ranges that contain position pos */
+  /** Update activeFmts based on the ranges that contain position pos (no-op when set membership is unchanged) */
   const updateActiveFmtsAtPos = (pos: number, ranges: Array<{ start: number; len: number; st: string }>) => {
+    if (ranges.length === 0) {
+      setActiveFmts((prev) => (prev.size === 0 ? prev : new Set()));
+      return;
+    }
     const active = new Set<string>();
     for (const r of ranges) {
       if (pos >= r.start && pos <= r.start + r.len) active.add(r.st);
     }
-    setActiveFmts(active);
+    setActiveFmts((prev) => {
+      if (prev.size === active.size) {
+        let same = true;
+        for (const v of active) {
+          if (!prev.has(v)) { same = false; break; }
+        }
+        if (same) return prev;
+      }
+      return active;
+    });
   };
 
   /**

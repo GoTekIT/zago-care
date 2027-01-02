@@ -128,22 +128,21 @@ async function loadAliases(zaloId: string) {
       if (!account) return;
       const auth = { cookies: account.cookies, imei: account.imei, userAgent: account.user_agent, accountId: zaloId };
       const aliasItems = await fetchAllAliases(auth);
+      const aliasPatches = new Map<string, Partial<ContactItem>>();
       for (const item of aliasItems) {
         if (item.alias && item.userId) {
           const aliasKey = `${zaloId}__${item.userId}`;
           const unchanged = aliasMap.get(aliasKey) === item.alias;
           aliasMap.set(aliasKey, item.alias);
-          // Push the alias into chatStore (its own alias field, does NOT overwrite display_name)
-          useChatStore.getState().updateContact(zaloId, {
-            contact_id: item.userId,
-            alias: item.alias,
-          });
-          // Save to the DB so it survives restarts, only when the alias changes: each save emits db:contactAliasChanged (the Boss relays
-          // it to every employee of the account), so previously each connection = one event for EVERY alias. Employees do not save.
+          aliasPatches.set(item.userId, { alias: item.alias });
+          // Save to the DB so it survives restarts, only when the alias changes
           if (!unchanged && !isEmployeeMode()) {
             DataAccessor.setContactAlias({ zaloId, contactId: item.userId, alias: item.alias }).catch(() => {});
           }
         }
+      }
+      if (aliasPatches.size > 0) {
+        useChatStore.getState().applyContactProfiles(zaloId, aliasPatches);
       }
     } catch {}
   })();
@@ -1427,23 +1426,28 @@ export function useZaloEvents() {
       const dName: string = (message.data as any)?.dName || '';
       if (isGroup && uidFrom && dName && dName !== uidFrom) {
         const appState = useAppStore.getState();
-        const contact = (useChatStore.getState().contacts[zaloId] || []).find(item => item.contact_id === threadId);
         const cached = appState.groupInfoCache?.[zaloId]?.[threadId];
-        const members = [...(cached?.members || [])];
-        const index = members.findIndex(member => String(member.userId) === uidFrom);
-        const nextMember = { ...(index >= 0 ? members[index] : { userId: uidFrom, avatar: '', role: 0 }), displayName: dName };
-        if (index >= 0) members[index] = nextMember;
-        else members.push(nextMember);
-        appState.setGroupInfo(zaloId, threadId, {
-          ...(cached || {
-            groupId: threadId,
-            name: contact?.display_name || threadId,
-            avatar: contact?.avatar_url || '',
-            memberCount: members.length,
-          }),
-          members,
-          fetchedAt: Date.now(),
-        });
+        const existingMember = cached?.members?.find(member => String(member.userId) === uidFrom);
+        // Skip cloning & mutating groupInfoCache if this member's displayName is already cached
+        // (avoids defeating MessageRowItem memoization for every bubble on every incoming group message!)
+        if (!cached || !existingMember || existingMember.displayName !== dName) {
+          const contact = (useChatStore.getState().contacts[zaloId] || []).find(item => item.contact_id === threadId);
+          const members = [...(cached?.members || [])];
+          const index = members.findIndex(member => String(member.userId) === uidFrom);
+          const nextMember = { ...(index >= 0 ? members[index] : { userId: uidFrom, avatar: '', role: 0 }), displayName: dName };
+          if (index >= 0) members[index] = nextMember;
+          else members.push(nextMember);
+          appState.setGroupInfo(zaloId, threadId, {
+            ...(cached || {
+              groupId: threadId,
+              name: contact?.display_name || threadId,
+              avatar: contact?.avatar_url || '',
+              memberCount: members.length,
+            }),
+            members,
+            fetchedAt: Date.now(),
+          });
+        }
       }
       const alias = aliasMap.get(`${zaloId}__${threadId}`);
       // display_name = the real name from Zalo (alias not used). The alias is saved in its own field.
@@ -2312,15 +2316,20 @@ export function useZaloEvents() {
       if (!zaloId || !groupId || !memberId || !avatar) return;
       const appState = useAppStore.getState();
       const cached = appState.groupInfoCache?.[zaloId]?.[groupId];
+      const existingIdx = cached?.members?.findIndex(member => String(member.userId) === String(memberId)) ?? -1;
+      const existingMember = existingIdx >= 0 ? cached!.members[existingIdx] : undefined;
+      const nextDisplayName = displayName || existingMember?.displayName || String(memberId);
+      if (cached && existingMember && existingMember.avatar === avatar && existingMember.displayName === nextDisplayName) {
+        return;
+      }
       const contact = (useChatStore.getState().contacts[zaloId] || []).find(item => String(item.contact_id) === String(groupId));
       const members = [...(cached?.members || [])];
-      const index = members.findIndex(member => String(member.userId) === String(memberId));
       const nextMember = {
-        ...(index >= 0 ? members[index] : { userId: String(memberId), role: 0 }),
-        displayName: displayName || members[index]?.displayName || String(memberId),
+        ...(existingMember || { userId: String(memberId), role: 0 }),
+        displayName: nextDisplayName,
         avatar,
       };
-      if (index >= 0) members[index] = nextMember;
+      if (existingIdx >= 0) members[existingIdx] = nextMember;
       else members.push(nextMember);
       appState.setGroupInfo(zaloId, groupId, {
         ...(cached || {
@@ -2331,7 +2340,6 @@ export function useZaloEvents() {
         memberCount: Math.max(Number(cached?.memberCount || 0), members.length),
         fetchedAt: Date.now(),
       });
-      console.log('[TG_MEMBER_AVATAR_APPLIED]', { zaloId, groupId, memberId, displayName: nextMember.displayName });
     });
 
     // ─── Group events (member join/leave etc.) ────────────────────────────

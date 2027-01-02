@@ -25,25 +25,72 @@ function isEmployee(): boolean {
   }
 }
 
-// ── Cache for library items (30 minutes) ──────────────────────────────
+// ── Cache for library items (30 minutes, LRU capped at 100) ───────────
 const CACHE_TTL_LIBRARY = 30 * 60 * 1000;
 const libraryCache = new Map<string, { data: any; ts: number }>();
 
 function getCachedLibrary(key: string): any | null {
   const entry = libraryCache.get(key);
-  if (entry && Date.now() - entry.ts < CACHE_TTL_LIBRARY) return entry.data;
+  if (entry && Date.now() - entry.ts < CACHE_TTL_LIBRARY) {
+    libraryCache.delete(key);
+    libraryCache.set(key, entry);
+    return entry.data;
+  }
   libraryCache.delete(key);
   return null;
 }
 /** Only successful results are cached: a network error must not turn into an "thư viện trống" (empty library) for 30 minutes. */
 function setCachedLibrary(key: string, data: any): void {
   if (!data || data.success === false) return;
+  libraryCache.delete(key);
   libraryCache.set(key, { data, ts: Date.now() });
-  if (libraryCache.size > 100) { // prune sau 100 entries
+  if (libraryCache.size > 100) {
     const now = Date.now();
     for (const [k, v] of libraryCache) {
       if (now - v.ts > CACHE_TTL_LIBRARY) libraryCache.delete(k);
     }
+    while (libraryCache.size > 100) {
+      const oldest = libraryCache.keys().next().value;
+      if (oldest === undefined) break;
+      libraryCache.delete(oldest);
+    }
+  }
+}
+
+// ── In-flight deduplication + short TTL metadata cache (eliminates simultaneous duplicate IPC/REST calls on thread/account switch) ──
+const META_CACHE_TTL_MS = 3_000;
+const metaInFlight = new Map<string, Promise<any>>();
+const metaCache = new Map<string, { data: any; ts: number }>();
+
+function dedupeMetaRead<T>(key: string, fetcher: () => Promise<T>, ttlMs = META_CACHE_TTL_MS): Promise<T> {
+  const now = Date.now();
+  const cached = metaCache.get(key);
+  if (cached && now - cached.ts < ttlMs) {
+    return Promise.resolve(cached.data as T);
+  }
+  const pending = metaInFlight.get(key);
+  if (pending) return pending as Promise<T>;
+  const promise = fetcher()
+    .then((res) => {
+      if (res && (res as any).success !== false) {
+        metaCache.set(key, { data: res, ts: Date.now() });
+        if (metaCache.size > 200) {
+          const oldest = metaCache.keys().next().value;
+          if (oldest !== undefined) metaCache.delete(oldest);
+        }
+      }
+      return res;
+    })
+    .finally(() => {
+      metaInFlight.delete(key);
+    });
+  metaInFlight.set(key, promise);
+  return promise;
+}
+
+function invalidateMetaCacheByPrefix(prefix: string): void {
+  for (const key of metaCache.keys()) {
+    if (key.startsWith(prefix)) metaCache.delete(key);
   }
 }
 /** Clears the library cache to force a reload (called after upload/delete) */
@@ -393,18 +440,23 @@ export class DataAccessor {
     return window.electronAPI.db.getMessageById(params);
   }
 
-  /** Batch lookup: gets many messages by IDs in 1 IPC call */
+  /** Batch lookup: gets many messages by IDs in 1 IPC call (bounded parallel in employee mode) */
   static async getMessagesByIds(params: { zaloId: string; msgIds: string[] }) {
     if (isEmployee()) {
-      // Employee mode: fallback to individual lookups (no batch REST endpoint)
       const results: any[] = [];
       let failed: any = null;
-      for (const msgId of params.msgIds) {
-        const res: any = await this.getMessageById({ zaloId: params.zaloId, msgId });
-        if (isReadFailure(res)) failed = res;
-        else if (res?.message) results.push(res.message);
+      const ids = params.msgIds;
+      const CONCURRENCY = 5;
+      for (let i = 0; i < ids.length; i += CONCURRENCY) {
+        const chunk = ids.slice(i, i + CONCURRENCY);
+        const responses = await Promise.all(
+          chunk.map((msgId) => this.getMessageById({ zaloId: params.zaloId, msgId })),
+        );
+        for (const res of responses as any[]) {
+          if (isReadFailure(res)) failed = res;
+          else if (res?.message) results.push(res.message);
+        }
       }
-      // If a lookup fails → reports the error but still returns the messages that were found
       if (failed) return { success: false, error: readFailureMessage(failed), code: failed.code as string | undefined, messages: results };
       return { success: true, messages: results };
     }
@@ -598,12 +650,15 @@ export class DataAccessor {
   // ═════════════════════════════════════════════════════════════════
 
   static async getGroupMembers(params: { zaloId: string; groupId: string; includePhones?: boolean }) {
-    if (isEmployee()) {
-      const res = await rest().get('/api/query/groups/members', params);
-      if (!res.success) return { ...restFail(res), members: [] as any[], includesPhones: false };
-      return { success: true, members: restItems(res), includesPhones: res.data?.includesPhones === true };
-    }
-    return window.electronAPI.db.getGroupMembers(params);
+    const key = `groupMembers:${isEmployee() ? 'e' : 'b'}:${params.zaloId}:${params.groupId}:${params.includePhones ? 1 : 0}`;
+    return dedupeMetaRead(key, async () => {
+      if (isEmployee()) {
+        const res = await rest().get('/api/query/groups/members', params);
+        if (!res.success) return { ...restFail(res), members: [] as any[], includesPhones: false };
+        return { success: true, members: restItems(res), includesPhones: res.data?.includesPhones === true };
+      }
+      return window.electronAPI.db.getGroupMembers(params);
+    });
   }
 
   static async saveZaloGroupContacts(params: Parameters<Window['electronAPI']['db']['saveZaloGroupContacts']>[0]) {
@@ -739,15 +794,20 @@ export class DataAccessor {
   // ═════════════════════════════════════════════════════════════════
 
   static async getLocalLabels(params: { zaloId?: string } = {}) {
-    if (isEmployee()) {
-      const res = await rest().get('/api/query/labels', params);
-      if (!res.success) return { ...restFail(res), labels: [] as any[] };
-      return { success: true, labels: restItems(res) };
-    }
-    return window.electronAPI.db.getLocalLabels(params);
+    const key = `localLabels:${isEmployee() ? 'e' : 'b'}:${params.zaloId || ''}`;
+    return dedupeMetaRead(key, async () => {
+      if (isEmployee()) {
+        const res = await rest().get('/api/query/labels', params);
+        if (!res.success) return { ...restFail(res), labels: [] as any[] };
+        return { success: true, labels: restItems(res) };
+      }
+      return window.electronAPI.db.getLocalLabels(params);
+    });
   }
 
   static async upsertLocalLabel(params: { label: any }) {
+    invalidateMetaCacheByPrefix('localLabels:');
+    invalidateMetaCacheByPrefix('threadLocalLabels:');
     if (isEmployee()) {
       return restWriteResult(await rest().post('/api/command/labels', params));
     }
@@ -755,6 +815,8 @@ export class DataAccessor {
   }
 
   static async deleteLocalLabel(params: { id: number }) {
+    invalidateMetaCacheByPrefix('localLabels:');
+    invalidateMetaCacheByPrefix('threadLocalLabels:');
     if (isEmployee()) {
       return restWriteResult(await rest().delete(`/api/command/labels/${params.id}`));
     }
@@ -771,6 +833,7 @@ export class DataAccessor {
   }
 
   static async assignLocalLabelToThread(params: { zaloId: string; labelId: number; threadId: string }) {
+    invalidateMetaCacheByPrefix('threadLocalLabels:');
     if (isEmployee()) {
       return restWriteResult(await rest().post('/api/command/label-threads', params));
     }
@@ -779,6 +842,7 @@ export class DataAccessor {
 
   /** Assigns many labels to many threads in one go: uses a transaction, much faster than thousands of single calls */
   static async bulkAssignLocalLabelToThread(params: { zaloId: string; labelIds: number[]; threadIds: string[] }) {
+    invalidateMetaCacheByPrefix('threadLocalLabels:');
     if (isEmployee()) {
       return restWriteResult(await rest().post('/api/command/label-threads/bulk', params));
     }
@@ -786,6 +850,7 @@ export class DataAccessor {
   }
 
   static async removeLocalLabelFromThread(params: { zaloId: string; labelId: number; threadId: string }) {
+    invalidateMetaCacheByPrefix('threadLocalLabels:');
     if (isEmployee()) {
       return restWriteResult(await rest().delete(`/api/command/label-threads?zaloId=${encodeURIComponent(params.zaloId)}&labelId=${encodeURIComponent(String(params.labelId))}&threadId=${encodeURIComponent(params.threadId)}`));
     }
@@ -884,16 +949,20 @@ export class DataAccessor {
   // ═════════════════════════════════════════════════════════════════
 
   static async getLocalPinnedConversations(params: { zaloId: string }) {
-    if (isEmployee()) {
-      const res = await rest().get('/api/query/pinned-conversations', params);
-      // Error → the caller keeps the current pin set (before, it was replaced with an empty set)
-      if (!res.success) return { ...restFail(res), threadIds: [] as string[] };
-      return { success: true, threadIds: restItems(res) };
-    }
-    return window.electronAPI.db.getLocalPinnedConversations(params);
+    const key = `localPins:${isEmployee() ? 'e' : 'b'}:${params.zaloId}`;
+    return dedupeMetaRead(key, async () => {
+      if (isEmployee()) {
+        const res = await rest().get('/api/query/pinned-conversations', params);
+        // Error → the caller keeps the current pin set (before, it was replaced with an empty set)
+        if (!res.success) return { ...restFail(res), threadIds: [] as string[] };
+        return { success: true, threadIds: restItems(res) };
+      }
+      return window.electronAPI.db.getLocalPinnedConversations(params);
+    });
   }
 
   static async setLocalPinnedConversation(params: { zaloId: string; threadId: string; isPinned: boolean }) {
+    invalidateMetaCacheByPrefix('localPins:');
     if (isEmployee()) {
       return restWriteResult(await rest().post('/api/command/pinned-conversations', params));
     }
@@ -1591,15 +1660,20 @@ export class DataAccessor {
   }
 
   static async getThreadLocalLabels(params: { zaloId: string; threadId: string }) {
-    if (isEmployee()) {
-      const res = await rest().get('/api/query/label-threads/thread', params);
-      if (!res.success) return { ...restFail(res), labels: [] as any[] };
-      return { success: true, labels: restItems(res) };
-    }
-    return window.electronAPI.db.getThreadLocalLabels(params);
+    const key = `threadLocalLabels:${isEmployee() ? 'e' : 'b'}:${params.zaloId}:${params.threadId}`;
+    return dedupeMetaRead(key, async () => {
+      if (isEmployee()) {
+        const res = await rest().get('/api/query/label-threads/thread', params);
+        if (!res.success) return { ...restFail(res), labels: [] as any[] };
+        return { success: true, labels: restItems(res) };
+      }
+      return window.electronAPI.db.getThreadLocalLabels(params);
+    });
   }
 
   static async setLocalLabelActive(params: { id: number; isActive: number }) {
+    invalidateMetaCacheByPrefix('localLabels:');
+    invalidateMetaCacheByPrefix('threadLocalLabels:');
     if (isEmployee()) {
       return restWriteResult(await rest().patch(`/api/command/labels/${params.id}/active`, params));
     }
@@ -1607,6 +1681,7 @@ export class DataAccessor {
   }
 
   static async setLocalLabelOrder(params: { id: number; order: number }) {
+    invalidateMetaCacheByPrefix('localLabels:');
     if (isEmployee()) {
       return restWriteResult(await rest().patch(`/api/command/labels/${params.id}/order`, params));
     }

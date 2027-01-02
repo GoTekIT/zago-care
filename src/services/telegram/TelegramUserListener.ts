@@ -457,6 +457,9 @@ function getTelegramPeerType(entity: any): TelegramPeerType {
   return 'user';
 }
 
+const peerCacheFingerprints = new Map<string, string>();
+const MAX_PEER_CACHE_FINGERPRINTS = 4000;
+
 /** Persist every resolved MTProto peer independently from the conversation
  * list. This retains access_hash for valid InputPeer construction without
  * creating phantom contacts for group participants. */
@@ -465,13 +468,24 @@ function cacheTelegramPeer(accountId: string, peerId: string, entity: any): void
   if (!db || !peerId || !entity) return;
   const displayName = entity?.title || [entity?.firstName, entity?.lastName].filter(Boolean).join(' ') || entity?.username || '';
   const peerType = getTelegramPeerType(entity);
+  const accessHash = entity?.accessHash != null ? String(entity.accessHash) : '';
+  const username = entity?.username || '';
+  const phone = entity?.phone || '';
+  const cacheKey = `${accountId}:${peerId}`;
+  const fp = `${peerType}\0${accessHash}\0${username}\0${displayName}\0${phone}`;
+  if (peerCacheFingerprints.get(cacheKey) === fp) return;
+  if (peerCacheFingerprints.size >= MAX_PEER_CACHE_FINGERPRINTS) {
+    const oldest = peerCacheFingerprints.keys().next().value;
+    if (oldest !== undefined) peerCacheFingerprints.delete(oldest);
+  }
+  peerCacheFingerprints.set(cacheKey, fp);
   db.upsertTelegramPeer(accountId, {
     peerId,
     peerType,
-    accessHash: entity?.accessHash != null ? String(entity.accessHash) : '',
-    username: entity?.username || '',
+    accessHash,
+    username,
     displayName,
-    phone: entity?.phone || '',
+    phone,
   });
   // A Channel carrying forum=true is authoritative and must immediately heal
   // the denormalized contact flag used by the renderer conversation list.
@@ -562,7 +576,8 @@ function persistTelegramDialogState(
   }
   const existing = db.queryOne<any>(
     `SELECT telegram_folder_id, is_muted, mute_until, telegram_membership_state, is_in_others, unread_count, telegram_can_send,
-            peer_read_max_id, last_message_time, has_main_app
+            peer_read_max_id, last_message_time, has_main_app, display_name, telegram_peer_type, telegram_members_count,
+            read_inbox_max_id, is_cov_bot, telegram_join_action, telegram_send_reason
      FROM contacts WHERE owner_zalo_id = ? AND contact_id = ?`,
     [accountId, chatId],
   );
@@ -627,44 +642,55 @@ function persistTelegramDialogState(
     || String(existing.telegram_membership_state || '') !== membership.state
     || Number(existing.is_in_others || 0) !== isInOthers
     || Number(existing.telegram_can_send ?? 1) !== (capability.canSend ? 1 : 0);
-  db.run(
-    `INSERT INTO contacts
-       (owner_zalo_id, contact_id, display_name, avatar_url, is_friend, contact_type, unread_count, channel,
-        is_muted, mute_until, telegram_folder_id, telegram_archived, telegram_can_send,
-        telegram_send_reason, telegram_peer_type, telegram_members_count, telegram_online_count, telegram_state_updated_at,
-        telegram_membership_state, telegram_join_action, is_in_others, is_cov_bot, last_message, last_message_time, has_main_app,
-        read_inbox_max_id)
-     VALUES (?, ?, ?, '', 0, ?, ?, 'telegram_user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(owner_zalo_id, contact_id) DO UPDATE SET
-       has_main_app = CASE WHEN excluded.has_main_app IS NOT NULL THEN excluded.has_main_app ELSE contacts.has_main_app END,
-       -- Only a newer top message moves the row; one without a preview (unsupported service message) keeps the old text
-       last_message = CASE WHEN excluded.last_message_time > COALESCE(contacts.last_message_time, 0) AND excluded.last_message != ''
-         THEN excluded.last_message ELSE contacts.last_message END,
-       last_message_time = CASE WHEN excluded.last_message_time > COALESCE(contacts.last_message_time, 0)
-         THEN excluded.last_message_time ELSE contacts.last_message_time END,
-       display_name = CASE WHEN contacts.display_name = '' THEN excluded.display_name ELSE contacts.display_name END,
-       contact_type = excluded.contact_type, channel = 'telegram_user',
-       unread_count = CASE WHEN ? = 1 THEN excluded.unread_count ELSE contacts.unread_count END,
-       read_inbox_max_id = CASE WHEN ? = 1 THEN excluded.read_inbox_max_id ELSE contacts.read_inbox_max_id END,
-       is_muted = excluded.is_muted, mute_until = excluded.mute_until,
-       telegram_folder_id = excluded.telegram_folder_id, telegram_archived = excluded.telegram_archived,
-       telegram_can_send = excluded.telegram_can_send, telegram_send_reason = excluded.telegram_send_reason,
-       telegram_peer_type = excluded.telegram_peer_type,
-       telegram_members_count = CASE WHEN excluded.telegram_members_count > 0 THEN excluded.telegram_members_count ELSE contacts.telegram_members_count END,
-       telegram_online_count = excluded.telegram_online_count,
-       telegram_state_updated_at = excluded.telegram_state_updated_at,
-       telegram_membership_state = excluded.telegram_membership_state,
-       telegram_join_action = excluded.telegram_join_action,
-       is_in_others = excluded.is_in_others,
-       is_cov_bot = CASE WHEN excluded.is_cov_bot = 1 THEN 1 ELSE contacts.is_cov_bot END`,
-    [accountId, chatId, displayName, contactType, dialogUnreadCount ?? 0, foreverMuted ? 1 : 0, muteUntilMs,
-      folderId, folderId === 1 ? 1 : 0, capability.canSend ? 1 : 0, capability.reason,
-      peerType, membersCount, onlineCount, Date.now(), membership.state, membership.action,
-      isInOthers, isBot, top?.preview ?? '', top?.timestamp ?? 0, hasMainApp, listingCurrent ? readInboxMaxId : 0,
-      // ON CONFLICT: replace the stored unread count (and its read mark) only with values from a current listing. A dialog object
-      // without the mark (0) keeps the stored one: Telegram's mark never goes back, so 0 there only means "not sent"
-      dialogUnreadCount !== null ? 1 : 0, listingCurrent && readInboxMaxId > 0 ? 1 : 0],
-  );
+  // Skip redundant idle SQLite writes when dialog state and metadata are completely unchanged
+  const needsDbWrite = changed
+    || (existing.display_name === '' && displayName !== '')
+    || String(existing.telegram_peer_type || '') !== peerType
+    || (membersCount > 0 && Number(existing.telegram_members_count || 0) !== membersCount)
+    || (listingCurrent && readInboxMaxId > 0 && Number(existing.read_inbox_max_id || 0) !== readInboxMaxId)
+    || (isBot === 1 && Number(existing.is_cov_bot || 0) !== 1)
+    || String(existing.telegram_join_action || '') !== membership.action
+    || String(existing.telegram_send_reason || '') !== capability.reason;
+  if (needsDbWrite) {
+    db.run(
+      `INSERT INTO contacts
+         (owner_zalo_id, contact_id, display_name, avatar_url, is_friend, contact_type, unread_count, channel,
+          is_muted, mute_until, telegram_folder_id, telegram_archived, telegram_can_send,
+          telegram_send_reason, telegram_peer_type, telegram_members_count, telegram_online_count, telegram_state_updated_at,
+          telegram_membership_state, telegram_join_action, is_in_others, is_cov_bot, last_message, last_message_time, has_main_app,
+          read_inbox_max_id)
+       VALUES (?, ?, ?, '', 0, ?, ?, 'telegram_user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(owner_zalo_id, contact_id) DO UPDATE SET
+         has_main_app = CASE WHEN excluded.has_main_app IS NOT NULL THEN excluded.has_main_app ELSE contacts.has_main_app END,
+         -- Only a newer top message moves the row; one without a preview (unsupported service message) keeps the old text
+         last_message = CASE WHEN excluded.last_message_time > COALESCE(contacts.last_message_time, 0) AND excluded.last_message != ''
+           THEN excluded.last_message ELSE contacts.last_message END,
+         last_message_time = CASE WHEN excluded.last_message_time > COALESCE(contacts.last_message_time, 0)
+           THEN excluded.last_message_time ELSE contacts.last_message_time END,
+         display_name = CASE WHEN contacts.display_name = '' THEN excluded.display_name ELSE contacts.display_name END,
+         contact_type = excluded.contact_type, channel = 'telegram_user',
+         unread_count = CASE WHEN ? = 1 THEN excluded.unread_count ELSE contacts.unread_count END,
+         read_inbox_max_id = CASE WHEN ? = 1 THEN excluded.read_inbox_max_id ELSE contacts.read_inbox_max_id END,
+         is_muted = excluded.is_muted, mute_until = excluded.mute_until,
+         telegram_folder_id = excluded.telegram_folder_id, telegram_archived = excluded.telegram_archived,
+         telegram_can_send = excluded.telegram_can_send, telegram_send_reason = excluded.telegram_send_reason,
+         telegram_peer_type = excluded.telegram_peer_type,
+         telegram_members_count = CASE WHEN excluded.telegram_members_count > 0 THEN excluded.telegram_members_count ELSE contacts.telegram_members_count END,
+         telegram_online_count = excluded.telegram_online_count,
+         telegram_state_updated_at = excluded.telegram_state_updated_at,
+         telegram_membership_state = excluded.telegram_membership_state,
+         telegram_join_action = excluded.telegram_join_action,
+         is_in_others = excluded.is_in_others,
+         is_cov_bot = CASE WHEN excluded.is_cov_bot = 1 THEN 1 ELSE contacts.is_cov_bot END`,
+      [accountId, chatId, displayName, contactType, dialogUnreadCount ?? 0, foreverMuted ? 1 : 0, muteUntilMs,
+        folderId, folderId === 1 ? 1 : 0, capability.canSend ? 1 : 0, capability.reason,
+        peerType, membersCount, onlineCount, Date.now(), membership.state, membership.action,
+        isInOthers, isBot, top?.preview ?? '', top?.timestamp ?? 0, hasMainApp, listingCurrent ? readInboxMaxId : 0,
+        // ON CONFLICT: replace the stored unread count (and its read mark) only with values from a current listing. A dialog object
+        // without the mark (0) keeps the stored one: Telegram's mark never goes back, so 0 there only means "not sent"
+        dialogUnreadCount !== null ? 1 : 0, listingCurrent && readInboxMaxId > 0 ? 1 : 0],
+    );
+  }
   if (readOutboxMaxId > (Number(existing?.peer_read_max_id) || 0)) {
     recordPeerReceipt(accountId, chatId, {
       readMaxId: readOutboxMaxId,
@@ -13607,6 +13633,7 @@ async function hydrateGroupCollageMembers(
     roles.set(memberId, Number(row.role || 0));
     if (hasExistingLocalAvatarFile(row.avatar)) {
       validCachedAvatars.set(memberId, String(row.avatar));
+      if (validCachedAvatars.size >= 2) return;
     } else {
       const reusable = findReusableLocalMemberAvatar(db, accountId, memberId);
       if (reusable) {
@@ -13622,6 +13649,7 @@ async function hydrateGroupCollageMembers(
           zaloId: accountId, groupId: chatId, memberId,
           displayName: row.display_name || memberId, avatar: reusable,
         });
+        if (validCachedAvatars.size >= 2) return;
       }
     }
   }
@@ -14060,46 +14088,54 @@ export async function getForumTopicMessages(accountId: string, chatId: string, r
     const db = DatabaseService.getInstance();
     if (db) {
       let scheduledMediaDownloads = 0;
-      for (let index = 0; index < mappedMessages.length; index++) {
-        const message = mappedMessages[index];
-        const existingMessage = db.queryOne<any>(
-          `SELECT local_paths FROM messages
-           WHERE msg_id = ? AND owner_zalo_id = ? AND thread_id = ? AND channel = 'telegram_user'`,
-          [message.id, accountId, chatId],
-        );
-        // Repair rows that history/difference inserted earlier with an
-        // incomplete reply header and therefore the wrong topic_id.
-        db.run(`
-          UPDATE messages SET topic_id = ?, reply_to_id = ?, quote_data = COALESCE(quote_data, ?)
-          WHERE msg_id = ? AND owner_zalo_id = ? AND thread_id = ? AND channel = 'telegram_user'
-        `, [rootMessageId, message.replyToId || null, message.quoteData || null, message.id, accountId, chatId]);
-        db.run(`
-          INSERT OR IGNORE INTO messages
-            (msg_id, owner_zalo_id, thread_id, thread_type, sender_id, content, msg_type, timestamp, is_sent, attachments, status, channel, reply_to_id, quote_data, topic_id)
-          VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 'received', 'telegram_user', ?, ?, ?)
-        `, [
-          message.id, accountId, chatId, message.senderId,
-          message.text || '', message.msgType,
-          Number(message.date || 0) * 1000, message.isOut ? 1 : 0,
-          JSON.stringify(message.attachments || []),
-          message.replyToId || null, message.quoteData || null, message.topicRootMessageId,
-        ]);
-        const rawMessage = messages[index];
-        let hasLocalMedia = false;
-        try {
-          const localPaths = typeof existingMessage?.local_paths === 'string'
-            ? JSON.parse(existingMessage.local_paths || '{}')
-            : existingMessage?.local_paths || {};
-          hasLocalMedia = Object.values(localPaths).some(Boolean);
-          message.localPaths = localPaths;
-        } catch {}
-        // Hydrate only the newest visible media and never redownload rows that
-        // already have a local file. Queuing every historical attachment from
-        // several rapidly-clicked topics opened many exported DC senders.
-        if (rawMessage?.media && !hasLocalMedia && scheduledMediaDownloads < 12) {
-          scheduledMediaDownloads++;
-          downloadMediaForMessage(accountId, conn.client, rawMessage, message.id, message.msgType, chatId).catch(() => {});
+      const toDownload: Array<{ rawMessage: any; msgId: string; msgType: string }> = [];
+      const persistRows = () => {
+        for (let index = 0; index < mappedMessages.length; index++) {
+          const message = mappedMessages[index];
+          const existingMessage = db.queryOne<any>(
+            `SELECT local_paths FROM messages
+             WHERE msg_id = ? AND owner_zalo_id = ? AND thread_id = ? AND channel = 'telegram_user'`,
+            [message.id, accountId, chatId],
+          );
+          // Repair rows that history/difference inserted earlier with an
+          // incomplete reply header and therefore the wrong topic_id.
+          db.run(`
+            UPDATE messages SET topic_id = ?, reply_to_id = ?, quote_data = COALESCE(quote_data, ?)
+            WHERE msg_id = ? AND owner_zalo_id = ? AND thread_id = ? AND channel = 'telegram_user'
+          `, [rootMessageId, message.replyToId || null, message.quoteData || null, message.id, accountId, chatId]);
+          db.run(`
+            INSERT OR IGNORE INTO messages
+              (msg_id, owner_zalo_id, thread_id, thread_type, sender_id, content, msg_type, timestamp, is_sent, attachments, status, channel, reply_to_id, quote_data, topic_id)
+            VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 'received', 'telegram_user', ?, ?, ?)
+          `, [
+            message.id, accountId, chatId, message.senderId,
+            message.text || '', message.msgType,
+            Number(message.date || 0) * 1000, message.isOut ? 1 : 0,
+            JSON.stringify(message.attachments || []),
+            message.replyToId || null, message.quoteData || null, message.topicRootMessageId,
+          ]);
+          const rawMessage = messages[index];
+          let hasLocalMedia = false;
+          try {
+            const localPaths = typeof existingMessage?.local_paths === 'string'
+              ? JSON.parse(existingMessage.local_paths || '{}')
+              : existingMessage?.local_paths || {};
+            hasLocalMedia = Object.values(localPaths).some(Boolean);
+            message.localPaths = localPaths;
+          } catch {}
+          if (rawMessage?.media && !hasLocalMedia && scheduledMediaDownloads < 12) {
+            scheduledMediaDownloads++;
+            toDownload.push({ rawMessage, msgId: message.id, msgType: message.msgType });
+          }
         }
+      };
+      if (mappedMessages.length > 1 && typeof db.transaction === 'function') {
+        db.transaction(persistRows);
+      } else {
+        persistRows();
+      }
+      for (const item of toDownload) {
+        downloadMediaForMessage(accountId, conn.client, item.rawMessage, item.msgId, item.msgType, chatId).catch(() => {});
       }
     }
 

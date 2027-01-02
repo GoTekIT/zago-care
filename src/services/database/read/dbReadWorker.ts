@@ -33,9 +33,13 @@ if (port) {
         const stmtCache = new Map<string, any>();
         const prepareCached = (sql: string) => {
             let stmt = stmtCache.get(sql);
-            if (stmt) return stmt;
+            if (stmt) {
+                stmtCache.delete(sql);
+                stmtCache.set(sql, stmt);
+                return stmt;
+            }
             stmt = db.prepare(sql);
-            if (stmtCache.size >= 100) {
+            if (stmtCache.size >= 150) {
                 const oldest = stmtCache.keys().next().value;
                 if (oldest !== undefined) stmtCache.delete(oldest);
             }

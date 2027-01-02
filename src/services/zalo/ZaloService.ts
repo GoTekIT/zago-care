@@ -189,12 +189,15 @@ export default class ZaloService {
      * Prevents stale API instances from accumulating in memory.
      */
     public static removeInstanceByZaloId(zaloId: string): void {
-        for (const [key, instance] of this.instances) {
+        let removed = 0;
+        for (const [key, instance] of [...this.instances.entries()]) {
             if (instance.zaloId === zaloId) {
                 this.instances.delete(key);
-                Logger.log(`[ZaloService] 🗑️ Removed instance for zaloId=${zaloId}`);
-                return;
+                removed++;
             }
+        }
+        if (removed > 0) {
+            Logger.log(`[ZaloService] 🗑️ Removed ${removed} instance(s) for zaloId=${zaloId}`);
         }
     }
 
@@ -538,23 +541,22 @@ export default class ZaloService {
      * also deletes the temporary folder when a file was sent
      */
     private async deleteTemporaryFiles(filePaths: string[]): Promise<void> {
-        const baseFolder = path.join(__dirname, "..", "..", "data", "image_message");
+        const tmpBase = path.join(os.tmpdir(), 'zago-care-attachments');
+        const legacyBase = path.join(__dirname, "..", "..", "data", "image_message");
         for (const filePath of filePaths) {
             try {
                 await fs.promises.unlink(filePath);
 
                 const folderPath = path.dirname(filePath);
-                const relative = path.relative(baseFolder, folderPath);
-
-                if (relative === "") {
-                    // file sits directly in image_message -> delete only the file
-                } else if (!relative.startsWith("..") && !path.isAbsolute(relative)) {
-                    // folderPath is a child of baseFolder -> delete the folder too
-                    await fs.promises.rmdir(folderPath, {recursive: true});
+                for (const baseFolder of [tmpBase, legacyBase]) {
+                    const relative = path.relative(baseFolder, folderPath);
+                    if (relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative)) {
+                        await fs.promises.rm(folderPath, { recursive: true, force: true });
+                        break;
+                    }
                 }
-
-            } catch (error) {
-                // console.error(`Error deleting temporary file ${filePath}:`, error);
+            } catch {
+                // Ignore already-deleted temp files
             }
         }
     }

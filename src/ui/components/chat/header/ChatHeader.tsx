@@ -50,18 +50,24 @@ interface HeaderLocalLabel {
 const TelegramHistoryImportDialog = React.lazy(() => import('../telegram/history/TelegramHistoryImportDialog'));
 
 export default function ChatHeader() {
-  // Selector: the header does not re-render on every message / typing / seen event from other conversations
-  const { activeThreadId, activeThreadType, contacts, updateContact } = useChatStore(useShallow(s => ({
-    activeThreadId: s.activeThreadId, activeThreadType: s.activeThreadType, contacts: s.contacts, updateContact: s.updateContact,
-  })));
-  // getActiveAccount() reads accounts → select it too so it still updates when the account changes
+  // Selector: the header only subscribes to the active account's contacts, labels, and active group's info
+  // (previously subscribed to entire s.contacts / s.groupInfoCache / s.labels maps, re-rendering on every background message)
   const { activeAccountId, getActiveAccount } = useAccountStore(useShallow(s => ({
     activeAccountId: s.activeAccountId, getActiveAccount: s.getActiveAccount, accounts: s.accounts,
   })));
-  const { showConversationInfo, toggleConversationInfo, searchOpen, toggleSearch, setSearchOpen, setSearchHighlightQuery, showNotification, labels: allLabels, setLabels, groupInfoCache, showGroupBoard, setShowGroupBoard, showIntegrationQuickPanel, toggleIntegrationQuickPanel, showAIQuickPanel, toggleAIQuickPanel, mergedInboxMode, setMobileShowChat } = useAppStore(useShallow(s => ({
+  const { activeThreadId, activeThreadType, activeContacts, updateContact } = useChatStore(useShallow(s => ({
+    activeThreadId: s.activeThreadId,
+    activeThreadType: s.activeThreadType,
+    activeContacts: activeAccountId ? s.contacts[activeAccountId] : undefined,
+    updateContact: s.updateContact,
+  })));
+  const { showConversationInfo, toggleConversationInfo, searchOpen, toggleSearch, setSearchOpen, setSearchHighlightQuery, showNotification, activeAccountLabels, setLabels, activeThreadGroupInfo, showGroupBoard, setShowGroupBoard, showIntegrationQuickPanel, toggleIntegrationQuickPanel, showAIQuickPanel, toggleAIQuickPanel, mergedInboxMode, setMobileShowChat } = useAppStore(useShallow(s => ({
     showConversationInfo: s.showConversationInfo, toggleConversationInfo: s.toggleConversationInfo, searchOpen: s.searchOpen,
     toggleSearch: s.toggleSearch, setSearchOpen: s.setSearchOpen, setSearchHighlightQuery: s.setSearchHighlightQuery,
-    showNotification: s.showNotification, labels: s.labels, setLabels: s.setLabels, groupInfoCache: s.groupInfoCache,
+    showNotification: s.showNotification,
+    activeAccountLabels: activeAccountId ? s.labels[activeAccountId] : undefined,
+    setLabels: s.setLabels,
+    activeThreadGroupInfo: activeAccountId && activeThreadId ? s.groupInfoCache?.[activeAccountId]?.[activeThreadId] : undefined,
     showGroupBoard: s.showGroupBoard, setShowGroupBoard: s.setShowGroupBoard, showIntegrationQuickPanel: s.showIntegrationQuickPanel,
     toggleIntegrationQuickPanel: s.toggleIntegrationQuickPanel, showAIQuickPanel: s.showAIQuickPanel,
     toggleAIQuickPanel: s.toggleAIQuickPanel, mergedInboxMode: s.mergedInboxMode, setMobileShowChat: s.setMobileShowChat,
@@ -382,10 +388,10 @@ export default function ChatHeader() {
     const acc = getActiveAccount();
     if (!acc || !activeAccountId || !activeThreadId) return;
     const auth = buildZaloAuth(acc, activeAccountId);
-    const currentLabels = allLabels[activeAccountId] || [];
+    const currentLabels = activeAccountLabels || [];
 
     // Detect if this thread is a group to apply 'g' prefix (consistent with Zalo's label API)
-    const contactsForAccount = contacts[activeAccountId] || [];
+    const contactsForAccount = activeContacts || [];
     const threadContact = contactsForAccount.find(c => c.contact_id === activeThreadId);
     const isGroupThread = activeThreadType === 1 || threadContact?.contact_type === 'group';
     const labelThreadId = isGroupThread ? `g${activeThreadId}` : activeThreadId;
@@ -669,7 +675,7 @@ export default function ChatHeader() {
 
   const channelCap = useChannelCapability();
 
-  const contactList = activeAccountId ? contacts[activeAccountId] || [] : [];
+  const contactList = activeContacts || [];
   const contact = contactList.find((c) => c.contact_id === activeThreadId);
   const activeAccount = getActiveAccount();
   const avatarUrl = toLocalMediaUrl(contact?.avatar_url || '');
@@ -681,12 +687,11 @@ export default function ChatHeader() {
     if (!isGroup && !avatarUrl && isTelegramUser(threadChannel)) {
       requestTelegramUserAvatar(activeAccountId, activeThreadId);
     } else if (isGroup) {
-      const info = (groupInfoCache[activeAccountId] || {})[activeThreadId];
-      if (!avatarUrl || avatarFailed || !groupAvatarSatisfied(avatarUrl, info)) {
+      if (!avatarUrl || avatarFailed || !groupAvatarSatisfied(avatarUrl, activeThreadGroupInfo)) {
         requestGroupAvatar(activeAccountId, activeThreadId);
       }
     }
-  }, [activeAccountId, activeThreadId, avatarUrl, avatarFailed, isGroup, threadChannel, groupInfoCache]);
+  }, [activeAccountId, activeThreadId, avatarUrl, avatarFailed, isGroup, threadChannel, activeThreadGroupInfo]);
   if (!activeThreadId || !activeAccountId) return null;
 
   // Zalo "My Documents": the existing Zalo conversation (ID = the session's send2me_id, not your own UID); Telegram: Saved Messages
@@ -695,7 +700,7 @@ export default function ChatHeader() {
   // Prefer alias → display_name
   const displayName = isMyDocs ? myDocumentsTitle(contact, activeAccount) : (contact?.alias || contact?.display_name || activeThreadId);
   const isFacebookDM = !isGroup && isFacebook(activeAccount?.channel);
-  const groupInfo = isGroup ? (groupInfoCache[activeAccountId] || {})[activeThreadId] : undefined;
+  const groupInfo = isGroup ? activeThreadGroupInfo : undefined;
   const isTelegramGroup = isGroup && isTelegram(threadChannel);
   const telegramMemberCount = Number(groupInfo?.memberCount || contact?.telegram_members_count || 0);
   const telegramOnlineCount = Number(groupInfo?.onlineCount || contact?.telegram_online_count || 0);
@@ -887,7 +892,7 @@ export default function ChatHeader() {
           <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
             {channelCap.supportsLabel && (
             <ActiveLabels
-              labels={allLabels[activeAccountId] || []}
+              labels={activeAccountLabels || []}
               activeThreadId={activeThreadId}
               isGroup={isGroup}
               maxDisplay={3}
@@ -912,7 +917,7 @@ export default function ChatHeader() {
                   </button>
                 );
               }
-              const hasZaloLabels = (allLabels[activeAccountId] || []).some(l => {
+              const hasZaloLabels = (activeAccountLabels || []).some(l => {
                 const pid = isGroup ? `g${activeThreadId}` : activeThreadId;
                 return l.conversations?.includes(activeThreadId) || l.conversations?.includes(pid);
               });
@@ -1115,13 +1120,13 @@ export default function ChatHeader() {
       )}
 
       {/* Label picker popup */}
-      {labelPickerOpen && activeAccountId && activeThreadId && (allLabels[activeAccountId] || []).length > 0 && (
+      {labelPickerOpen && activeAccountId && activeThreadId && (activeAccountLabels || []).length > 0 && (
         <HeaderLabelPickerPopup
           contactId={activeThreadId}
           isGroup={isGroup}
           x={labelPickerOpen.x}
           y={labelPickerOpen.y}
-          labels={allLabels[activeAccountId] || []}
+          labels={activeAccountLabels || []}
           onAssign={handleAssignLabel}
           onClose={() => setLabelPickerOpen(null)}
           onEditLabels={() => { setLabelPickerOpen(null); setEditLabelsOpen(true); }}
@@ -1129,7 +1134,7 @@ export default function ChatHeader() {
       )}
       {editLabelsOpen && activeAccountId && (
         <EditLabelsModal
-          labels={allLabels[activeAccountId] || []}
+          labels={activeAccountLabels || []}
           labelsVersion={labelsVersion}
           onClose={() => setEditLabelsOpen(false)}
           onSave={(newLabels, newVersion) => {

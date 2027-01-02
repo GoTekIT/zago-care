@@ -79,9 +79,17 @@ export class FacebookEventPipeline {
    */
   setGeneration(gen: number): void {
     this.currentGeneration = gen;
-    // Discard stale events from old generations
+    // Discard stale events from old generations and release their dedup IDs
     const before = this.queue.length;
-    this.queue = this.queue.filter(e => e.generation >= gen);
+    const kept: typeof this.queue = [];
+    for (const e of this.queue) {
+      if (e.generation >= gen) {
+        kept.push(e);
+      } else {
+        this.queuedEventIds.delete(e.id);
+      }
+    }
+    this.queue = kept;
     if (before !== this.queue.length) {
       Logger.log(`[EventPipeline:${this.accountId}] Discarded ${before - this.queue.length} stale events (gen < ${gen})`);
     }
@@ -114,7 +122,8 @@ export class FacebookEventPipeline {
       // Try to drop a low-priority event to make room
       const lowIdx = this.queue.findIndex(e => e.priority <= EventPriority.LOW);
       if (lowIdx >= 0) {
-        this.queue.splice(lowIdx, 1);
+        const [evicted] = this.queue.splice(lowIdx, 1);
+        if (evicted) this.queuedEventIds.delete(evicted.id);
         this.droppedCount++;
         metricInc('fb_event_queue_drop_low_priority', this.accountId);
         Logger.warn(`[EventPipeline:${this.accountId}] Queue full - dropped LOW priority event`);
@@ -156,6 +165,7 @@ export class FacebookEventPipeline {
    */
   async stop(cancel: boolean = false): Promise<void> {
     if (cancel) {
+      for (const e of this.queue) this.queuedEventIds.delete(e.id);
       this.queue = [];
     } else {
       // Wait for queue to drain (with timeout)
@@ -196,6 +206,7 @@ export class FacebookEventPipeline {
 
       // Double-check generation before processing
       if (event.generation < this.currentGeneration) {
+        this.queuedEventIds.delete(event.id);
         continue;
       }
 

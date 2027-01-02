@@ -264,7 +264,7 @@ export function renderMessageRow(ctx: MessageRowContext, msg: any, idx: number):
   // First visible message: attach ref for IntersectionObserver (loadMore trigger)
   return (
     <div key={msg.msg_id} id={`msg-${msg.msg_id}`} data-msg-ids={getRowMsgIds(msg)} data-out={isSent ? '' : undefined}
-      className={`pv-reveal flex flex-col mb-0.5 rounded-lg transition-colors ${isEcardMsg ? 'items-center' : isSent ? 'items-end' : 'items-start'} group/msg${reactionRoom}${isMsgSelected ? ' bg-blue-500/10 ring-1 ring-blue-500/40 rounded-lg' : ''}${isSelecting && !isEcardMsg ? ' cursor-pointer' : ''}`}
+      className={`pv-reveal [content-visibility:auto] [contain-intrinsic-size:auto_64px] flex flex-col mb-0.5 rounded-lg transition-colors ${isEcardMsg ? 'items-center' : isSent ? 'items-end' : 'items-start'} group/msg${reactionRoom}${isMsgSelected ? ' bg-blue-500/10 ring-1 ring-blue-500/40 rounded-lg' : ''}${isSelecting && !isEcardMsg ? ' cursor-pointer' : ''}`}
       onClick={isSelecting && !isEcardMsg ? (e) => {
         // Skip the click if a drag-select just ended (avoids toggling right after a drag)
         if (Date.now() < clickSuppressUntilRef.current) return;

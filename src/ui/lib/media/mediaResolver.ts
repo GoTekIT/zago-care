@@ -81,9 +81,32 @@ interface MsgLike {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
+const EMPTY_ARRAY: any[] = [];
+const parsedAttachmentsCache = new Map<string, any[]>();
+const MAX_PARSED_ATTACHMENTS_CACHE = 300;
+
 function safeParse(json: string | undefined): any[] {
-  if (!json) return [];
-  try { return JSON.parse(json); } catch { return []; }
+  if (!json || json === '[]' || json === '{}') return EMPTY_ARRAY;
+  const cached = parsedAttachmentsCache.get(json);
+  if (cached) {
+    parsedAttachmentsCache.delete(json);
+    parsedAttachmentsCache.set(json, cached);
+    return cached;
+  }
+  try {
+    const parsed = JSON.parse(json);
+    const arr = Array.isArray(parsed) ? parsed : EMPTY_ARRAY;
+    if (json.length <= 32_768) {
+      if (parsedAttachmentsCache.size >= MAX_PARSED_ATTACHMENTS_CACHE) {
+        const oldest = parsedAttachmentsCache.keys().next().value;
+        if (oldest !== undefined) parsedAttachmentsCache.delete(oldest);
+      }
+      parsedAttachmentsCache.set(json, arr);
+    }
+    return arr;
+  } catch {
+    return EMPTY_ARRAY;
+  }
 }
 
 // ─── Core Resolver Functions ─────────────────────────────────────────────────

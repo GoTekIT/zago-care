@@ -1859,42 +1859,49 @@ export class FacebookService {
     let fresh = 0;
     let received = 0;
     let freshIncoming = 0;
-    for (const message of messages) {
-      const id = String(message?.id || '');
-      const threadId = String(message?.threadId ?? '').replace(/@.*$/, '');
-      if (!id || !threadId) continue;
-      const timestamp = Number(message.timestampMs || Date.now());
-      if (range && !messageInRange(timestamp, range)) continue;
-      received += 1;
-      let exists = false;
-      try {
-        exists = !!db.queryOne?.(
-          `SELECT 1 AS found FROM messages WHERE msg_id = ? AND owner_zalo_id = ? AND channel = 'facebook' LIMIT 1`,
-          [id, ownFacebookId],
-        );
-      } catch { /* only to count new messages */ }
-      const senderId = String(message.senderId ?? '');
-      const { attachments, type, body, preview } = this.bridgeHistoryContent(message);
-      db.saveFBMessage({
-        id,
-        account_id: this.accountId,
-        thread_id: threadId,
-        sender_id: senderId,
-        body,
-        timestamp,
-        type,
-        attachments: JSON.stringify(attachments),
-        reply_to_id: message.replyTo?.messageId || '',
-        is_self: senderId !== '' && senderId === ownFacebookId ? 1 : 0,
-        is_unsent: message.isUnsent ? 1 : 0,
-        is_history: true,
-        ...(preview ? { preview } : {}),
-      });
-      stored += 1;
-      if (!exists) {
-        fresh += 1;
-        if (senderId !== '' && senderId !== ownFacebookId && type !== 'system' && !message.isUnsent) freshIncoming += 1;
+    const runBatch = () => {
+      for (const message of messages) {
+        const id = String(message?.id || '');
+        const threadId = String(message?.threadId ?? '').replace(/@.*$/, '');
+        if (!id || !threadId) continue;
+        const timestamp = Number(message.timestampMs || Date.now());
+        if (range && !messageInRange(timestamp, range)) continue;
+        received += 1;
+        let exists = false;
+        try {
+          exists = !!db.queryOne?.(
+            `SELECT 1 AS found FROM messages WHERE msg_id = ? AND owner_zalo_id = ? AND channel = 'facebook' LIMIT 1`,
+            [id, ownFacebookId],
+          );
+        } catch { /* only to count new messages */ }
+        const senderId = String(message.senderId ?? '');
+        const { attachments, type, body, preview } = this.bridgeHistoryContent(message);
+        db.saveFBMessage({
+          id,
+          account_id: this.accountId,
+          thread_id: threadId,
+          sender_id: senderId,
+          body,
+          timestamp,
+          type,
+          attachments: JSON.stringify(attachments),
+          reply_to_id: message.replyTo?.messageId || '',
+          is_self: senderId !== '' && senderId === ownFacebookId ? 1 : 0,
+          is_unsent: message.isUnsent ? 1 : 0,
+          is_history: true,
+          ...(preview ? { preview } : {}),
+        });
+        stored += 1;
+        if (!exists) {
+          fresh += 1;
+          if (senderId !== '' && senderId !== ownFacebookId && type !== 'system' && !message.isUnsent) freshIncoming += 1;
+        }
       }
+    };
+    if (messages.length > 1 && typeof db.transaction === 'function') {
+      db.transaction(runBatch);
+    } else {
+      runBatch();
     }
     return { stored, fresh, received, freshIncoming };
   }
@@ -1954,69 +1961,72 @@ export class FacebookService {
     let fresh = 0;
     let received = 0;
     let freshIncoming = 0;
-    for (const msg of Array.isArray(messages) ? messages : []) {
-      if (!msg?.id) continue;
-      if (range && !messageInRange(msg.timestampMs, range)) continue;
-      received += 1;
-      let exists = false;
-      try {
-        exists = !!db.queryOne?.(
-          `SELECT 1 AS found FROM messages WHERE msg_id = ? AND owner_zalo_id = ? AND channel = 'facebook' LIMIT 1`,
-          [String(msg.id), ownFacebookId],
-        );
-      } catch { /* only to count new messages */ }
-      const senderId = String(msg.senderId || '').replace(/@.*$/, '');
-      const isSelf = senderId !== '' && senderId === ownFacebookId ? 1 : 0;
-      // Type taken from the first attachment (before, every attachment became `file`); template messages → fb.template
-      const primary = msg.attachments?.[0];
-      const msgType = msg.isAdmin ? 'system'
-        : primary?.type === 'template' ? FB_TEMPLATE_MSG_TYPE
-        : primary?.type || 'text';
-      db.saveFBMessage({
-        id: msg.id,
-        account_id: this.accountId,
-        thread_id: threadId,
-        sender_id: senderId,
-        sender_name: msg.senderName || '',
-        body: msg.body || (primary?.type === 'template' ? fbTemplateText(primary) : null) || null,
-        timestamp: msg.timestampMs,
-        type: msgType,
-        attachments: msg.attachments?.length ? JSON.stringify(msg.attachments) : '[]',
-        reply_to_id: msg.replyToMessageId || '',
-        is_self: isSelf,
-        is_unsent: msg.isUnsent ? 1 : 0,
-        reactions: msg.reactions?.length ? JSON.stringify(msg.reactions) : '{}',
-        is_history: true,
-      });
+    const list = Array.isArray(messages) ? messages : [];
+    const runBatch = () => {
+      for (const msg of list) {
+        if (!msg?.id) continue;
+        if (range && !messageInRange(msg.timestampMs, range)) continue;
+        received += 1;
+        let exists = false;
+        try {
+          exists = !!db.queryOne?.(
+            `SELECT 1 AS found FROM messages WHERE msg_id = ? AND owner_zalo_id = ? AND channel = 'facebook' LIMIT 1`,
+            [String(msg.id), ownFacebookId],
+          );
+        } catch { /* only to count new messages */ }
+        const senderId = String(msg.senderId || '').replace(/@.*$/, '');
+        const isSelf = senderId !== '' && senderId === ownFacebookId ? 1 : 0;
+        // Type taken from the first attachment (before, every attachment became `file`); template messages → fb.template
+        const primary = msg.attachments?.[0];
+        const msgType = msg.isAdmin ? 'system'
+          : primary?.type === 'template' ? FB_TEMPLATE_MSG_TYPE
+          : primary?.type || 'text';
+        db.saveFBMessage({
+          id: msg.id,
+          account_id: this.accountId,
+          thread_id: threadId,
+          sender_id: senderId,
+          sender_name: msg.senderName || '',
+          body: msg.body || (primary?.type === 'template' ? fbTemplateText(primary) : null) || null,
+          timestamp: msg.timestampMs,
+          type: msgType,
+          attachments: msg.attachments?.length ? JSON.stringify(msg.attachments) : '[]',
+          reply_to_id: msg.replyToMessageId || '',
+          is_self: isSelf,
+          is_unsent: msg.isUnsent ? 1 : 0,
+          reactions: msg.reactions?.length ? JSON.stringify(msg.reactions) : '{}',
+          is_history: true,
+        });
 
-      if (senderId) {
-        // saveFBMessage is intentionally insert-only for duplicate events.
-        // Reconcile existing rows while the history API still has the
-        // canonical participant id, so messages stored by an older client
-        // immediately regain the correct sender and direction on refresh.
-        // Only rows that differ are written: a correct row keeps its read / recalled
-        // status (every page used to reset it to sent / received).
-        const senderName = String(msg.senderName || '');
-        db.run(
-          `UPDATE fb_messages
-           SET sender_id = ?, sender_name = CASE WHEN ? != '' THEN ? ELSE sender_name END, is_self = ?
-           WHERE id = ? AND account_id = ?
-             AND (COALESCE(sender_id, '') != ? OR COALESCE(is_self, 0) != ? OR (? != '' AND COALESCE(sender_name, '') != ?))`,
-          [senderId, senderName, senderName, isSelf, msg.id, this.accountId, senderId, isSelf, senderName, senderName],
-        );
-        db.run(
-          `UPDATE messages SET sender_id = ?, is_sent = ?,
-             status = CASE WHEN COALESCE(status, '') = 'recalled' THEN status ELSE ? END
-           WHERE msg_id = ? AND owner_zalo_id = ? AND channel = 'facebook'
-             AND (COALESCE(sender_id, '') != ? OR COALESCE(is_sent, 0) != ?)`,
-          [senderId, isSelf, isSelf ? 'sent' : 'received', msg.id, ownFacebookId, senderId, isSelf],
-        );
+        if (senderId && exists) {
+          // Only reconcile rows that already existed (freshly inserted rows already carry canonical senderId/isSelf).
+          const senderName = String(msg.senderName || '');
+          db.run(
+            `UPDATE fb_messages
+             SET sender_id = ?, sender_name = CASE WHEN ? != '' THEN ? ELSE sender_name END, is_self = ?
+             WHERE id = ? AND account_id = ?
+               AND (COALESCE(sender_id, '') != ? OR COALESCE(is_self, 0) != ? OR (? != '' AND COALESCE(sender_name, '') != ?))`,
+            [senderId, senderName, senderName, isSelf, msg.id, this.accountId, senderId, isSelf, senderName, senderName],
+          );
+          db.run(
+            `UPDATE messages SET sender_id = ?, is_sent = ?,
+               status = CASE WHEN COALESCE(status, '') = 'recalled' THEN status ELSE ? END
+             WHERE msg_id = ? AND owner_zalo_id = ? AND channel = 'facebook'
+               AND (COALESCE(sender_id, '') != ? OR COALESCE(is_sent, 0) != ?)`,
+            [senderId, isSelf, isSelf ? 'sent' : 'received', msg.id, ownFacebookId, senderId, isSelf],
+          );
+        }
+        stored += 1;
+        if (!exists) {
+          fresh += 1;
+          if (senderId !== '' && !isSelf && msgType !== 'system' && !msg.isUnsent) freshIncoming += 1;
+        }
       }
-      stored += 1;
-      if (!exists) {
-        fresh += 1;
-        if (senderId !== '' && !isSelf && msgType !== 'system' && !msg.isUnsent) freshIncoming += 1;
-      }
+    };
+    if (list.length > 1 && typeof db.transaction === 'function') {
+      db.transaction(runBatch);
+    } else {
+      runBatch();
     }
     return { stored, fresh, received, freshIncoming };
   }
@@ -3060,9 +3070,22 @@ export class FacebookService {
    * Fire-and-forget - called when the first message arrives, the DB is updated afterwards.
    * Only applies to 1-1 users (groups are not supported).
    */
+  private userInfoFetchInFlight = new Set<string>();
+  private userInfoFetchCooldown = new Map<string, number>();
+
   private async checkAndFetchUserInfo(fbUserId: string): Promise<void> {
     // The account itself is not a conversation (a contact row for it showed up as an empty conversation)
     if (!fbUserId || fbUserId === this.getFacebookId()) return;
+    const now = Date.now();
+    const lastAttempt = this.userInfoFetchCooldown.get(fbUserId) || 0;
+    if (this.userInfoFetchInFlight.has(fbUserId) || now - lastAttempt < 60_000) return;
+    this.userInfoFetchInFlight.add(fbUserId);
+    this.userInfoFetchCooldown.set(fbUserId, now);
+    if (this.userInfoFetchCooldown.size > 1000) {
+      for (const [k, ts] of this.userInfoFetchCooldown) {
+        if (now - ts > 120_000) this.userInfoFetchCooldown.delete(k);
+      }
+    }
     try {
       // Check the DB first: if there is already a name and an avatar, skip
       const db = DatabaseService.getInstance();
@@ -3106,6 +3129,8 @@ export class FacebookService {
       });
     } catch (err: any) {
       Logger.warn(`[FacebookService:${this.accountId}] checkAndFetchUserInfo error: ${err.message}`);
+    } finally {
+      this.userInfoFetchInFlight.delete(fbUserId);
     }
   }
 

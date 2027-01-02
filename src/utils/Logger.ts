@@ -172,7 +172,9 @@ class Logger {
         const msg = formatLogArgs(args);
         const entry: LogEntry = { ts: Date.now(), level, msg };
         this.buffer.push(entry);
-        if (this.buffer.length > MAX_BUFFER) this.buffer.shift();
+        if (this.buffer.length > MAX_BUFFER + 200) {
+            this.buffer = this.buffer.slice(-MAX_BUFFER);
+        }
         // Break infinite recursion: Electron's webFrameMain.send() logs via console.error
         // when a frame is disposed, which would otherwise re-enter Logger.record() → webContents.send().
         if (

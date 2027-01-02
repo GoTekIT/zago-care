@@ -25,7 +25,7 @@ export interface ReadRequest {
     params: unknown[];
 }
 
-export const IDLE_CLOSE_MS = 10_000;
+export const IDLE_CLOSE_MS = 120_000;
 
 /**
  * SQL function `deplao_fold` of the worker connection: the same fold as shared/chat/searchFold foldSearchText (copied, this folder

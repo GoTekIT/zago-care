@@ -173,19 +173,39 @@ class EventBroadcaster {
         this.beforeSendHooks.clear();
     }
 
-    /** Convert BigInt → string recursively so Electron IPC can serialise it */
+    /**
+     * Copy-on-write BigInt → string sanitization so Electron IPC can serialise it
+     * without cloning 99%+ of payloads that contain no BigInt values.
+     */
     private static sanitizeBigInt(obj: any): any {
         if (obj === null || obj === undefined) return obj;
         if (typeof obj === 'bigint') return String(obj);
-        if (Array.isArray(obj)) return obj.map(EventBroadcaster.sanitizeBigInt);
-        if (typeof obj === 'object') {
-            const result: any = {};
-            for (const key of Object.keys(obj)) {
-                result[key] = EventBroadcaster.sanitizeBigInt(obj[key]);
+        if (typeof obj !== 'object') return obj;
+        if (obj instanceof Date || Buffer.isBuffer(obj) || ArrayBuffer.isView(obj)) return obj;
+        if (Array.isArray(obj)) {
+            let out: any[] | null = null;
+            for (let i = 0; i < obj.length; i++) {
+                const orig = obj[i];
+                const next = EventBroadcaster.sanitizeBigInt(orig);
+                if (next !== orig) {
+                    if (!out) out = obj.slice();
+                    out[i] = next;
+                }
             }
-            return result;
+            return out ?? obj;
         }
-        return obj;
+        const keys = Object.keys(obj);
+        let out: any = null;
+        for (let i = 0; i < keys.length; i++) {
+            const key = keys[i];
+            const orig = obj[key];
+            const next = EventBroadcaster.sanitizeBigInt(orig);
+            if (next !== orig) {
+                if (!out) out = { ...obj };
+                out[key] = next;
+            }
+        }
+        return out ?? obj;
     }
 
     private static send(channel: string, data: any): void {
@@ -608,8 +628,7 @@ class EventBroadcaster {
                     const isGroupMsg = message.type === 1;
                     const isSelfMsg = message.isSelf === true;
                     const classify = (targetDb: DatabaseService) => {
-                        const acc = targetDb.getAccounts().find((a: any) => a.zalo_id === zaloId);
-                        const myDocsId = (acc as any)?.send2me_id || null;
+                        const myDocsId = targetDb.getAccountSend2MeId(zaloId);
                         return targetDb.classifyRealtimeZaloMessage(zaloId, String(message.threadId), isGroupMsg, isSelfMsg, myDocsId);
                     };
                     const res = bossDbPath
@@ -879,15 +898,15 @@ class EventBroadcaster {
                 if (imgUrl) {
                     const downloadPhoto = (attempt: number): void => {
                         (EventBroadcaster as any)._activeMediaDownloads = Number((EventBroadcaster as any)._activeMediaDownloads || 0) + 1;
-                        FileStorageService.downloadImage(zaloId, imgUrl, undefined, mediaCookies, mediaUserAgent).then((localPath) => {
+                        FileStorageService.downloadImage(zaloId, imgUrl, undefined, mediaCookies, mediaUserAgent).then(async (localPath) => {
                             // CDN returns 401/403/409/410 → '' : do not write an empty local_paths (the UI still shows the CDN image)
                             if (!localPath) return;
                             // A file that cannot be displayed (an HTML error page, JPEG XL…) must not become an "ảnh trên máy" (image on the machine): the UI
                             // will switch to that file → error → it repairs itself.
                             const absPath = FileStorageService.resolveAbsolutePath(localPath);
-                            const check = FileStorageService.validateImageFile(absPath);
+                            const check = await FileStorageService.validateImageFileAsync(absPath);
                             if (!check.valid && check.reason !== 'truncated') {
-                                try { fs.unlinkSync(absPath); } catch { /* already gone */ }
+                                await fs.promises.unlink(absPath).catch(() => { /* already gone */ });
                                 Logger.warn(`[EventBroadcaster] Image for msg ${msgId} not displayable (${check.reason}) — keep CDN`);
                                 return;
                             }
@@ -1684,8 +1703,11 @@ class EventBroadcaster {
         this.send('event:reminder', { zaloId, threadId, msgType, content });
     }
 
+    private static _typingLastEmit = new Map<string, number>();
+    private static _seenPending = new Map<string, { zaloId: string; threadId: string; msgId: string; isGroup: boolean; seenUids: Set<string>; timer: ReturnType<typeof setTimeout> }>();
+
     /**
-     * Broadcast typing event
+     * Broadcast typing event (throttled per zaloId:threadId:userId to prevent IPC storms)
      */
     public static broadcastTyping(zaloId: string, data: any): void {
         // zca-js Typing model:
@@ -1699,38 +1721,64 @@ class EventBroadcaster {
                 || data?.data?.uidFrom
                 || '';
             const userId = data?.data?.uid || data?.data?.uidFrom || data?.uidFrom || '';
-            Logger.log(`[EventBroadcaster] typing: zaloId=${zaloId} threadId=${threadId} userId=${userId} isGroup=${isGroup}`);
-            if (threadId && userId) this.send('event:typing', { zaloId, threadId, userId, isGroup });
+            if (!threadId || !userId) return;
+            const now = Date.now();
+            const key = `${zaloId}:${threadId}:${userId}`;
+            const last = this._typingLastEmit.get(key) || 0;
+            if (now - last < 1500) return;
+            if (this._typingLastEmit.size > 500) {
+                for (const [k, ts] of this._typingLastEmit) {
+                    if (now - ts > 10_000) this._typingLastEmit.delete(k);
+                }
+            }
+            this._typingLastEmit.set(key, now);
+            this.send('event:typing', { zaloId, threadId, userId, isGroup });
         } catch {}
     }
 
     /**
-     * Broadcast seen/read event
+     * Broadcast seen/read event (coalesced over 120ms per zaloId:threadId to merge bursts in active groups)
      * Two models per the docs:
      *   UserSeenMessage  (type=0): data = { idTo, msgId, realMsgId }  → 1 person seen = the other user
      *   GroupSeenMessage (type=1): data = { msgId, groupId, seenUids[] } → several people seen in the group
      */
     public static broadcastSeen(zaloId: string, data: any): void {
         try {
-            const isGroup = data?.type === 1 || data?.data?.groupId;
-            if (isGroup) {
-                // GroupSeenMessage
-                const threadId = data?.threadId || data?.data?.groupId || '';
-                const msgId    = data?.data?.msgId || data?.msgId || '';
-                const seenUids: string[] = data?.data?.seenUids || [];
-                if (threadId) {
-                    this.send('event:seen', { zaloId, threadId, msgId, isGroup: true, seenUids });
-                }
-            } else {
-                // UserSeenMessage
-                const threadId = data?.threadId || data?.data?.idTo || data?.data?.uidFrom || '';
-                const msgId    = data?.data?.msgId || data?.data?.realMsgId || data?.msgId || '';
-                // userId = the other person who has seen it (not me)
-                const userId   = data?.data?.uidFrom || data?.uidFrom || threadId;
-                if (threadId) {
-                    this.send('event:seen', { zaloId, threadId, msgId, isGroup: false, seenUids: [userId] });
-                }
+            const isGroup = !!(data?.type === 1 || data?.data?.groupId);
+            const threadId = isGroup
+                ? (data?.threadId || data?.data?.groupId || '')
+                : (data?.threadId || data?.data?.idTo || data?.data?.uidFrom || '');
+            if (!threadId) return;
+            const msgId = isGroup
+                ? (data?.data?.msgId || data?.msgId || '')
+                : (data?.data?.msgId || data?.data?.realMsgId || data?.msgId || '');
+            const uids: string[] = isGroup
+                ? (Array.isArray(data?.data?.seenUids) ? data.data.seenUids : [])
+                : [String(data?.data?.uidFrom || data?.uidFrom || threadId)];
+
+            const key = `${zaloId}:${threadId}`;
+            const existing = this._seenPending.get(key);
+            if (existing) {
+                if (msgId) existing.msgId = msgId;
+                for (const u of uids) if (u) existing.seenUids.add(String(u));
+                return;
             }
+            const uidSet = new Set<string>();
+            for (const u of uids) if (u) uidSet.add(String(u));
+            const timer = setTimeout(() => {
+                const entry = this._seenPending.get(key);
+                this._seenPending.delete(key);
+                if (!entry) return;
+                this.send('event:seen', {
+                    zaloId: entry.zaloId,
+                    threadId: entry.threadId,
+                    msgId: entry.msgId,
+                    isGroup: entry.isGroup,
+                    seenUids: Array.from(entry.seenUids),
+                });
+            }, 120);
+            (timer as any).unref?.();
+            this._seenPending.set(key, { zaloId, threadId, msgId, isGroup, seenUids: uidSet, timer });
         } catch (e: any) {
             Logger.warn(`[EventBroadcaster] broadcastSeen error: ${e.message}`);
         }

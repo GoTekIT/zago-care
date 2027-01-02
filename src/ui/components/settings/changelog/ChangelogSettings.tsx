@@ -20,6 +20,37 @@ export interface VersionEntry {
 // ─── Changelog data - add the new entry at the TOP of the array when there is an update ────────
 export const CHANGELOG: VersionEntry[] = [
   {
+    version: '2.2.11',
+    date: '01/2027',
+    type: 'minor',
+    highlights: [
+      tr('**Tối ưu chuyên sâu tốc độ xử lý & giảm giật lag toàn diện (Main Process · SQLite · Sync · UI)**: Bổ sung bộ đệm Prepared Statement LRU (`384` câu lệnh), gộp transaction cho 10 luồng ghi DB hàng loạt, chặn gọi giải mã Keychain/DPAPI trên từng tin nhắn Zalo đến và loại bỏ hoàn toàn các lần quét toàn bảng thừa mỗi khi khởi động.'),
+      tr('**Gõ phím mượt, cuộn nhẹ, chuyển hội thoại tức thì**: Khắc phục tình trạng re-render kép trên từng phím bấm ở khung soạn thảo (`MessageInput`), chặn bão re-render toàn bộ 20–300 bong bóng tin nhắn khi có tin nhóm đến, gỡ bỏ độ trễ nhân tạo khi mở hội thoại và tách các module nặng (`Quill`, `AddAccountModal`, `MediaViewer`, `TelegramMiniApp`) ra khỏi bundle khởi động.'),
+      tr('**Giảm mạnh tải đĩa & IPC nền trên tài khoản Telegram / Facebook / Zalo**: Chặn bão ghi SQLite lúc rảnh của Telegram Dialog Watch (~400–800 lượt ghi/phút), chỉ đẩy log qua IPC khi tab Logs đang mở (gom lô `150ms`), và bổ sung in-flight deduplication + cache ngắn hạn cho tầng `DataAccessor`.'),
+    ],
+    changes: [
+      {
+        category: 'improved',
+        items: [
+          tr('**SQLite & DatabaseService**: Thêm LRU prepared-statement cache (`384` entries) theo kết nối; gộp `conn().transaction(...)` cho 10 hàm ghi hàng loạt (`saveFriends`, `saveContactsBatch`, `saveFriendRequests`, `saveStickers`, `saveStickerPacks`, `saveFBThreads`, `deleteMessages`, `markMessageDeletedByAdmin`, `bulkReplaceLocalQuickMessages`, `cloneLocalQuickMessages`); thêm cache `getAccounts()` + `getAccountSend2MeId()` không giải mã OS và cache `fb_accounts.id → facebook_id`.'),
+          tr('**Truy vấn hộp thư & Index**: Tối ưu `getContactsFilteredPlan` dùng trực tiếp index `idx_contacts_owner_others_time` và CTE phân trang trước khi tính `is_replied`; bổ sung composite index `idx_group_member_member(owner_zalo_id, member_id)`; gắn cờ chạy 1 lần cho các migration quét toàn bảng lúc khởi động; nâng thời gian giữ kết nối nóng `DbReadWorker` lên `120s` cùng true-LRU statement cache.'),
+          tr('**EventBroadcaster & IPC nền**: Copy-on-write cho `sanitizeBigInt()` (0 cấp phát khi không có `BigInt`), throttle `broadcastTyping` (`1.5s`), gom lô `broadcastSeen` (`120ms`), kiểm tra ảnh bất đồng bộ (`validateImageFileAsync`), gom lô `log:entryBatch` (`150ms`) chỉ khi mở tab Logs, và đưa toàn bộ dịch vụ nền vào `whenStartupSettled(...)`.'),
+          tr('**Đồng bộ Facebook, Telegram & Zalo**: Gộp transaction cho `persistBridgeMessages`, `persistGraphQLHistory`, `getForumTopicMessages`; bỏ ghi DB thừa khi dialog Telegram không đổi trạng thái; ngắt sớm quét avatar ghép nhóm khi đủ 2 ảnh; dedupe + cooldown `60s` cho `checkAndFetchUserInfo` Facebook; dọn sạch thư mục tạm đính kèm Zalo và instance cũ.'),
+          tr('**Khung chat, gõ phím & danh sách hội thoại**: Tối ưu `MessageInput` (so sánh `Set` định dạng, debounce + dedupe gợi ý sticker `150ms`, thu hẹp `storeContact` bằng `useShallow`); chặn ghi đè `groupInfoCache` thừa khi tên/avatar thành viên nhóm không đổi; tối ưu O(1) append/update cho `chatStore`, `Map` O(1) cho `ConversationList`, thoát nhanh khi không có `@` và biên dịch sẵn regex emoji/link; dùng 1 `IntersectionObserver` + 1 `visibilitychange` chung cho video inline; thêm `content-visibility: auto` cho từng dòng tin nhắn và bỏ `backdrop-blur-sm` trong vùng cuộn.'),
+          tr('**Tốc độ khởi động & chuyển hội thoại**: Tách `React.lazy` cho `QuickTaskFromMessages` (`TaskEditorDrawer` + `quill`), `AddAccountModal`, `MediaViewer`, `TelegramPostDiscussionHost`, `TelegramMiniAppHost`, `AccountInitPanel`, `OnboardingTourModal`, `SupportReportModal` (giảm trực tiếp ~270 KB JS + 23 KB CSS khỏi bundle mở app); bỏ chờ `pinsReady` và triple-`rAF` khi mở hội thoại; nạp song song hội thoại/flags đa tài khoản và dedupe các lệnh đọc metadata trùng trong `DataAccessor`.'),
+        ],
+      },
+      {
+        category: 'fixed',
+        items: [
+          tr('Sửa lỗi `useChatEvents` đăng ký lại toàn bộ 14 IPC listener mỗi khi chuyển cuộc trò chuyện do dependency `[activeThreadId]` thừa.'),
+          tr('Sửa lỗi migration đặt lại `is_cov_bot` / `has_main_app` về `NULL` chạy lặp lại trên mỗi lần khởi động làm Telegram phải quét lại toàn bộ bot/Mini App.'),
+          tr('Vá rò rỉ bộ nhớ & dedup `queuedEventIds` trong `FacebookEventPipeline` khi huỷ sự kiện cũ hoặc tràn hàng đợi ưu tiên thấp.'),
+        ],
+      },
+    ],
+  },
+  {
     version: '2.2.10',
     date: '01/2027',
     type: 'minor',

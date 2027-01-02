@@ -9,9 +9,12 @@
  *   galleryRef.current?.openFromMessages(threadMessages, clickedUrl);
  *   <MediaGalleryViewer ref={galleryRef} accountId={acc} threadId={thread} buildEntry={buildImageEntry} />
  */
-import React, { forwardRef, useImperativeHandle } from 'react';
-import MediaViewer, { type MediaViewerImage } from './MediaViewer';
+import React, { Suspense, forwardRef, useImperativeHandle } from 'react';
+import type { MediaViewerImage } from './MediaViewer';
 import { useMediaGallery } from './useMediaGallery';
+
+// Lazy-load MediaViewer (pulls in react-zoom-pan-pinch + 900 lines) only when a photo is clicked
+const MediaViewer = React.lazy(() => import('./MediaViewer'));
 
 export interface MediaGalleryViewerHandle {
   /** Open on the image whose bubble URL was clicked, from the thread's messages in memory. */
@@ -39,10 +42,11 @@ const MediaGalleryViewer = React.memo(forwardRef<MediaGalleryViewerHandle, Media
 
     if (!gallery.isOpen) return null;
     return (
-      <MediaViewer
-        key={gallery.sessionId}
-        images={gallery.items}
-        initialIndex={gallery.initialIndex}
+      <Suspense fallback={null}>
+        <MediaViewer
+          key={gallery.sessionId}
+          images={gallery.items}
+          initialIndex={gallery.initialIndex}
         zaloId={zaloId ?? (accountId || undefined)}
         hasOlder={gallery.hasOlder}
         hasNewer={gallery.hasNewer}
@@ -51,7 +55,8 @@ const MediaGalleryViewer = React.memo(forwardRef<MediaGalleryViewerHandle, Media
         onReachStart={gallery.loadOlder}
         onReachEnd={gallery.loadNewer}
         onClose={close}
-      />
+        />
+      </Suspense>
     );
   },
 ));

@@ -26,7 +26,7 @@ import { isFreshForNotify } from '@/lib/chat/notifications/inAppNotify';
 import { isChatPaneVisible } from '@/lib/chat/read/liveReadSync';
 import { isLatestOnScreen } from '@/lib/chat/read/readProgress';
 import { isRestoredThread } from '@/lib/chat/read/restoredThread';
-import { getFilteredUnreadCount } from '@/lib/notifications/badgeUtils';
+import { queueBadgeRefresh } from '@/lib/notifications/badgeUtils';
 import { applyRepeatedFbMessage } from '@/lib/chat/facebook/repeatedFbMessage';
 import { ImageIcon, PaletteIcon, PaperclipIcon } from '@/components/common/icons';
 import { tr } from '../../../shared/i18n';
@@ -164,8 +164,6 @@ function trackAppWindowFocus(): void {
  * Call this hook at App level (same place as useZaloEvents).
  */
 export function useChatEvents(): void {
-  const activeThreadId = useChatStore((s) => s.activeThreadId);
-
   useEffect(() => {
     const unsubscribers: Array<() => void> = [];
     trackAppWindowFocus();
@@ -435,7 +433,7 @@ export function useChatEvents(): void {
             );
           }
         }
-        if (unreadAdded) ipc.app?.setBadge(getFilteredUnreadCount());
+        if (unreadAdded) queueBadgeRefresh((count) => ipc.app?.setBadge(count));
       }
     });
     if (unsubMsg) unsubscribers.push(unsubMsg);
@@ -713,7 +711,9 @@ export function useChatEvents(): void {
     if (unsubLocalPath) unsubscribers.push(unsubLocalPath);
 
     return () => {
+      syncReloadTimers.forEach((t) => clearTimeout(t));
+      syncReloadTimers.clear();
       unsubscribers.forEach((fn) => fn());
     };
-  }, [activeThreadId]);
+  }, []);
 }

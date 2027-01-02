@@ -88,9 +88,10 @@ export function useThreadLifecycle(list: MessageListState, deps: {
 
   useEffect(() => {
     if (!activeThreadId) return;
-    setThreadReady(pinsReady && messagesReady);
-    // setInitialLoading(false); // wait for the messages to load
-  }, [pinsReady, messagesReady, activeThreadId]);
+    // Do not block initial chat visibility on async pinned-messages IPC:
+    // useScrollFollow already compensates scrollTop if the PinnedBar mounts later.
+    setThreadReady(messagesReady);
+  }, [messagesReady, activeThreadId]);
 
   // ─── Safety fallback: if loading takes more than 3s and it is still not ready → force display ───
   useEffect(() => {
@@ -144,43 +145,20 @@ export function useThreadLifecycle(list: MessageListState, deps: {
       lockScroll(true);
     };
 
-    // Stable-height detection: wait until scrollHeight stops changing
-    // (meaning all messages have been rendered by React)
-    const waitForStable = () => {
-      const el = messagesContainerRef.current;
-      if (!el || cancelled) return;
-      const h1 = el.scrollHeight;
-      requestAnimationFrame(() => {
-        if (cancelled) return;
-        const h2 = messagesContainerRef.current?.scrollHeight || 0;
-        if (h2 !== h1) {
-          // Height still changing → wait another frame
-          requestAnimationFrame(() => {
-            if (cancelled) return;
-            placeInitial('initial-stable');
-          });
-        } else {
-          // Height stable → scroll now
-          placeInitial('initial');
-        }
-      });
-    };
-
     const lockScroll = (atBottom: boolean) => {
       if (cancelled) return;
       initialScrollDoneRef.current = true;
       setInitialScrollDone(true);
       lastScrolledThreadRef.current = threadKey;
       setAtBottom(atBottom);
-      // Hide spinner after scroll has been painted
-      requestAnimationFrame(() => {
-        if (!cancelled) setLoadingSpinner(false);
-      });
+      setLoadingSpinner(false);
     };
 
-    // Small delay to let React render the initial batch
-    const timer = setTimeout(waitForStable, 16);
-    return () => { cancelled = true; clearTimeout(timer); };
+    // Place scroll on the very next animation frame instead of setTimeout(16) + triple-rAF (~65-85ms delay)
+    const rafId = requestAnimationFrame(() => {
+      if (!cancelled) placeInitial('initial');
+    });
+    return () => { cancelled = true; cancelAnimationFrame(rafId); };
   }, [threadReady, messagesReady, activeThreadId, threadKey, msgs.length, messagesLoading, unreadAnchorId, scrollToBottom]);
 
   // ─── Loading spinner fallback cho empty/cached thread ──

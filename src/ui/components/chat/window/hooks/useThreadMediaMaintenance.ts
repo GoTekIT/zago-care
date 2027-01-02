@@ -113,25 +113,24 @@ export function useThreadMediaMaintenance(deps: {
       return urls;
     };
 
-    // Chay async, khong block UI
+    // Chay async, khong block UI — fetch media & files in parallel instead of serially
     (async () => {
       try {
-        // ── Lay media messages (anh + video) ──
-        const mediaR = await DataAccessor.getMediaMessages({
-          zaloId: activeAccountId!,
-          threadId: activeThreadId,
-          limit: 50,
-          offset: 0,
-        });
+        const [mediaR, fileR] = await Promise.all([
+          DataAccessor.getMediaMessages({
+            zaloId: activeAccountId!,
+            threadId: activeThreadId,
+            limit: 50,
+            offset: 0,
+          }),
+          DataAccessor.getFileMessages({
+            zaloId: activeAccountId!,
+            threadId: activeThreadId,
+            limit: 50,
+            offset: 0,
+          }),
+        ]);
         const mediaMsgs = mediaR?.messages || [];
-
-        // ── Lay file messages ──
-        const fileR = await DataAccessor.getFileMessages({
-          zaloId: activeAccountId!,
-          threadId: activeThreadId,
-          limit: 50,
-          offset: 0,
-        });
         const fileMsgs = fileR?.messages || [];
 
         // Build danh sach Boss URLs de preload

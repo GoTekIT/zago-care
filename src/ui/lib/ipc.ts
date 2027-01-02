@@ -997,6 +997,7 @@ declare global {
       logs: {
         getBuffer: () => Promise<{ ts: number; level: string; msg: string }[]>;
         clear:     () => Promise<boolean>;
+        setSubscribed?: (active: boolean) => void;
         /**
          * Write one renderer log line to the main process log (IPC 'log:append', prefix [renderer]).
          * Usually not called directly: Logger (src/utils/Logger) sends warn/error/notice by itself.

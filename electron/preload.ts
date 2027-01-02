@@ -607,6 +607,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   logs: {
     getBuffer: () => ipcRenderer.invoke('log:getBuffer'),
     clear:     () => ipcRenderer.invoke('log:clear'),
+    setSubscribed: (active: boolean) => ipcRenderer.send('log:setSubscribed', !!active),
     // Renderer → Log (main Logger, prefix [renderer]). Fire-and-forget; main masks secrets itself + limits the rate.
     append:    (level: string, msg: string) => ipcRenderer.send('log:append', { level, msg }),
   },
@@ -1329,6 +1330,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       'app:windowFocus',
       'app:drawBadge',
       'log:entry',
+      'log:entryBatch',
       'crm:queueUpdate',
       'crm:queueStatus',
       'crm:rateLimitHit',

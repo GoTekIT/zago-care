@@ -40,19 +40,21 @@ export function zaloCodeToEmoji(code: string): string {
   return ZALO_CODE_TO_EMOJI[code] ?? code;
 }
 
-/** Replaces all Zalo codes in the text with Unicode emoji */
+const SORTED_ZALO_CODES = Object.keys(ZALO_CODE_TO_EMOJI).sort((a, b) => b.length - a.length);
+const ZALO_EMOJI_REGEX = new RegExp(
+  SORTED_ZALO_CODES.map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'),
+  'g',
+);
+const ZALO_CODE_TRIGGER_REGEX = /[:;/_\->|&$]|--b|[x8bp]-\)/;
+
+/** Replaces all Zalo codes in the text with Unicode emoji (single compiled regex pass) */
 export function convertZaloEmojis(text: string): string {
   if (!text) return text;
   const direct = ZALO_CODE_TO_EMOJI[text];
   if (direct) return direct;
-  const sorted = Object.keys(ZALO_CODE_TO_EMOJI).sort((a, b) => b.length - a.length);
-  let result = text;
-  for (const code of sorted) {
-    if (result.includes(code)) {
-      result = result.split(code).join(ZALO_CODE_TO_EMOJI[code]);
-    }
-  }
-  return result;
+  if (!ZALO_CODE_TRIGGER_REGEX.test(text)) return text;
+  ZALO_EMOJI_REGEX.lastIndex = 0;
+  return text.replace(ZALO_EMOJI_REGEX, (match) => ZALO_CODE_TO_EMOJI[match] ?? match);
 }
 
 /** Map Unicode emoji → Zalo reaction code (used when sending a reaction) */

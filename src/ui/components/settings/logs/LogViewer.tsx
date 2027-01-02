@@ -34,16 +34,30 @@ export default function LogViewer() {
   const [autoScroll, setAutoScroll] = useState(true);
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  // Load the existing buffer + listen for new log lines
+  // Load the existing buffer + subscribe to batched log lines only while mounted
   useEffect(() => {
+    ipc.logs?.setSubscribed?.(true);
     ipc.logs?.getBuffer().then((buf: LogEntry[]) => setEntries(buf || [])).catch(() => {});
-    const unsub = ipc.on?.('log:entry', (entry: LogEntry) => {
+    const unsubBatch = ipc.on?.('log:entryBatch', (batch: LogEntry[]) => {
+      if (!Array.isArray(batch) || batch.length === 0) return;
+      setEntries(prev => {
+        const next = prev.length + batch.length > MAX_RENDER
+          ? [...prev.slice(Math.max(0, prev.length + batch.length - MAX_RENDER)), ...batch]
+          : [...prev, ...batch];
+        return next.length > MAX_RENDER ? next.slice(next.length - MAX_RENDER) : next;
+      });
+    });
+    const unsubSingle = ipc.on?.('log:entry', (entry: LogEntry) => {
       setEntries(prev => {
         const next = [...prev, entry];
         return next.length > MAX_RENDER ? next.slice(next.length - MAX_RENDER) : next;
       });
     });
-    return () => { unsub?.(); };
+    return () => {
+      ipc.logs?.setSubscribed?.(false);
+      unsubBatch?.();
+      unsubSingle?.();
+    };
   }, []);
 
   useEffect(() => {

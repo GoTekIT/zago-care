@@ -4,12 +4,16 @@
  * TelegramMiniAppHost in App).
  * Open / close state lives in useChatWindowDialogs (+ useMediaViewers); actions live in useMessageActions.
  */
+import React, { Suspense } from 'react';
 import MediaGalleryViewer from '../../media/MediaGalleryViewer';
 import MessageContextMenu from '../../messages/MessageContextMenu';
 import VideoPlayer from '../../media/VideoPlayer';
 import { type Channel, getChannelLabel } from '@/../configs/channels/channelConfig';
 import { QuickEventDialog, QuickNoteDialog } from '../../quick/QuickErpDialogs';
-import { QuickTaskFromMessages } from '../../quick/QuickTaskFromMessages';
+// Lazy-load QuickTaskFromMessages so TaskEditorDrawer (react-quill-new + quill.snow.css + dompurify) stays out of the startup bundle
+const QuickTaskFromMessages = React.lazy(() =>
+  import('../../quick/QuickTaskFromMessages').then((m) => ({ default: m.QuickTaskFromMessages })),
+);
 import { eventDraftFromMessages, noteDraftFromMessages } from '@/lib/chat/erp/messageToErp';
 import { CHANNEL, isTelegram, isZalo } from '@/lib/channels/channelHelper';
 import { myDocumentsThreadId } from '@/lib/chat/zalo/myDocuments';
@@ -193,7 +197,11 @@ export function ChatWindowModals(props: ChatWindowModalsProps) {
           return <QuickNoteDialog initial={noteDraftFromMessages(sources, ctx)} onClose={() => setErpDraft(null)} />;
         }
         if (erpDraft.kind === 'task') {
-          return <QuickTaskFromMessages msgs={erpDraft.msgs} sources={sources} ctx={ctx} onClose={() => setErpDraft(null)} />;
+          return (
+            <Suspense fallback={null}>
+              <QuickTaskFromMessages msgs={erpDraft.msgs} sources={sources} ctx={ctx} onClose={() => setErpDraft(null)} />
+            </Suspense>
+          );
         }
         const draft = eventDraftFromMessages(sources, ctx);
         const linkedMsg = erpDraft.msgs[draft.sourceIndex];

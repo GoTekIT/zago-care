@@ -747,13 +747,89 @@ class DatabaseService {
         }
     }
 
+    /** Per-connection prepared-statement LRU cache (avoids recompiling hot SQLite statements on every call). */
+    private static readonly stmtCacheByConn = new WeakMap<object, Map<string, BetterSqlite3.Statement>>();
+    private static readonly MAX_STMT_CACHE = 384;
+    /** Per-connection cache of active accounts (with decrypted cookies) + fb_accounts.id → facebook_id map. */
+    private static readonly accountsCacheByConn = new WeakMap<object, Account[]>();
+    private static readonly fbIdCacheByConn = new WeakMap<object, Map<string, string>>();
+
+    private prepareCached(c: BetterSqlite3.Database, sql: string): BetterSqlite3.Statement {
+        // Skip caching very long or dynamic multi-placeholder IN (...) statements to keep the LRU hot.
+        if (sql.length > 2400 || sql.includes('IN (?, ?, ?, ?)')) {
+            return c.prepare(sql);
+        }
+        let cache = DatabaseService.stmtCacheByConn.get(c);
+        if (!cache) {
+            cache = new Map();
+            DatabaseService.stmtCacheByConn.set(c, cache);
+        }
+        const hit = cache.get(sql);
+        if (hit) {
+            // Refresh LRU recency
+            cache.delete(sql);
+            cache.set(sql, hit);
+            return hit;
+        }
+        const stmt = c.prepare(sql);
+        if (cache.size >= DatabaseService.MAX_STMT_CACHE) {
+            const oldest = cache.keys().next().value;
+            if (oldest !== undefined) cache.delete(oldest);
+        }
+        cache.set(sql, stmt);
+        return stmt;
+    }
+
+    private invalidateAccountsCache(c?: BetterSqlite3.Database | null): void {
+        const target = c ?? currentDb();
+        if (target) DatabaseService.accountsCacheByConn.delete(target);
+    }
+
+    private invalidateFbIdCache(c?: BetterSqlite3.Database | null): void {
+        const target = c ?? currentDb();
+        if (target) DatabaseService.fbIdCacheByConn.delete(target);
+    }
+
+    private resolveFbOwnerIdCached(accountId: string): string {
+        if (!accountId) return accountId;
+        const c = currentDb();
+        if (!c || !c.open) return accountId;
+        let map = DatabaseService.fbIdCacheByConn.get(c);
+        if (map && map.has(accountId)) return map.get(accountId)!;
+        try {
+            const fbAcc = this.queryOne<{ facebook_id?: string }>(`SELECT facebook_id FROM fb_accounts WHERE id = ?`, [accountId]);
+            const resolved = fbAcc?.facebook_id ? String(fbAcc.facebook_id) : accountId;
+            if (fbAcc?.facebook_id) {
+                if (!map) {
+                    map = new Map();
+                    DatabaseService.fbIdCacheByConn.set(c, map);
+                }
+                map.set(accountId, resolved);
+            }
+            return resolved;
+        } catch {
+            return accountId;
+        }
+    }
+
     public exec(sql: string): void {
-        conn().exec(sql);
+        const c = conn();
+        c.exec(sql);
+        if (/\b(?:ALTER|DROP|CREATE)\s+TABLE\b/i.test(sql)) {
+            DatabaseService.stmtCacheByConn.delete(c);
+            DatabaseService.knownColumns.delete(c);
+        }
+        if (/\b(?:UPDATE|INSERT|DELETE)\b[^;]*\baccounts\b/i.test(sql)) {
+            DatabaseService.accountsCacheByConn.delete(c);
+        }
+        if (/\b(?:UPDATE|INSERT|DELETE)\b[^;]*\bfb_accounts\b/i.test(sql)) {
+            DatabaseService.fbIdCacheByConn.delete(c);
+        }
     }
 
     public run(sql: string, params: any[] = []): void {
         try {
-            conn().prepare(sql).run(...params);
+            this.prepareCached(conn(), sql).run(...params);
         } catch (err: any) {
             // Do not log parameter values: they can contain message text,
             // tokens, or contact data. Counts still identify missing binds.
@@ -768,7 +844,7 @@ class DatabaseService {
 
     /** Execute SQL without flushing to disk - same as run() now (WAL auto-writes) */
     private runNoSave(sql: string, params: any[] = []): void {
-        conn().prepare(sql).run(...params);
+        this.prepareCached(conn(), sql).run(...params);
     }
 
     /** Run an INSERT and return the new rowid. */
@@ -778,7 +854,7 @@ class DatabaseService {
             if (!dbClosing) Logger.warn(`[DatabaseService] runInsert skipped (DB not ready) | SQL: ${sql.slice(0, 120)}`);
             return 0;
         }
-        const result = c.prepare(sql).run(...params);
+        const result = this.prepareCached(c, sql).run(...params);
         return Number(result.lastInsertRowid) || 0;
     }
 
@@ -789,7 +865,7 @@ class DatabaseService {
             if (!dbClosing) Logger.warn(`[DatabaseService] runChanges skipped (DB not ready) | SQL: ${sql.slice(0, 120)}`);
             return 0;
         }
-        return Number(c.prepare(sql).run(...params).changes) || 0;
+        return Number(this.prepareCached(c, sql).run(...params).changes) || 0;
     }
 
     /**
@@ -878,7 +954,7 @@ class DatabaseService {
                 if (!dbClosing) Logger.warn(`[DatabaseService] Query skipped (DB not ready) | SQL: ${sql.slice(0, 120)}`);
                 return [];
             }
-            return c.prepare(sql).all(...params) as T[];
+            return this.prepareCached(c, sql).all(...params) as T[];
         } catch (err: any) {
             Logger.error(`[DatabaseService] Query error: ${err.message} | SQL: ${sql}`);
             return [];
@@ -949,7 +1025,7 @@ class DatabaseService {
                 if (!dbClosing) Logger.warn(`[DatabaseService] QueryOne skipped (DB not ready) | SQL: ${sql.slice(0, 120)}`);
                 return undefined;
             }
-            return c.prepare(sql).get(...params) as T | undefined;
+            return this.prepareCached(c, sql).get(...params) as T | undefined;
         } catch (err: any) {
             Logger.error(`[DatabaseService] QueryOne error: ${err.message} | SQL: ${sql}`);
             return undefined;
@@ -1726,32 +1802,44 @@ class DatabaseService {
         try { this.exec(`ALTER TABLE ai_knowledge_docs ADD COLUMN channel TEXT NOT NULL DEFAULT 'all'`); } catch {}
         try { this.exec(`ALTER TABLE ai_learned_memories ADD COLUMN channel TEXT NOT NULL DEFAULT 'zalo'`); } catch {}
         try { this.exec(`CREATE INDEX IF NOT EXISTS idx_ai_learned_memories_ch ON ai_learned_memories(channel, approved, confidence DESC, updated_at DESC)`); } catch {}
-        // Backfill legacy memories to exact channel using accounts/fb_accounts + purge raw JSON media artifacts
+        // Backfill legacy memories to exact channel using accounts/fb_accounts + purge raw JSON media artifacts (one-time gated)
         try {
-            this.exec(`
-                UPDATE ai_learned_memories
-                SET channel = CASE
-                    WHEN EXISTS (SELECT 1 FROM fb_accounts fa WHERE fa.id = ai_learned_memories.owner_zalo_id OR fa.facebook_id = ai_learned_memories.owner_zalo_id) THEN 'facebook'
-                    WHEN COALESCE((SELECT a.channel FROM accounts a WHERE a.zalo_id = ai_learned_memories.owner_zalo_id LIMIT 1), '') LIKE 'telegram%' THEN 'telegram'
-                    WHEN COALESCE((SELECT a.channel FROM accounts a WHERE a.zalo_id = ai_learned_memories.owner_zalo_id LIMIT 1), '') = 'facebook' THEN 'facebook'
-                    ELSE 'zalo'
-                END
-                WHERE owner_zalo_id != ''
-            `);
-            this.exec(`
-                DELETE FROM ai_learned_memories
-                WHERE answer LIKE '{"title":"%' OR answer LIKE '{"params":"%' OR answer LIKE '{"msg":"Tin nhắn đã bị thu hồi%'
-                   OR question LIKE '{"params":"%' OR question LIKE '{"msg":"Tin nhắn đã bị thu hồi%'
-                   OR question LIKE '%ĐÂY LÀ TIN NHẮN TỰ ĐỘNG%' OR question LIKE '%tạm nghỉ%'
-            `);
-            // Purge training cursors & learned rows from logged-out accounts so only active accounts are tracked
-            this.exec(`
-                DELETE FROM ai_trained_threads
-                WHERE owner_zalo_id != ''
-                  AND owner_zalo_id NOT IN (SELECT zalo_id FROM accounts WHERE is_active = 1)
-                  AND owner_zalo_id NOT IN (SELECT id FROM fb_accounts WHERE status = 'connected')
-                  AND owner_zalo_id NOT IN (SELECT facebook_id FROM fb_accounts WHERE status = 'connected' AND facebook_id IS NOT NULL)
-            `);
+            const aiMemMigKey = 'migration_ai_learned_memories_cleanup_v1';
+            const aiMemMigDone = this.queryOne<{ value: string }>(
+                'SELECT value FROM app_settings WHERE key = ?',
+                [aiMemMigKey],
+            )?.value === 'done';
+            if (!aiMemMigDone) {
+                this.exec(`
+                    UPDATE ai_learned_memories
+                    SET channel = CASE
+                        WHEN EXISTS (SELECT 1 FROM fb_accounts fa WHERE fa.id = ai_learned_memories.owner_zalo_id OR fa.facebook_id = ai_learned_memories.owner_zalo_id) THEN 'facebook'
+                        WHEN COALESCE((SELECT a.channel FROM accounts a WHERE a.zalo_id = ai_learned_memories.owner_zalo_id LIMIT 1), '') LIKE 'telegram%' THEN 'telegram'
+                        WHEN COALESCE((SELECT a.channel FROM accounts a WHERE a.zalo_id = ai_learned_memories.owner_zalo_id LIMIT 1), '') = 'facebook' THEN 'facebook'
+                        ELSE 'zalo'
+                    END
+                    WHERE owner_zalo_id != ''
+                `);
+                this.exec(`
+                    DELETE FROM ai_learned_memories
+                    WHERE answer LIKE '{"title":"%' OR answer LIKE '{"params":"%' OR answer LIKE '{"msg":"Tin nhắn đã bị thu hồi%'
+                       OR question LIKE '{"params":"%' OR question LIKE '{"msg":"Tin nhắn đã bị thu hồi%'
+                       OR question LIKE '%ĐÂY LÀ TIN NHẮN TỰ ĐỘNG%' OR question LIKE '%tạm nghỉ%'
+                `);
+                // Purge training cursors & learned rows from logged-out accounts so only active accounts are tracked
+                this.exec(`
+                    DELETE FROM ai_trained_threads
+                    WHERE owner_zalo_id != ''
+                      AND owner_zalo_id NOT IN (SELECT zalo_id FROM accounts WHERE is_active = 1)
+                      AND owner_zalo_id NOT IN (SELECT id FROM fb_accounts WHERE status = 'connected')
+                      AND owner_zalo_id NOT IN (SELECT facebook_id FROM fb_accounts WHERE status = 'connected' AND facebook_id IS NOT NULL)
+                `);
+                this.run(
+                    `INSERT INTO app_settings (key, value, updated_at) VALUES (?, 'done', datetime('now'))
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+                    [aiMemMigKey],
+                );
+            }
         } catch {}
 
         this.exec(`
@@ -2632,15 +2720,27 @@ class DatabaseService {
             Logger.warn(`[DatabaseService] Migration channel indexes: ${err.message}`);
         }
 
-        // ─── Migration: add channel to workflows + backfill legacy rows ───────
+        // ─── Migration: add channel to workflows + backfill legacy rows (one-time gated) ───────
         try {
-            const workflowCols = this.query<any>(`PRAGMA table_info(workflows)`);
-            if (workflowCols.length > 0 && !workflowCols.some((c: any) => c.name === 'channel')) {
-                conn().exec(`ALTER TABLE workflows ADD COLUMN channel TEXT NOT NULL DEFAULT 'zalo'`);
-                Logger.log('[DatabaseService] Migration: added channel column to workflows');
+            const wfMigKey = 'migration_workflows_channel_v1';
+            const wfMigDone = this.queryOne<{ value: string }>(
+                'SELECT value FROM app_settings WHERE key = ?',
+                [wfMigKey],
+            )?.value === 'done';
+            if (!wfMigDone) {
+                const workflowCols = this.query<any>(`PRAGMA table_info(workflows)`);
+                if (workflowCols.length > 0 && !workflowCols.some((c: any) => c.name === 'channel')) {
+                    conn().exec(`ALTER TABLE workflows ADD COLUMN channel TEXT NOT NULL DEFAULT 'zalo'`);
+                    Logger.log('[DatabaseService] Migration: added channel column to workflows');
+                }
+                conn().exec(`UPDATE workflows SET channel = 'zalo' WHERE channel IS NULL OR TRIM(channel) = ''`);
+                this.run(
+                    `INSERT INTO app_settings (key, value, updated_at) VALUES (?, 'done', datetime('now'))
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+                    [wfMigKey],
+                );
+                this.save();
             }
-            conn().exec(`UPDATE workflows SET channel = 'zalo' WHERE channel IS NULL OR TRIM(channel) = ''`);
-            this.save();
         } catch (err: any) {
             Logger.warn(`[DatabaseService] workflow channel migration warning: ${err.message}`);
         }
@@ -2672,62 +2772,68 @@ class DatabaseService {
         }
 
         // ─── Migration: add channel to CRM tables ──────────────────────────────
-        // ─── Migration B5: fix contacts & messages owner_zalo_id UUID → facebook_id ──
+        // ─── Migration B5: fix contacts & messages owner_zalo_id UUID → facebook_id (one-time gated) ──
         // Migration B3 incorrectly used account_id (UUID) as owner_zalo_id.
         // This rewrites them to the real facebook_id so UI queries match.
         try {
-            const migrateFacebookOwner = (fromOwnerId: string, toOwnerId: string) => {
-                // A target owner can already contain the same contact/message.
-                // Preserve both rows when that happens: the target is already
-                // usable and automatic deduplication could discard user data.
-                const contactsFixed = conn().prepare(
-                    `UPDATE OR IGNORE contacts
-                     SET owner_zalo_id = ?
-                     WHERE owner_zalo_id = ? AND channel = 'facebook'`,
-                ).run(toOwnerId, fromOwnerId);
-                const messagesFixed = conn().prepare(
-                    `UPDATE OR IGNORE messages
-                     SET owner_zalo_id = ?
-                     WHERE owner_zalo_id = ? AND channel = 'facebook'`,
-                ).run(toOwnerId, fromOwnerId);
-                return {
-                    contactsFixed: Number(contactsFixed.changes || 0),
-                    messagesFixed: Number(messagesFixed.changes || 0),
+            const b5MigKey = 'migration_fb_owner_b5_v1';
+            const b5MigDone = this.queryOne<{ value: string }>(
+                'SELECT value FROM app_settings WHERE key = ?',
+                [b5MigKey],
+            )?.value === 'done';
+            if (!b5MigDone) {
+                const migrateFacebookOwner = (fromOwnerId: string, toOwnerId: string) => {
+                    const contactsFixed = conn().prepare(
+                        `UPDATE OR IGNORE contacts
+                         SET owner_zalo_id = ?
+                         WHERE owner_zalo_id = ? AND channel = 'facebook'`,
+                    ).run(toOwnerId, fromOwnerId);
+                    const messagesFixed = conn().prepare(
+                        `UPDATE OR IGNORE messages
+                         SET owner_zalo_id = ?
+                         WHERE owner_zalo_id = ? AND channel = 'facebook'`,
+                    ).run(toOwnerId, fromOwnerId);
+                    return {
+                        contactsFixed: Number(contactsFixed.changes || 0),
+                        messagesFixed: Number(messagesFixed.changes || 0),
+                    };
                 };
-            };
 
-            const fbAccs = this.query<any>(
-                `SELECT id, facebook_id FROM fb_accounts WHERE facebook_id IS NOT NULL AND facebook_id != ''`
-            );
-            for (const acc of fbAccs) {
-                if (acc.id === acc.facebook_id) continue; // already correct
-                const migrated = migrateFacebookOwner(acc.id, acc.facebook_id);
-                if (migrated.contactsFixed > 0 || migrated.messagesFixed > 0) {
-                    Logger.log(`[DatabaseService] ✅ Migration B5: Rewrote owner_zalo_id ${acc.id} → ${acc.facebook_id} (contacts: ${migrated.contactsFixed}, messages: ${migrated.messagesFixed})`);
-                }
-            }
-            // Also fix any stale UUIDs from previously deleted accounts
-            // Find contacts/messages with UUID owner_zalo_id that match no current fb_accounts
-            const staleContacts = this.query<any>(
-                `SELECT DISTINCT c.owner_zalo_id FROM contacts c
-                 WHERE c.channel = 'facebook'
-                 AND c.owner_zalo_id NOT GLOB '[0-9]*'
-                 AND NOT EXISTS (SELECT 1 FROM fb_accounts f WHERE f.id = c.owner_zalo_id)`
-            );
-            for (const sc of staleContacts) {
-                // Try to find fb_account by matching thread data
-                const sample = this.queryOne<any>(
-                    `SELECT t.account_id FROM fb_threads t
-                     JOIN contacts c ON c.contact_id = t.id
-                     WHERE c.owner_zalo_id = ? LIMIT 1`, [sc.owner_zalo_id]
+                const fbAccs = this.query<any>(
+                    `SELECT id, facebook_id FROM fb_accounts WHERE facebook_id IS NOT NULL AND facebook_id != ''`
                 );
-                if (sample?.account_id) {
-                    const fbAcc = this.queryOne<any>(`SELECT facebook_id FROM fb_accounts WHERE id = ?`, [sample.account_id]);
-                    if (fbAcc?.facebook_id) {
-                        migrateFacebookOwner(sc.owner_zalo_id, fbAcc.facebook_id);
-                        Logger.log(`[DatabaseService] ✅ Migration B5: Fixed stale UUID ${sc.owner_zalo_id} → ${fbAcc.facebook_id}`);
+                for (const acc of fbAccs) {
+                    if (acc.id === acc.facebook_id) continue; // already correct
+                    const migrated = migrateFacebookOwner(acc.id, acc.facebook_id);
+                    if (migrated.contactsFixed > 0 || migrated.messagesFixed > 0) {
+                        Logger.log(`[DatabaseService] ✅ Migration B5: Rewrote owner_zalo_id ${acc.id} → ${acc.facebook_id} (contacts: ${migrated.contactsFixed}, messages: ${migrated.messagesFixed})`);
                     }
                 }
+                const staleContacts = this.query<any>(
+                    `SELECT DISTINCT c.owner_zalo_id FROM contacts c
+                     WHERE c.channel = 'facebook'
+                     AND c.owner_zalo_id NOT GLOB '[0-9]*'
+                     AND NOT EXISTS (SELECT 1 FROM fb_accounts f WHERE f.id = c.owner_zalo_id)`
+                );
+                for (const sc of staleContacts) {
+                    const sample = this.queryOne<any>(
+                        `SELECT t.account_id FROM fb_threads t
+                         JOIN contacts c ON c.contact_id = t.id
+                         WHERE c.owner_zalo_id = ? LIMIT 1`, [sc.owner_zalo_id]
+                    );
+                    if (sample?.account_id) {
+                        const fbAcc = this.queryOne<any>(`SELECT facebook_id FROM fb_accounts WHERE id = ?`, [sample.account_id]);
+                        if (fbAcc?.facebook_id) {
+                            migrateFacebookOwner(sc.owner_zalo_id, fbAcc.facebook_id);
+                            Logger.log(`[DatabaseService] ✅ Migration B5: Fixed stale UUID ${sc.owner_zalo_id} → ${fbAcc.facebook_id}`);
+                        }
+                    }
+                }
+                this.run(
+                    `INSERT INTO app_settings (key, value, updated_at) VALUES (?, 'done', datetime('now'))
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+                    [b5MigKey],
+                );
             }
         } catch (err: any) {
             Logger.warn(`[DatabaseService] Migration B5 fix owner_zalo_id: ${err.message}`);
@@ -2802,6 +2908,8 @@ class DatabaseService {
                 this.save();
                 Logger.log('[DatabaseService] Migration: created page_group_member table');
             }
+            // Composite index on (owner_zalo_id, member_id) avoids full account-wide scans in applyFBPeople & lookupKnownMember
+            conn().exec(`CREATE INDEX IF NOT EXISTS idx_group_member_member ON page_group_member(owner_zalo_id, member_id)`);
         } catch (err: any) {
             Logger.warn(`[DatabaseService] page_group_member migration warning: ${err.message}`);
         }
@@ -3124,9 +3232,39 @@ class DatabaseService {
             }
             if (needSave) this.save();
             this.ensureMarkedUnreadSchema();
-            // Reset is_cov_bot=0 and has_main_app=0 to NULL so existing contacts get re-checked
-            try { conn().exec(`UPDATE contacts SET is_cov_bot = NULL WHERE is_cov_bot = 0 AND channel = 'telegram_user'`); } catch {}
-            try { conn().exec(`UPDATE contacts SET has_main_app = NULL WHERE has_main_app = 0 AND channel = 'telegram_user'`); } catch {}
+            // One-time reset of legacy is_cov_bot=0 / has_main_app=0 (previously ran unconditionally on every startup!)
+            try {
+                const botResetKey = 'migration_tg_bot_flags_reset_v1';
+                const botResetDone = this.queryOne<{ value: string }>(
+                    'SELECT value FROM app_settings WHERE key = ?',
+                    [botResetKey],
+                )?.value === 'done';
+                if (!botResetDone) {
+                    conn().exec(`UPDATE contacts SET is_cov_bot = NULL WHERE is_cov_bot = 0 AND channel = 'telegram_user'`);
+                    conn().exec(`UPDATE contacts SET has_main_app = NULL WHERE has_main_app = 0 AND channel = 'telegram_user'`);
+                    this.run(
+                        `INSERT INTO app_settings (key, value, updated_at) VALUES (?, 'done', datetime('now'))
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+                        [botResetKey],
+                    );
+                }
+            } catch {}
+            // One-time normalization of NULL is_in_others -> 0 so inbox queries can use idx_contacts_owner_others_time directly
+            try {
+                const othersNormKey = 'migration_contacts_is_in_others_nonnull_v1';
+                const othersNormDone = this.queryOne<{ value: string }>(
+                    'SELECT value FROM app_settings WHERE key = ?',
+                    [othersNormKey],
+                )?.value === 'done';
+                if (!othersNormDone) {
+                    conn().exec(`UPDATE contacts SET is_in_others = 0 WHERE is_in_others IS NULL`);
+                    this.run(
+                        `INSERT INTO app_settings (key, value, updated_at) VALUES (?, 'done', datetime('now'))
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+                        [othersNormKey],
+                    );
+                }
+            } catch {}
         } catch (err: any) {
             Logger.warn(`[DatabaseService] contacts flags migration warning: ${err.message}`);
         }
@@ -4367,6 +4505,7 @@ class DatabaseService {
                last_seen=datetime('now')`,
             [account.zalo_id, account.full_name, account.avatar_url, normalizedPhone, username, isBusiness, account.imei, account.user_agent, cookiesToStore, account.is_active, account.created_at, channel, isBusiness]
         );
+        this.invalidateAccountsCache();
     }
 
     /**
@@ -4386,8 +4525,36 @@ class DatabaseService {
 
     public getAccounts(): Account[] {
         if (!this.initialized) return [];
+        const c = currentDb();
+        if (c && c.open) {
+            const cached = DatabaseService.accountsCacheByConn.get(c);
+            if (cached) return cached.map((acc) => ({ ...acc }));
+        }
         const accounts = this.query<Account>('SELECT * FROM accounts WHERE is_active = 1 ORDER BY created_at');
-        return accounts.map((acc) => ({ ...acc, cookies: this.decryptCookies(acc.cookies) }));
+        const decrypted = accounts.map((acc) => ({ ...acc, cookies: this.decryptCookies(acc.cookies) }));
+        if (c && c.open) {
+            DatabaseService.accountsCacheByConn.set(c, decrypted);
+        }
+        return decrypted.map((acc) => ({ ...acc }));
+    }
+
+    /** Fast metadata-only lookup for send2me_id without invoking OS safeStorage decryption. */
+    public getAccountSend2MeId(zaloId: string): string | null {
+        if (!this.initialized || !zaloId) return null;
+        try {
+            const c = currentDb();
+            if (c && c.open) {
+                const cached = DatabaseService.accountsCacheByConn.get(c);
+                if (cached) {
+                    const hit = cached.find((a) => a.zalo_id === zaloId);
+                    return (hit as any)?.send2me_id || null;
+                }
+            }
+            const row = this.queryOne<{ send2me_id?: string | null }>('SELECT send2me_id FROM accounts WHERE zalo_id = ? LIMIT 1', [zaloId]);
+            return row?.send2me_id || null;
+        } catch {
+            return null;
+        }
     }
 
     /** Write the latest Zalo session of a connection (synced when the workspace changes), encrypted like saveAccount. */
@@ -4396,6 +4563,7 @@ class DatabaseService {
             `UPDATE accounts SET cookies = ?, imei = ?, user_agent = ? WHERE zalo_id = ?`,
             [this.encryptCookiesForStorage(cookies), imei, userAgent, zaloId],
         );
+        this.invalidateAccountsCache();
     }
 
     /**
@@ -4489,12 +4657,14 @@ class DatabaseService {
             Logger.warn(`[DatabaseService] encryptStoredCredentials (fb_accounts): ${err.message}`);
         }
         if (encrypted || cleared) {
+            this.invalidateAccountsCache();
             Logger.log(`[DatabaseService] Credentials at rest: encrypted ${encrypted} session(s), removed ${cleared} raw cookie copy(ies)`);
         }
     }
 
     public deleteAccount(zaloId: string): void {
         this.run('UPDATE accounts SET is_active = 0 WHERE zalo_id = ?', [zaloId]);
+        this.invalidateAccountsCache();
     }
 
     /**
@@ -4533,10 +4703,11 @@ class DatabaseService {
     /** Save the My Documents conversation ID of a Zalo account (only writes when it changes). */
     public setAccountSend2MeId(zaloId: string, send2meId: string): void {
         if (!this.initialized || !zaloId || !send2meId) return;
-        this.run(
+        const changed = this.runChanges(
             `UPDATE accounts SET send2me_id = ? WHERE zalo_id = ? AND COALESCE(send2me_id, '') != ?`,
             [send2meId, zaloId, send2meId],
         );
+        if (changed > 0) this.invalidateAccountsCache();
     }
 
     /**
@@ -4623,6 +4794,8 @@ class DatabaseService {
 
         // Last: hard-delete the account
         this.run('DELETE FROM accounts WHERE zalo_id = ?', [zaloId]);
+        this.invalidateAccountsCache();
+        if (isFB) this.invalidateFbIdCache();
 
         Logger.log(`[DatabaseService] Deleted all data for account: ${zaloId} (isFB=${isFB})`);
     }
@@ -4651,12 +4824,14 @@ class DatabaseService {
 
     public updateAccountLastSeen(zaloId: string): void {
         this.run('UPDATE accounts SET last_seen = datetime(\'now\') WHERE zalo_id = ?', [zaloId]);
+        this.invalidateAccountsCache();
     }
 
     /** Update the phone number of the account */
     public updateAccountPhone(zaloId: string, phone: string): void {
         if (!this.initialized) return;
         this.run('UPDATE accounts SET phone = ? WHERE zalo_id = ?', [this.normalizeVietnamPhone(phone), zaloId]);
+        this.invalidateAccountsCache();
     }
 
     /**
@@ -4690,6 +4865,7 @@ class DatabaseService {
             `UPDATE accounts SET ${fields.join(', ')} WHERE zalo_id = ?`,
             values
         );
+        this.invalidateAccountsCache();
     }
 
     /** Writes the account's Zalo Business flag (0 / 1); true when the value really changed (to notify the UI). */
@@ -4698,6 +4874,7 @@ class DatabaseService {
         const row = this.queryOne<{ is_business: number | null }>('SELECT is_business FROM accounts WHERE zalo_id = ?', [zaloId]);
         if (!row || Number(row.is_business || 0) === isBusiness) return false;
         this.run('UPDATE accounts SET is_business = ? WHERE zalo_id = ?', [isBusiness, zaloId]);
+        this.invalidateAccountsCache();
         return true;
     }
 
@@ -4710,6 +4887,7 @@ class DatabaseService {
     /** Marks the listener status (1 = active, 0 = dead/failed) */
     public setListenerActive(zaloId: string, active: boolean): void {
         this.run('UPDATE accounts SET listener_active = ? WHERE zalo_id = ?', [active ? 1 : 0, zaloId]);
+        this.invalidateAccountsCache();
     }
 
     // ─── Proxy CRUD ───────────────────────────────────────────────────────────
@@ -4743,8 +4921,9 @@ class DatabaseService {
 
     /** Deletes a proxy and removes it from every account using it */
     public deleteProxy(id: number): void {
-        conn().prepare(`UPDATE accounts SET proxy_id = NULL WHERE proxy_id = ?`).run(id);
-        conn().prepare(`DELETE FROM proxies WHERE id = ?`).run(id);
+        this.run(`UPDATE accounts SET proxy_id = NULL WHERE proxy_id = ?`, [id]);
+        this.run(`DELETE FROM proxies WHERE id = ?`, [id]);
+        this.invalidateAccountsCache();
     }
 
     /** Gets the list of proxies with the number of accounts using them */
@@ -4766,6 +4945,7 @@ class DatabaseService {
     /** Attaches / detaches a proxy for an account */
     public setAccountProxy(zaloId: string, proxyId: number | null): void {
         this.run('UPDATE accounts SET proxy_id = ? WHERE zalo_id = ?', [proxyId, zaloId]);
+        this.invalidateAccountsCache();
     }
 
     /** Gets the proxy attached to the account (null if none) */
@@ -5998,10 +6178,10 @@ class DatabaseService {
             params.push(...search.params);
         }
         if (opts?.othersOnly) {
-            conditions.push('COALESCE(is_in_others, 0) = 1');
+            conditions.push('is_in_others = 1');
         }
         if (opts?.excludeOthers) {
-            conditions.push('COALESCE(is_in_others, 0) = 0');
+            conditions.push('is_in_others = 0');
         }
         if (opts?.unreadOnly) {
             conditions.push('unread_count > 0');
@@ -6046,13 +6226,30 @@ class DatabaseService {
             : 0;
         const pagination = limit > 0 ? ' LIMIT ? OFFSET ?' : '';
         if (limit > 0) params.push(limit, offset);
-        // is_replied: replied / not replied based on the real newest message (shared/chat/replyState), computed here so the list is correct
-        // on app open (previously kept only in memory, lost after a restart)
-        const select = `SELECT contacts.*, ${this.replyStateColumnSql()} AS is_replied FROM contacts WHERE ${where}`;
+        // is_replied: replied / not replied based on the real newest message (shared/chat/replyState).
+        // When paginating regular inbox views, paginate contacts FIRST in a CTE so the correlated
+        // messages lookup runs at most `limit` times (e.g. 50) instead of across all contacts.
+        // For unrepliedOnly, filter directly in WHERE so SQLite walks idx_contacts_owner_others_time
+        // newest-first and stops as soon as offset+limit matches are collected.
+        const withMarked = this.hasColumn('contacts', 'reply_marked_at');
+        if (opts?.unrepliedOnly) {
+            const replyExpr = contactReplyStateSql('contacts', withMarked);
+            return yield readAll(
+                `SELECT contacts.*, 0 AS is_replied FROM contacts WHERE ${where} AND (${replyExpr}) = 0 ORDER BY last_message_time DESC${pagination}`,
+                params,
+            );
+        }
+        if (limit > 0) {
+            const pageReplyExpr = contactReplyStateSql('page', withMarked);
+            return yield readAll(
+                `WITH page AS (SELECT * FROM contacts WHERE ${where} ORDER BY last_message_time DESC LIMIT ? OFFSET ?)
+                 SELECT page.*, ${pageReplyExpr} AS is_replied FROM page ORDER BY page.last_message_time DESC`,
+                params,
+            );
+        }
+        const select = `SELECT contacts.*, ${contactReplyStateSql('contacts', withMarked)} AS is_replied FROM contacts WHERE ${where}`;
         return yield readAll(
-            opts?.unrepliedOnly
-                ? `SELECT * FROM (${select}) WHERE is_replied = 0 ORDER BY last_message_time DESC${pagination}`
-                : `${select} ORDER BY last_message_time DESC${pagination}`,
+            `${select} ORDER BY last_message_time DESC`,
             params
         );
     }
@@ -7465,15 +7662,19 @@ class DatabaseService {
         if (!this.initialized || !msgIds.length) return;
         try {
             // Telegram: msg_id is unique only within 1 conversation → delete within that conversation only, never delete by a bare msg_id
-            const scoped = conn().prepare(`DELETE FROM messages WHERE owner_zalo_id = ? AND msg_id = ? AND ${SAME_THREAD_SQL}`);
-            const unscoped = conn().prepare(
+            const c = conn();
+            const scoped = this.prepareCached(c, `DELETE FROM messages WHERE owner_zalo_id = ? AND msg_id = ? AND ${SAME_THREAD_SQL}`);
+            const unscoped = this.prepareCached(
+                c,
                 `DELETE FROM messages WHERE owner_zalo_id = ? AND msg_id = ? AND COALESCE(channel, 'zalo') NOT IN ('telegram_user', 'telegram_bot')`,
             );
-            for (const msgId of msgIds) {
-                const scope = this.messageIdScope(ownerZaloId, String(msgId), threadId);
-                if (scope.params.length) scoped.run(ownerZaloId, String(msgId), scope.params[0]);
-                else unscoped.run(ownerZaloId, String(msgId));
-            }
+            c.transaction(() => {
+                for (const msgId of msgIds) {
+                    const scope = this.messageIdScope(ownerZaloId, String(msgId), threadId);
+                    if (scope.params.length) scoped.run(ownerZaloId, String(msgId), scope.params[0]);
+                    else unscoped.run(ownerZaloId, String(msgId));
+                }
+            })();
             this.save();
             Logger.log(`[DatabaseService] Deleted ${msgIds.length} messages for ${ownerZaloId}`);
         } catch (err: any) {
@@ -7487,12 +7688,16 @@ class DatabaseService {
     public markMessageDeletedByAdmin(ownerZaloId: string, msgIds: string[], deletedByUid: string): void {
         if (!this.initialized || !msgIds.length) return;
         try {
-            const stmt = conn().prepare(
+            const c = conn();
+            const stmt = this.prepareCached(
+                c,
                 `UPDATE messages SET deleted_by = ? WHERE owner_zalo_id = ? AND msg_id = ?`
             );
-            for (const msgId of msgIds) {
-                stmt.run(deletedByUid, ownerZaloId, String(msgId));
-            }
+            c.transaction(() => {
+                for (const msgId of msgIds) {
+                    stmt.run(deletedByUid, ownerZaloId, String(msgId));
+                }
+            })();
             this.save();
             Logger.log(`[DatabaseService] Marked ${msgIds.length} messages deleted_by=${deletedByUid} for ${ownerZaloId}`);
         } catch (err: any) {
@@ -7528,12 +7733,14 @@ class DatabaseService {
         return contactRow?.is_friend === 1;
     }
 
-    /** Saves the whole friend list to the DB (upsert) - batch: single prepare + single save */
+    /** Saves the whole friend list to the DB (upsert) - single SQLite transaction */
     public saveFriends(ownerZaloId: string, friends: Array<{ userId: string; displayName?: string; zaloName?: string; avatar?: string; phoneNumber?: string }>): void {
-        if (!this.initialized) return;
+        if (!this.initialized || !friends.length) return;
         const now = Date.now();
         try {
-            const stmt = conn().prepare(
+            const c = conn();
+            const stmt = this.prepareCached(
+                c,
                 `INSERT INTO friends (owner_zalo_id, user_id, display_name, avatar, phone, updated_at)
                  VALUES (?,?,?,?,?,?)
                  ON CONFLICT(owner_zalo_id, user_id) DO UPDATE SET
@@ -7542,10 +7749,12 @@ class DatabaseService {
                    phone=excluded.phone,
                    updated_at=excluded.updated_at`
             );
-            for (const f of friends) {
-                if (!f.userId) continue;
-                stmt.run(ownerZaloId, f.userId, f.displayName || f.zaloName || f.userId, f.avatar || '', this.normalizeVietnamPhone(f.phoneNumber || ''), now);
-            }
+            c.transaction(() => {
+                for (const f of friends) {
+                    if (!f.userId) continue;
+                    stmt.run(ownerZaloId, f.userId, f.displayName || f.zaloName || f.userId, f.avatar || '', this.normalizeVietnamPhone(f.phoneNumber || ''), now);
+                }
+            })();
             this.save();
             Logger.log(`[DatabaseService] Saved ${friends.length} friends for ${ownerZaloId}`);
         } catch (err: any) {
@@ -7554,13 +7763,15 @@ class DatabaseService {
     }
 
     /**
-     * Batch upsert contacts - single prepare + single disk write.
+     * Batch upsert contacts - single SQLite transaction.
      * Used by fetchAllFriendsInBackground instead of calling saveContact() row by row.
      */
     public saveContactsBatch(contacts: Array<Omit<Contact, 'id'>>): void {
         if (!this.initialized || contacts.length === 0) return;
         try {
-            const stmt = conn().prepare(
+            const c = conn();
+            const stmt = this.prepareCached(
+                c,
                 `INSERT INTO contacts (owner_zalo_id, contact_id, display_name, avatar_url, phone, is_friend, contact_type, unread_count, last_message, last_message_time)
                  VALUES (?,?,?,?,?,?,?,?,?,?)
                  ON CONFLICT(owner_zalo_id, contact_id) DO UPDATE SET
@@ -7570,14 +7781,16 @@ class DatabaseService {
                    is_friend=excluded.is_friend,
                    contact_type=excluded.contact_type`
             );
-            for (const c of contacts) {
-                const normalizedPhone = this.normalizeVietnamPhone(c.phone || '');
-                stmt.run(
-                    c.owner_zalo_id, c.contact_id, c.display_name, c.avatar_url,
-                    normalizedPhone, c.is_friend, c.contact_type,
-                    c.unread_count || 0, c.last_message || '', c.last_message_time || 0,
-                );
-            }
+            c.transaction(() => {
+                for (const ct of contacts) {
+                    const normalizedPhone = this.normalizeVietnamPhone(ct.phone || '');
+                    stmt.run(
+                        ct.owner_zalo_id, ct.contact_id, ct.display_name, ct.avatar_url,
+                        normalizedPhone, ct.is_friend, ct.contact_type,
+                        ct.unread_count || 0, ct.last_message || '', ct.last_message_time || 0,
+                    );
+                }
+            })();
             this.save();
             Logger.log(`[DatabaseService] Batch saved ${contacts.length} contacts`);
         } catch (err: any) {
@@ -7671,7 +7884,7 @@ class DatabaseService {
         }
     }
 
-    /** Saves a batch of requests (replaces everything for that direction) */
+    /** Saves a batch of requests (atomically replaces everything for that direction) */
     public saveFriendRequests(
         ownerZaloId: string,
         requests: Array<{ userId: string; displayName?: string; avatar?: string; phone?: string; msg?: string; createdAt?: number }>,
@@ -7679,20 +7892,21 @@ class DatabaseService {
     ): void {
         if (!this.initialized) return;
         try {
-            // Delete all old records for this direction, then insert the new ones
-            this.runNoSave(
-                `DELETE FROM friend_requests WHERE owner_zalo_id = ? AND direction = ?`,
-                [ownerZaloId, direction]
-            );
+            const c = conn();
             const now = Date.now();
-            const stmt = conn().prepare(
+            const delStmt = this.prepareCached(c, `DELETE FROM friend_requests WHERE owner_zalo_id = ? AND direction = ?`);
+            const insStmt = this.prepareCached(
+                c,
                 `INSERT OR IGNORE INTO friend_requests (owner_zalo_id, user_id, display_name, avatar, phone, direction, msg, created_at, updated_at)
                  VALUES (?,?,?,?,?,?,?,?,?)`
             );
-            for (const req of requests) {
-                if (!req.userId) continue;
-                stmt.run(ownerZaloId, req.userId, req.displayName || '', req.avatar || '', this.normalizeVietnamPhone(req.phone || ''), direction, req.msg || '', req.createdAt || now, now);
-            }
+            c.transaction(() => {
+                delStmt.run(ownerZaloId, direction);
+                for (const req of requests) {
+                    if (!req.userId) continue;
+                    insStmt.run(ownerZaloId, req.userId, req.displayName || '', req.avatar || '', this.normalizeVietnamPhone(req.phone || ''), direction, req.msg || '', req.createdAt || now, now);
+                }
+            })();
             this.save();
             Logger.log(`[DatabaseService] Saved ${requests.length} ${direction} friend requests for ${ownerZaloId}`);
         } catch (err: any) {
@@ -8567,30 +8781,34 @@ class DatabaseService {
     public saveStickers(stickers: any[]): void {
         if (!this.initialized || !stickers?.length) return;
         try {
-            const stmt = conn().prepare(
+            const c = conn();
+            const stmt = this.prepareCached(
+                c,
                 `INSERT OR REPLACE INTO stickers
                  (sticker_id, cat_id, type, text, sticker_url, sticker_sprite_url, checksum, data_json, unsupported, updated_at)
                  VALUES (?,?,?,?,?,?,?,?,?,?)`
             );
             const now = Date.now();
-            for (const s of stickers) {
-                try {
-                    stmt.run(
-                        s.id,
-                        s.cateId ?? s.catId ?? 0,
-                        s.type ?? 0,
-                        s.text ?? '',
-                        s.stickerUrl ?? '',
-                        s.stickerSpriteUrl ?? '',
-                        s.checksum ?? '',
-                        JSON.stringify(s),
-                        0,
-                        now,
-                    );
-                } catch (err: any) {
-                    Logger.warn(`[DB] saveStickers skip id=${s?.id}: ${err.message}`);
+            c.transaction(() => {
+                for (const s of stickers) {
+                    try {
+                        stmt.run(
+                            s.id,
+                            s.cateId ?? s.catId ?? 0,
+                            s.type ?? 0,
+                            s.text ?? '',
+                            s.stickerUrl ?? '',
+                            s.stickerSpriteUrl ?? '',
+                            s.checksum ?? '',
+                            JSON.stringify(s),
+                            0,
+                            now,
+                        );
+                    } catch (err: any) {
+                        Logger.warn(`[DB] saveStickers skip id=${s?.id}: ${err.message}`);
+                    }
                 }
-            }
+            })();
             this.save();
         } catch (err: any) {
             Logger.warn(`[DB] saveStickers error: ${err.message}`);
@@ -8636,26 +8854,30 @@ class DatabaseService {
     public saveStickerPacks(packs: any[]): void {
         if (!this.initialized || !packs?.length) return;
         try {
-            const stmt = conn().prepare(
+            const c = conn();
+            const stmt = this.prepareCached(
+                c,
                 `INSERT OR REPLACE INTO sticker_packs
                  (cat_id, name, thumb_url, sticker_count, data_json, updated_at)
                  VALUES (?,?,?,?,?,?)`
             );
             const now = Date.now();
-            for (const p of packs) {
-                try {
-                    stmt.run(
-                        p.catId ?? p.cat_id ?? 0,
-                        p.name ?? '',
-                        p.thumbUrl ?? p.thumb_url ?? '',
-                        p.stickerCount ?? p.sticker_count ?? 0,
-                        JSON.stringify(p),
-                        now,
-                    );
-                } catch (err: any) {
-                    Logger.warn(`[DB] saveStickerPacks skip catId=${p?.catId}: ${err.message}`);
+            c.transaction(() => {
+                for (const p of packs) {
+                    try {
+                        stmt.run(
+                            p.catId ?? p.cat_id ?? 0,
+                            p.name ?? '',
+                            p.thumbUrl ?? p.thumb_url ?? '',
+                            p.stickerCount ?? p.sticker_count ?? 0,
+                            JSON.stringify(p),
+                            now,
+                        );
+                    } catch (err: any) {
+                        Logger.warn(`[DB] saveStickerPacks skip catId=${p?.catId}: ${err.message}`);
+                    }
                 }
-            }
+            })();
             this.save();
         } catch (err: any) {
             Logger.warn(`[DB] saveStickerPacks error: ${err.message}`);
@@ -8975,17 +9197,22 @@ class DatabaseService {
         this.run(`DELETE FROM local_quick_messages WHERE owner_zalo_id=? AND id=?`, [ownerZaloId, id]);
     }
 
-    /** Delete everything and upsert all again (used when syncing from Zalo) */
+    /** Delete everything and upsert all again (atomically, used when syncing from Zalo) */
     public bulkReplaceLocalQuickMessages(ownerZaloId: string, items: Array<{ keyword: string; title: string; media?: any }>): void {
         if (!this.initialized) return;
-        this.runNoSave(`DELETE FROM local_quick_messages WHERE owner_zalo_id=?`, [ownerZaloId]);
+        const c = conn();
         const now = Date.now();
-        const stmt = conn().prepare(
+        const delStmt = this.prepareCached(c, `DELETE FROM local_quick_messages WHERE owner_zalo_id=?`);
+        const insStmt = this.prepareCached(
+            c,
             `INSERT OR REPLACE INTO local_quick_messages (owner_zalo_id, keyword, title, media_json, created_at, updated_at) VALUES (?,?,?,?,?,?)`
         );
-        for (const item of items) {
-            stmt.run(ownerZaloId, item.keyword, item.title, item.media ? JSON.stringify(item.media) : null, now, now);
-        }
+        c.transaction(() => {
+            delStmt.run(ownerZaloId);
+            for (const item of items) {
+                insStmt.run(ownerZaloId, item.keyword, item.title, item.media ? JSON.stringify(item.media) : null, now, now);
+            }
+        })();
         this.save();
     }
 
@@ -8998,18 +9225,22 @@ class DatabaseService {
                 [sourceZaloId]
             );
             if (rows.length === 0) return 0;
+            const c = conn();
             const now = Date.now();
-            const stmt = conn().prepare(
+            const stmt = this.prepareCached(
+                c,
                 `INSERT OR REPLACE INTO local_quick_messages (owner_zalo_id, keyword, title, media_json, created_at, updated_at)
                  VALUES (?,?,?,?,?,?)`
             );
             let count = 0;
-            for (const row of rows) {
-                try {
-                    stmt.run(targetZaloId, row.keyword, row.title, row.media_json, now, now);
-                    count++;
-                } catch {}
-            }
+            c.transaction(() => {
+                for (const row of rows) {
+                    try {
+                        stmt.run(targetZaloId, row.keyword, row.title, row.media_json, now, now);
+                        count++;
+                    } catch {}
+                }
+            })();
             this.save();
             return count;
         } catch (err: any) {
@@ -12682,6 +12913,7 @@ class DatabaseService {
               updated_at = excluded.updated_at
         `, [account.id, account.facebook_id, account.name, account.avatar_url,
             account.cookie_encrypted, account.session_data, account.status, accountType, parentId, now, now, now]);
+        this.invalidateFbIdCache();
     }
 
     public getFBAccounts(): any[] {
@@ -12708,6 +12940,7 @@ class DatabaseService {
     public updateFBAccountProfile(id: string, name: string, avatarUrl: string, facebookId: string): void {
         this.run(`UPDATE fb_accounts SET name = ?, avatar_url = ?, facebook_id = ?, updated_at = ? WHERE id = ?`,
             [name, avatarUrl, facebookId, Date.now(), id]);
+        this.invalidateFbIdCache();
     }
 
     /**
@@ -13020,44 +13253,43 @@ class DatabaseService {
      * GraphQL inbox returns an authoritative count.
      */
     public saveFBThreads(accountId: string, threads: any[], options?: { preserveUnread?: boolean }): void {
+        if (!threads.length) return;
         // Resolve facebook_id (numeric UID) for unified contacts table
         // accountId here is internal UUID, but contacts.owner_zalo_id uses facebook_id
-        let ownerZaloId = accountId;
-        try {
-            const fbAcc = this.queryOne<any>(`SELECT facebook_id FROM fb_accounts WHERE id = ?`, [accountId]);
-            if (fbAcc?.facebook_id) ownerZaloId = fbAcc.facebook_id;
-        } catch {}
-
-        for (const t of threads) {
-            this.saveFBThread({
-                id: t.id, account_id: accountId, name: t.name, type: t.type,
-                emoji: t.emoji, participant_count: t.participant_count || 0,
-                last_message_preview: t.last_message_preview,
-                last_message_at: t.last_message_at, unread_count: t.unread_count || 0,
-                is_muted: t.is_muted ? 1 : 0,
-                is_e2ee: t.is_e2ee,
-                metadata: t.metadata,
-            }, options);
-            const avatarUrl = t.metadata?.avatar_url || '';
-            // Sync to unified contacts table - use facebook_id as owner_zalo_id
-            this.run(`
-                INSERT INTO contacts (owner_zalo_id, contact_id, display_name, avatar_url, is_friend, contact_type, unread_count, last_message, last_message_time, channel)
-                VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, 'facebook')
-                ON CONFLICT(owner_zalo_id, contact_id) DO UPDATE SET
-                  display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE contacts.display_name END,
-                  avatar_url = CASE
-                    WHEN excluded.avatar_url != '' AND (contacts.avatar_url IS NULL OR contacts.avatar_url = '' OR contacts.avatar_url NOT LIKE 'media/%')
-                    THEN excluded.avatar_url
-                    ELSE contacts.avatar_url
-                  END,
-                  contact_type = excluded.contact_type,
-                  last_message = CASE WHEN excluded.last_message_time > COALESCE(contacts.last_message_time, 0) THEN excluded.last_message ELSE contacts.last_message END,
-                  last_message_time = MAX(COALESCE(contacts.last_message_time, 0), excluded.last_message_time),
-                  unread_count = ${options?.preserveUnread ? 'contacts.unread_count' : 'excluded.unread_count'},
-                  channel = 'facebook'
-            `, [ownerZaloId, t.id, t.name || '', avatarUrl, t.type === 'group' ? 'group' : 'user',
-                t.unread_count || 0, t.last_message_preview || '', t.last_message_at || 0]);
-        }
+        const ownerZaloId = this.resolveFbOwnerIdCached(accountId);
+        const contactSql = `
+            INSERT INTO contacts (owner_zalo_id, contact_id, display_name, avatar_url, is_friend, contact_type, unread_count, last_message, last_message_time, channel)
+            VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, 'facebook')
+            ON CONFLICT(owner_zalo_id, contact_id) DO UPDATE SET
+              display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE contacts.display_name END,
+              avatar_url = CASE
+                WHEN excluded.avatar_url != '' AND (contacts.avatar_url IS NULL OR contacts.avatar_url = '' OR contacts.avatar_url NOT LIKE 'media/%')
+                THEN excluded.avatar_url
+                ELSE contacts.avatar_url
+              END,
+              contact_type = excluded.contact_type,
+              last_message = CASE WHEN excluded.last_message_time > COALESCE(contacts.last_message_time, 0) THEN excluded.last_message ELSE contacts.last_message END,
+              last_message_time = MAX(COALESCE(contacts.last_message_time, 0), excluded.last_message_time),
+              unread_count = ${options?.preserveUnread ? 'contacts.unread_count' : 'excluded.unread_count'},
+              channel = 'facebook'
+        `;
+        conn().transaction(() => {
+            for (const t of threads) {
+                this.saveFBThread({
+                    id: t.id, account_id: accountId, name: t.name, type: t.type,
+                    emoji: t.emoji, participant_count: t.participant_count || 0,
+                    last_message_preview: t.last_message_preview,
+                    last_message_at: t.last_message_at, unread_count: t.unread_count || 0,
+                    is_muted: t.is_muted ? 1 : 0,
+                    is_e2ee: t.is_e2ee,
+                    metadata: t.metadata,
+                }, options);
+                const avatarUrl = t.metadata?.avatar_url || '';
+                // Sync to unified contacts table - use facebook_id as owner_zalo_id
+                this.run(contactSql, [ownerZaloId, t.id, t.name || '', avatarUrl, t.type === 'group' ? 'group' : 'user',
+                    t.unread_count || 0, t.last_message_preview || '', t.last_message_at || 0]);
+            }
+        })();
     }
 
     public getFBThreads(accountId: string): any[] {
@@ -13108,10 +13340,6 @@ class DatabaseService {
         } catch (err: any) {
             Logger.warn(`[DB:saveFBMessage] Could not check duplicate message: ${err.message}`);
         }
-        Logger.log(`[DB:saveFBMessage] id=${msg.id} account_id=${msg.account_id} thread_id=${msg.thread_id} sender=${msg.sender_id} is_self=${msg.is_self} type=${msg.type} body="${(msg.body || '').slice(0,50)}" reply_to_id=${msg.reply_to_id || '(none)'}`);
-        if (msg.type === 'sticker') {
-          Logger.log(`[DB:saveFBMessage] [STICKER] Saving sticker msg: id=${msg.id} thread_id=${msg.thread_id} attachments=${(msg.attachments || '').slice(0,200)}`);
-        }
 
         // If this message is a reply, look up the original message content for quote_data
         let quoteData: string | undefined;
@@ -13126,9 +13354,7 @@ class DatabaseService {
                 senderId: String(orig.sender_id || msg.reply_sender_id || ''),
                 msgType: orig.type || 'text',
               });
-              Logger.log(`[DB:saveFBMessage] Resolved reply_to_id=${msg.reply_to_id} → content="${(orig.body || '').slice(0,50)}"`);
             } else {
-              Logger.log(`[DB:saveFBMessage] reply_to_id=${msg.reply_to_id} not found in fb_messages, will try unified messages table`);
               // Fallback: try unified messages table
               const orig2 = this.queryOne<any>(`SELECT content, msg_type, sender_id FROM messages WHERE msg_id = ?`, [msg.reply_to_id]);
               if (orig2) {
@@ -13162,16 +13388,8 @@ class DatabaseService {
             msg.body || null, msg.timestamp, msg.type, msg.attachments || '[]',
             msg.reply_to_id || null, msg.is_self, msg.is_unsent, msg.reactions || '{}', now]);
 
-        // Also save to unified messages table - use facebook_id as owner_zalo_id
-        let ownerZaloId = msg.account_id;
-        try {
-            const fbAcc = this.queryOne<any>(`SELECT facebook_id FROM fb_accounts WHERE id = ?`, [msg.account_id]);
-            Logger.log(`[DB:saveFBMessage] Resolved fbAcc: ${JSON.stringify(fbAcc)} → ownerZaloId will be: ${fbAcc?.facebook_id || msg.account_id}`);
-            if (fbAcc?.facebook_id) ownerZaloId = fbAcc.facebook_id;
-        } catch (e: any) {
-            Logger.warn(`[DB:saveFBMessage] Failed to resolve facebook_id: ${e.message}`);
-        }
-        Logger.log(`[DB:saveFBMessage] INSERT INTO messages: msg_id=${msg.id} owner_zalo_id=${ownerZaloId} thread_id=${msg.thread_id} is_sent=${msg.is_self} channel=facebook`);
+        // Also save to unified messages table - use cached facebook_id as owner_zalo_id
+        const ownerZaloId = this.resolveFbOwnerIdCached(msg.account_id);
         // Generate display content for unified messages table when body is empty
         const displayContent = msg.body || msg.preview || (() => {
             if (msg.type === 'image' || msg.type === 'photo') return '🖼️ Hình ảnh';
@@ -13224,7 +13442,8 @@ class DatabaseService {
         // just inserted or already has unchanged content (the WHERE condition).
         const newAttachments = msg.attachments || '[]';
         const hasNewAttachments = !['', '[]', 'null'].includes(newAttachments);
-        if (!msg.is_unsent && (displayContent || hasNewAttachments)) {
+        // Only run empty-row repair UPDATEs when the row already existed (skip 3 redundant UPDATEs on fresh inserts)
+        if ((!isNewMessage || insertedUnified === 0) && !msg.is_unsent && (displayContent || hasNewAttachments)) {
             try {
                 const filled = this.runChanges(`
                     UPDATE messages SET content = ?, msg_type = ?, attachments = ?

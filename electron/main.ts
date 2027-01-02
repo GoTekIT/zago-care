@@ -850,18 +850,57 @@ function registerWindowControls() {
   // ─── Log (Logger) → renderer ─────────────────────────────────
   // Hook the global console so that direct console.* calls (not through Logger) also go into the buffer
   Logger.installConsoleHook();
-  // Forward each new log entry to the Log tab (guarded against disposed/reloading frames)
-  Logger.onEntry((entry) => {
-    if (isQuitting || !rendererReportedReady || !mainWindow || mainWindow.isDestroyed()) return;
-    try {
-      if (mainWindow.webContents.isLoading()) return;
-    } catch {
+  // Only stream log entries over IPC when LogViewer is actively mounted, and batch every 150ms
+  // so main-process logging never floods the renderer bridge during normal chat/sync work.
+  let logStreamSubscribers = 0;
+  let pendingLogEntries: Array<{ ts: number; level: string; msg: string }> = [];
+  let logFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  const flushLogBatch = () => {
+    logFlushTimer = null;
+    if (logStreamSubscribers <= 0 || pendingLogEntries.length === 0) {
+      pendingLogEntries = [];
       return;
     }
-    safeSend(mainWindow, 'log:entry', entry);
+    if (isQuitting || !rendererReportedReady || !mainWindow || mainWindow.isDestroyed()) {
+      pendingLogEntries = [];
+      return;
+    }
+    try {
+      if (mainWindow.webContents.isLoading()) {
+        pendingLogEntries = [];
+        return;
+      }
+    } catch {
+      pendingLogEntries = [];
+      return;
+    }
+    const batch = pendingLogEntries;
+    pendingLogEntries = [];
+    safeSend(mainWindow, 'log:entryBatch', batch);
+  };
+  Logger.onEntry((entry) => {
+    if (logStreamSubscribers <= 0 || isQuitting || !rendererReportedReady || !mainWindow || mainWindow.isDestroyed()) return;
+    pendingLogEntries.push(entry);
+    if (pendingLogEntries.length > 500) {
+      pendingLogEntries = pendingLogEntries.slice(-500);
+    }
+    if (!logFlushTimer) {
+      logFlushTimer = setTimeout(flushLogBatch, 150);
+      (logFlushTimer as any).unref?.();
+    }
+  });
+  ipcMain.on('log:setSubscribed', (_event, active: boolean) => {
+    logStreamSubscribers = active ? Math.max(1, logStreamSubscribers + 1) : Math.max(0, logStreamSubscribers - 1);
+    if (logStreamSubscribers === 0) {
+      pendingLogEntries = [];
+      if (logFlushTimer) {
+        clearTimeout(logFlushTimer);
+        logFlushTimer = null;
+      }
+    }
   });
   ipcMain.handle('log:getBuffer', () => Logger.getBuffer());
-  ipcMain.handle('log:clear', () => { Logger.clearBuffer(); return true; });
+  ipcMain.handle('log:clear', () => { Logger.clearBuffer(); pendingLogEntries = []; return true; });
   // Renderer → Log: the renderer console is stripped in production, so the renderer Logger sends warn/error/notice
   // through this channel. appendFromRenderer checks the types itself, masks tokens/cookies, limits to 20 lines/s + merges duplicate lines within 2 s.
   ipcMain.on('log:append', (_event, payload: { level?: unknown; msg?: unknown } | undefined) => {
@@ -1159,7 +1198,7 @@ function startTelegramBotHealthCheck(): void {
         }
       }
     } catch {}
-  }, 60_000);
+  }, 60_000).unref();
 }
 
 /**
@@ -1683,7 +1722,7 @@ app.whenReady().then(async () => {
       if (inspector.url()) {
         app.quit();
       }
-    }, 30_000);
+    }, 30_000).unref();
   }
 
 
@@ -1822,9 +1861,11 @@ app.whenReady().then(async () => {
       activeRecord: (id: string) => PluginsPlatform.getInstance().activeRecord(id),
       devOrigin: 'http://localhost:27799',
     }));
-    setTimeout(() => {
-      PluginsPlatform.getInstance().start().catch((err: any) => console.error('[main] plugins start:', err?.message || err));
-    }, 4500);
+    whenStartupSettled(() => {
+      setTimeout(() => {
+        PluginsPlatform.getInstance().start().catch((err: any) => console.error('[main] plugins start:', err?.message || err));
+      }, 2500).unref();
+    });
   } catch (err: any) {
     console.error('[main] plugins init error:', err?.message || err);
   }
@@ -1939,61 +1980,52 @@ app.whenReady().then(async () => {
           });
         });
       } catch {}
-    }, 2000);
-  });
-  // Initialize ERP Calendar reminders scheduler
-  setTimeout(() => {
-    try {
-      const ErpCalendarService = require('../src/services/erp/ErpCalendarService').default;
-      ErpCalendarService.getInstance().initSchedulers();
-    } catch (err: any) { console.error('[main] ErpCalendar scheduler init error:', err.message); }
-  }, 3500);
-  // Initialize ERP Notification cron (due-soon + overdue)
-  setTimeout(() => {
-    try {
-      const ErpNotificationService = require('../src/services/erp/ErpNotificationService').default;
-      ErpNotificationService.getInstance().startSchedulers();
-    } catch (err: any) { console.error('[main] ErpNotification scheduler init error:', err.message); }
-  }, 3700);
-  // Initialize Workflow Engine after a short delay to ensure DB is ready
-  setTimeout(() => WorkflowEngineService.getInstance().initialize(), 2000);
-  // Initialize Integration Registry. integration:payment → trigger.payment is registered automatically by WorkflowEngineService
-  // (rehookEvents): adding a hook here would run every payment workflow twice.
-  setTimeout(() => IntegrationRegistry.initialize(), 2500);
-  // Public API v1: auto-starts the API server if the user turned on "Tự bật khi mở app" (start when the app opens) (off by default).
-  setTimeout(async () => {
-    try {
-      const { getApiSettingBool } = require('../src/services/api/settings');
-      if (!getApiSettingBool('api_server_autostart')) return;
-      const AppModeManager = require('../src/utils/app/AppModeManager').default;
-      if (AppModeManager.getInstance().getMode() === 'employee') return;
-      const HttpRelayService = (await import('../src/services/http/HttpRelayService')).default;
-      const relay = HttpRelayService.getInstance();
-      if (relay.getStatus().running) return;
-      const res = await relay.start();
-      console.log('[main] API server autostart:', res?.success ? `port ${res.port}` : res?.error);
-    } catch (err: any) {
-      console.error('[main] API server autostart error:', err?.message || err);
-    }
-  }, 3600);
-
-  // Initialize Webhook Gateway (port 9889)
-  setTimeout(() => {
-    WebhookGatewayService.getInstance().start().then(result => {
-      if (result.success) {
-        console.log('[main] WebhookGateway started on port ' + result.port);
+    }, 2000).unref();
+    // Stagger non-critical schedulers & engines after startup settles so they never contend with initial UI load
+    setTimeout(() => {
+      try { WorkflowEngineService.getInstance().initialize(); } catch (err: any) { console.error('[main] WorkflowEngine init error:', err?.message || err); }
+      try { IntegrationRegistry.initialize(); } catch (err: any) { console.error('[main] IntegrationRegistry init error:', err?.message || err); }
+    }, 800).unref();
+    setTimeout(() => {
+      try {
+        const ErpCalendarService = require('../src/services/erp/ErpCalendarService').default;
+        ErpCalendarService.getInstance().initSchedulers();
+      } catch (err: any) { console.error('[main] ErpCalendar scheduler init error:', err.message); }
+      try {
+        const ErpNotificationService = require('../src/services/erp/ErpNotificationService').default;
+        ErpNotificationService.getInstance().startSchedulers();
+      } catch (err: any) { console.error('[main] ErpNotification scheduler init error:', err.message); }
+    }, 1500).unref();
+    setTimeout(() => {
+      WebhookGatewayService.getInstance().start().then(result => {
+        if (result.success) {
+          console.log('[main] WebhookGateway started on port ' + result.port);
+        }
+      }).catch(() => {});
+    }, 2200).unref();
+    setTimeout(async () => {
+      try {
+        const { getApiSettingBool } = require('../src/services/api/settings');
+        if (!getApiSettingBool('api_server_autostart')) return;
+        const AppModeManager = require('../src/utils/app/AppModeManager').default;
+        if (AppModeManager.getInstance().getMode() === 'employee') return;
+        const HttpRelayService = (await import('../src/services/http/HttpRelayService')).default;
+        const relay = HttpRelayService.getInstance();
+        if (relay.getStatus().running) return;
+        const res = await relay.start();
+        console.log('[main] API server autostart:', res?.success ? `port ${res.port}` : res?.error);
+      } catch (err: any) {
+        console.error('[main] API server autostart error:', err?.message || err);
       }
-    });
-  }, 3000);
-
-  // Initialize Tracking Service (runs only in the production build)
-  setTimeout(() => {
-    try {
-      TrackingService.getInstance().start();
-    } catch (err: any) {
-      console.error('[main] TrackingService init error:', err.message);
-    }
-  }, 5000);
+    }, 2600).unref();
+    setTimeout(() => {
+      try {
+        TrackingService.getInstance().start();
+      } catch (err: any) {
+        console.error('[main] TrackingService init error:', err.message);
+      }
+    }, 3200).unref();
+  });
 
   // ─── Media cleanup scheduler (automatically deletes old media) ─────────────────────
   // Runs every day at 3:00 AM and checks all accounts that have auto-delete configured

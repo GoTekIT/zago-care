@@ -90,11 +90,21 @@ const LINK_URL_REGEX = /(https?:\/\/[^\s<>"]+|www\.[^\s<>"]+|[a-zA-Z0-9._-]+\.(c
 // Lookbehind: only tries from the start of a run of characters, does not rescan every position inside a long string (messages containing base64...)
 const EMAIL_REGEX = /(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,}/g;
 const EMAIL_EXACT_REGEX = new RegExp(`^(?:${EMAIL_REGEX.source})$`);
+const MENTION_REGEX_SOURCE = '@([a-zA-Z0-9_][a-zA-Z0-9_]*)';
+const COMBINED_WITH_MENTIONS_REGEX = new RegExp(
+  `(${EMAIL_REGEX.source})|(${LINK_URL_REGEX.source})|(${MENTION_REGEX_SOURCE})`,
+  'g',
+);
+const COMBINED_NO_MENTIONS_REGEX = new RegExp(
+  `(${EMAIL_REGEX.source})|(${LINK_URL_REGEX.source})`,
+  'g',
+);
+const LINK_URL_GLOBAL_REGEX = new RegExp(LINK_URL_REGEX.source, 'g');
 
-function collectRanges(text: string, source: string): Array<[number, number]> {
+function collectRanges(text: string, re: RegExp): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
   if (!text) return ranges;
-  const re = new RegExp(source, 'g');
+  re.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     if (!m[0]) { re.lastIndex++; continue; }
@@ -105,7 +115,8 @@ function collectRanges(text: string, source: string): Array<[number, number]> {
 
 /** Positions [start, end) of the email addresses in the text. */
 export function findEmailRanges(text: string): Array<[number, number]> {
-  return collectRanges(text, EMAIL_REGEX.source);
+  if (!text || !text.includes('@')) return [];
+  return collectRanges(text, EMAIL_REGEX);
 }
 
 /**
@@ -113,10 +124,11 @@ export function findEmailRanges(text: string): Array<[number, number]> {
  * URL (e.g. threads.com/@user/post/…) is not treated as a mention. A domain inside an email (gmail.com of a@gmail.com) is not a URL.
  */
 export function findUrlRanges(text: string): Array<[number, number]> {
-  if (!text) return [];
+  if (!text || (!text.includes('.') && !text.includes('://'))) return [];
   const emails = findEmailRanges(text);
   const ranges: Array<[number, number]> = [];
-  const re = new RegExp(LINK_URL_REGEX.source, 'g');
+  const re = LINK_URL_GLOBAL_REGEX;
+  re.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     if (!m[0]) { re.lastIndex++; continue; }
@@ -126,12 +138,19 @@ export function findUrlRanges(text: string): Array<[number, number]> {
     // The part just cut off (punctuation, closing brackets) is scanned again as plain text
     re.lastIndex = m.index + url.length;
   }
-  return ranges.filter(([start, end]) => !emails.some(([emailStart, emailEnd]) => start >= emailStart && end <= emailEnd));
+  return emails.length === 0
+    ? ranges
+    : ranges.filter(([start, end]) => !emails.some(([emailStart, emailEnd]) => start >= emailStart && end <= emailEnd));
 }
 
 /** URL + email: an "@" inside these ranges belongs to the link / email address, not a mention. */
 export function findLinkRanges(text: string): Array<[number, number]> {
-  return [...findUrlRanges(text), ...findEmailRanges(text)].sort((a, b) => a[0] - b[0]);
+  if (!text) return [];
+  const urls = findUrlRanges(text);
+  const emails = findEmailRanges(text);
+  if (urls.length === 0) return emails;
+  if (emails.length === 0) return urls;
+  return [...urls, ...emails].sort((a, b) => a[0] - b[0]);
 }
 
 /**
@@ -160,18 +179,12 @@ const LINK_CLASS = 'chat-link text-blue-400 hover:text-blue-300 underline underl
 export function linkifyText(text: string, options: { detectMentions?: boolean } = {}): React.ReactNode[] {
   if (!text) return [text];
   const detectMentions = options.detectMentions !== false;
-  // URL regex (unchanged)
-  const urlRegex = LINK_URL_REGEX;
-  // @mention regex: @ + at least 1 letter/digit/underscore. The boundary is
-  // validated below because this pattern is combined with the URL pattern.
-  const mentionRegex = /@([a-zA-Z0-9_][a-zA-Z0-9_]*)/g;
-  // Combined: email first (the whole address), then URL, mention last (URL takes priority over mention)
-  const combinedRegex = new RegExp(
-    detectMentions
-      ? `(${EMAIL_REGEX.source})|(${urlRegex.source})|(${mentionRegex.source})`
-      : `(${EMAIL_REGEX.source})|(${urlRegex.source})`,
-    'g'
-  );
+  // Fast exit when there are no dots, URLs, or @ signs
+  if (!text.includes('.') && !text.includes('://') && (!detectMentions || !text.includes('@'))) {
+    return [text];
+  }
+  const combinedRegex = detectMentions ? COMBINED_WITH_MENTIONS_REGEX : COMBINED_NO_MENTIONS_REGEX;
+  combinedRegex.lastIndex = 0;
 
   const parts: React.ReactNode[] = [];
   let lastIndex = 0;

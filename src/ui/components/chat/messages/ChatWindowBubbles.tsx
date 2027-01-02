@@ -1062,18 +1062,19 @@ export function MediaBubble({msg, onView, isSent, allContacts, groupMembersList,
     }
 
     // Button shown on hover over the image: open the folder / save to this machine
+    // (Solid translucent bg avoids per-image GPU backdrop-filter readback during scroll)
     const mediaActions = (
         <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover/media:opacity-100 transition-opacity">
             {localFilePath && (
                 <button onClick={handleShowInFolder} title={tr('Mở trong thư mục')}
-                        className="w-7 h-7 bg-black/60 hover:bg-black/80 rounded-lg flex items-center justify-center text-white-important transition-colors backdrop-blur-sm">
+                        className="w-7 h-7 bg-black/70 hover:bg-black/85 rounded-lg flex items-center justify-center text-white-important transition-colors">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                         <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/>
                     </svg>
                 </button>
             )}
             <button onClick={handleSaveAs} disabled={saving} title={tr('Lưu về máy')}
-                    className="w-7 h-7 bg-black/60 hover:bg-black/80 rounded-lg flex items-center justify-center text-white-important transition-colors backdrop-blur-sm disabled:opacity-40">
+                    className="w-7 h-7 bg-black/70 hover:bg-black/85 rounded-lg flex items-center justify-center text-white-important transition-colors disabled:opacity-40">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/>
                     <polyline points="7 10 12 15 17 10"/>
@@ -3312,9 +3313,10 @@ export function TextWithMentions({
         return <span className="whitespace-pre-wrap select-text break-words" style={{ overflowWrap: 'break-word', wordBreak: 'normal', ...emojiFontStyle }}>{segments}</span>;
     }
 
-    // Match @Name: greedy - capture everything after @ until a newline or double-space
-    // We try to find the longest matching display name from contacts/members
-    const allPeople = [...(allContacts || []), ...(groupMembersList || [])];
+    // Fast-path: no '@' at all → skip link-range scan and people sorting completely
+    if (!converted.includes('@')) {
+        return <span className="whitespace-pre-wrap select-text break-words" style={{ overflowWrap: 'break-word', wordBreak: 'normal', ...emojiFontStyle }}>{applyHighlight(converted, 0)}</span>;
+    }
 
     // Build segments by scanning for @ then greedily matching known display names.
     // "@" inside a URL (e.g. threads.com/@user/post/…) or an email (a@gmail.com) is not a mention → skip it, so
@@ -3325,6 +3327,30 @@ export function TextWithMentions({
         while (idx !== -1 && linkRanges.some(([start, end]) => idx >= start && idx < end)) idx = converted.indexOf('@', idx + 1);
         return idx;
     };
+    // Prepare sorted people list ONCE lazily (outside the while loop) with pre-lowercased candidates
+    let sortedPeople: Array<{ uid: string; candidates: Array<{ raw: string; lower: string }> }> | null = null;
+    const getSortedPeople = () => {
+        if (sortedPeople) return sortedPeople;
+        const combined = [...(allContacts || []), ...(groupMembersList || [])];
+        combined.sort((a, b) => {
+            const na = (a.display_name || a.displayName || '').length;
+            const nb = (b.display_name || b.displayName || '').length;
+            return nb - na;
+        });
+        const entries: Array<{ uid: string; candidates: Array<{ raw: string; lower: string }> }> = [];
+        for (const person of combined) {
+            const name = person.display_name || person.displayName || '';
+            const username = person.username || '';
+            if (!name && !username) continue;
+            const candidates: Array<{ raw: string; lower: string }> = [];
+            if (name) { const raw = '@' + name; candidates.push({ raw, lower: raw.toLocaleLowerCase() }); }
+            if (username) { const raw = '@' + username; candidates.push({ raw, lower: raw.toLocaleLowerCase() }); }
+            entries.push({ uid: person.contact_id || person.userId || '', candidates });
+        }
+        sortedPeople = entries;
+        return sortedPeople;
+    };
+    const convertedLower = converted.toLocaleLowerCase();
     const segments: React.ReactNode[] = [];
     let i = 0;
     while (i < converted.length) {
@@ -3348,28 +3374,23 @@ export function TextWithMentions({
 
         // Try to match a known display name after @
         let matched = false;
-        if (allPeople.length > 0) {
-            // Sort longest name first for greedy match
-            const sorted = [...allPeople].sort((a, b) => {
-                const na = (a.display_name || a.displayName || '').length;
-                const nb = (b.display_name || b.displayName || '').length;
-                return nb - na;
-            });
-            for (const person of sorted) {
-                const name = person.display_name || person.displayName || '';
-                const username = person.username || '';
-                if (!name && !username) continue;
-                // Match @displayName OR @username
-                const expectedName = name ? '@' + name : '';
-                const expectedUsername = username ? '@' + username : '';
-                const matchedExpected = [expectedName, expectedUsername].find((candidate) =>
-                    candidate
-                    && converted.slice(atIdx, atIdx + candidate.length).toLocaleLowerCase()
-                        === candidate.toLocaleLowerCase()
-                    && !/[a-zA-Z0-9_]/.test(converted[atIdx + candidate.length] || '')
-                ) || '';
+        const people = getSortedPeople();
+        if (people.length > 0) {
+            for (let pIdx = 0; pIdx < people.length; pIdx++) {
+                const entry = people[pIdx];
+                let matchedExpected = '';
+                for (let cIdx = 0; cIdx < entry.candidates.length; cIdx++) {
+                    const cand = entry.candidates[cIdx];
+                    if (
+                        convertedLower.startsWith(cand.lower, atIdx)
+                        && !/[a-zA-Z0-9_]/.test(converted[atIdx + cand.raw.length] || '')
+                    ) {
+                        matchedExpected = cand.raw;
+                        break;
+                    }
+                }
                 if (matchedExpected) {
-                    const uid = person.contact_id || person.userId || '';
+                    const uid = entry.uid;
                     const mentionText = matchedExpected;
                     segments.push(
                         <span

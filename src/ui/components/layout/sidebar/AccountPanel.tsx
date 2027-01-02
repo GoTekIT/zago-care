@@ -32,8 +32,8 @@ export default function AccountPanel({ onAddAccount }: AccountPanelProps) {
     mergedInboxMode: s.mergedInboxMode, mergedInboxFilterAccount: s.mergedInboxFilterAccount,
     setMergedInboxFilter: s.setMergedInboxFilter,
   })));
-  const { contacts, activeThreadId, activeThreadType, saveAccountThread, setActiveThread } = useChatStore(useShallow(s => ({
-    contacts: s.contacts, activeThreadId: s.activeThreadId, activeThreadType: s.activeThreadType,
+  const { activeThreadId, activeThreadType, saveAccountThread, setActiveThread } = useChatStore(useShallow(s => ({
+    activeThreadId: s.activeThreadId, activeThreadType: s.activeThreadType,
     saveAccountThread: s.saveAccountThread, setActiveThread: s.setActiveThread,
   })));
 

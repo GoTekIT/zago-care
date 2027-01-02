@@ -1110,9 +1110,24 @@ export default function ConversationList() {
   // Rarely gets new messages, so it is usually on a later page → loaded by id like a pinned conversation (does not build any conversation itself).
   // Telegram: Saved Messages (the conversation with yourself) is also My Documents. The merged inbox without an account filter: 1 shared
   // "My Documents" row at the top, click to pick the account, like a topic of a forum group (MyDocumentsPanel).
+  // O(1) lookup maps avoid O(A) / O(L) linear .find() scans inside every rendered conversation row
+  const accountByIdMap = useMemo(() => {
+    const map = new Map<string, (typeof allAccountsList)[number]>();
+    for (const a of allAccountsList) map.set(a.zalo_id, a);
+    return map;
+  }, [allAccountsList]);
+  const localLabelsByAccountMap = useMemo(() => {
+    const outer = new Map<string, Map<number, LocalLabelData>>();
+    for (const [accId, list] of Object.entries(localLabelsByAccount)) {
+      const inner = new Map<number, LocalLabelData>();
+      for (const lbl of list) inner.set(lbl.id, lbl);
+      outer.set(accId, inner);
+    }
+    return outer;
+  }, [localLabelsByAccount]);
   const accountOf = useCallback(
-    (accountId?: string | null) => allAccountsList.find(a => a.zalo_id === accountId),
-    [allAccountsList],
+    (accountId?: string | null) => (accountId ? accountByIdMap.get(accountId) : undefined),
+    [accountByIdMap],
   );
   const activeMyDocsId = myDocumentsThreadId(activeAccountObj);
 
@@ -3484,15 +3499,20 @@ export default function ConversationList() {
             ? (labelByGroupId.order <= labelByContactId.order ? labelByGroupId : labelByContactId)
             : (labelByGroupId || labelByContactId);
           const contactLabels: LabelData[] = firstLabelEntry ? [firstLabelEntry.label] : [];
-          // Local labels for this thread
+          // Local labels for this thread (O(1) Map lookup)
           const threadLocalLabelIds = (localLabelThreadMapByAccount[contactZaloId] || {})[contact.contact_id] || [];
-          const threadLocalLabelsArr = threadLocalLabelIds
-            .map(lid => (localLabelsByAccount[contactZaloId] || []).find(l => l.id === lid))
-            .filter(Boolean) as LocalLabelData[];
-          // Owner account badge (only in merged-inbox mode)
-          const ownerAcc = mergedInboxMode ? allAccountsList.find(a => a.zalo_id === contact.owner_zalo_id) : null;
+          const accountLabelMap = localLabelsByAccountMap.get(contactZaloId);
+          const threadLocalLabelsArr: LocalLabelData[] = [];
+          if (accountLabelMap && threadLocalLabelIds.length > 0) {
+            for (let li = 0; li < threadLocalLabelIds.length; li++) {
+              const found = accountLabelMap.get(threadLocalLabelIds[li]);
+              if (found) threadLocalLabelsArr.push(found);
+            }
+          }
+          // Owner account badge (only in merged-inbox mode) — O(1) Map lookup
+          const ownerAcc = mergedInboxMode && contact.owner_zalo_id ? (accountByIdMap.get(contact.owner_zalo_id) || null) : null;
           const contactAccount = accountOf(contactZaloId);
-          const avatarKey = JSON.stringify([contactZaloId, contact.contact_id]);
+          const avatarKey = `${contactZaloId}\0${contact.contact_id}`;
           const avatarFailed = !!contact.avatar_url && failedAvatars.get(avatarKey) === contact.avatar_url;
           // My Documents always pinned at the top, like Zalo (the merged inbox without an account filter: a shared row, not drawn here)
           const isMyDocs = isMyDocumentsContact(contact, contactAccount);

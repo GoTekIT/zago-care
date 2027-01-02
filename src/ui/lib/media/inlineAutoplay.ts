@@ -65,14 +65,51 @@ export function getInlineAutoplayState() {
   return { playing: holders.size, waiting: waiting.size, suspended, hasSound: !!soundOwner };
 }
 
+// Single shared visibilitychange subscription across all video bubbles
+const visibilityListeners = new Set<() => void>();
+let visibilityAttached = false;
+function getPageVisibleSnapshot(): boolean {
+  return typeof document === 'undefined' || document.visibilityState !== 'hidden';
+}
+function subscribePageVisible(cb: () => void): () => void {
+  visibilityListeners.add(cb);
+  if (!visibilityAttached && typeof document !== 'undefined') {
+    visibilityAttached = true;
+    document.addEventListener('visibilitychange', () => {
+      visibilityListeners.forEach((fn) => fn());
+    });
+  }
+  return () => { visibilityListeners.delete(cb); };
+}
+
 function usePageVisible(): boolean {
-  const [visible, setVisible] = React.useState(() => typeof document === 'undefined' || document.visibilityState !== 'hidden');
-  React.useEffect(() => {
-    const onChange = () => setVisible(document.visibilityState !== 'hidden');
-    document.addEventListener('visibilitychange', onChange);
-    return () => document.removeEventListener('visibilitychange', onChange);
-  }, []);
-  return visible;
+  return React.useSyncExternalStore(subscribePageVisible, getPageVisibleSnapshot, () => true);
+}
+
+// Single shared IntersectionObserver across all inline video bubbles (avoids creating N observers)
+let sharedObserver: IntersectionObserver | null = null;
+const observerCallbacks = new WeakMap<Element, (inView: boolean) => void>();
+function observeInlineVideo(element: Element, cb: (inView: boolean) => void): () => void {
+  if (typeof IntersectionObserver === 'undefined') return () => {};
+  if (!sharedObserver) {
+    sharedObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const listener = observerCallbacks.get(entry.target);
+          if (listener) {
+            listener(entry.isIntersecting && entry.intersectionRatio >= 0.5);
+          }
+        }
+      },
+      { threshold: [0, 0.5, 1] },
+    );
+  }
+  observerCallbacks.set(element, cb);
+  sharedObserver.observe(element);
+  return () => {
+    observerCallbacks.delete(element);
+    sharedObserver?.unobserve(element);
+  };
 }
 
 function useSuspended(): boolean {
@@ -86,29 +123,24 @@ function useSuspended(): boolean {
   return value;
 }
 
+const REDUCED_MOTION_INITIAL = typeof window !== 'undefined'
+  && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
 /** true when the video in `ref` is allowed to play right now. */
 export function useInlineAutoplay(ref: React.RefObject<HTMLElement | null>, enabled: boolean): boolean {
   const [inView, setInView] = React.useState(false);
   const [granted, setGranted] = React.useState(false);
   const pageVisible = usePageVisible();
   const isSuspended = useSuspended();
-  const reducedMotion = React.useMemo(
-    () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
-    [],
-  );
 
   React.useEffect(() => {
     const element = ref.current;
-    if (!enabled || !element || typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver(
-      ([entry]) => setInView(!!entry && entry.isIntersecting && entry.intersectionRatio >= 0.5),
-      { threshold: [0, 0.5, 1] },
-    );
-    observer.observe(element);
-    return () => { observer.disconnect(); setInView(false); };
+    if (!enabled || !element) return;
+    const unobserve = observeInlineVideo(element, setInView);
+    return () => { unobserve(); setInView(false); };
   }, [enabled, ref]);
 
-  const wants = enabled && inView && pageVisible && !isSuspended && !reducedMotion;
+  const wants = enabled && inView && pageVisible && !isSuspended && !REDUCED_MOTION_INITIAL;
   React.useEffect(() => {
     if (!wants) return;
     const token = {};

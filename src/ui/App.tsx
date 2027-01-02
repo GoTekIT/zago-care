@@ -6,8 +6,6 @@ import ConversationList from './components/chat/conversations/ConversationList';
 import ChatHeader from './components/chat/header/ChatHeader';
 import ChatWindow from './components/chat/window/ChatWindow';
 import MessageInput from './components/chat/composer/MessageInput';
-import { TelegramPostDiscussionHost } from './components/chat/telegram/posts/TelegramPostDiscussion';
-import { TelegramMiniAppHost } from './components/chat/telegram/miniapp/TelegramMiniApp';
 import { ChatLinkHost } from './components/chat/links/ChatLinkHost';
 import { RenderErrorBoundary } from './components/app/RenderErrorBoundary';
 import PluginPagesHost from './components/plugins/runtime/PluginPagesHost';
@@ -25,12 +23,9 @@ import FriendRequestNotification, { FriendRequestNotifData } from './components/
 import InAppMessageToasts from './components/common/notifications/InAppMessageToasts';
 import GlobalNotificationToast from './components/common/notifications/GlobalNotificationToast';
 import { useInAppNotifyStore } from './store/chat/inAppNotifyStore';
-import AccountInitPanel from './components/common/accounts/AccountInitPanel';
 import AccountSwitcherOverlay from './components/common/accounts/AccountSwitcherOverlay';
 import TelegramIncomingCall from './components/chat/telegram/quick/TelegramIncomingCall';
 import { UpdateNotification } from './components/common/notifications/UpdateNotification';
-import { SupportReportModal } from './components/common/support/SupportReportForm';
-import OnboardingTourModal from './components/onboarding/OnboardingTourModal';
 import { useAppStore } from './store/app/appStore';
 import { useAccountStore } from './store/accounts/accountStore';
 import { useChatStore } from './store/chat/chatStore';
@@ -52,7 +47,6 @@ import { getFilteredUnreadCount, queueBadgeRefresh } from './lib/notifications/b
 import DataAccessor, { isReadFailure } from './lib/data/DataAccessor';
 import { reloadAccountContacts } from './lib/chat/conversations/accountContacts';
 import { checkAccountInitNeeds } from './lib/zalo/zaloInitUtils';
-import AddAccountModal from "@/components/auth/login/AddAccountModal";
 import EmployeeConnectionBanner from "@/components/common/notifications/EmployeeConnectionBanner";
 import { useWorkspaceStore } from './store/app/workspaceStore';
 import { useEmployeeStore } from './store/employee/employeeStore';
@@ -86,6 +80,19 @@ const IntegrationQuickPanel = React.lazy(() => import('./components/integration/
 const AIQuickPanel = React.lazy(() => import('./components/integration/ai/AIQuickPanel'));
 const QuickChatModal = React.lazy(() => import('./components/chat/quick/QuickChatModal'));
 const EnvironmentSetupModal = React.lazy(() => import('./components/onboarding/EnvironmentSetupModal'));
+// Defer heavy modals & optional overlays out of the initial chat startup bundle
+const AddAccountModal = React.lazy(() => import('@/components/auth/login/AddAccountModal'));
+const AccountInitPanel = React.lazy(() => import('./components/common/accounts/AccountInitPanel'));
+const OnboardingTourModal = React.lazy(() => import('./components/onboarding/OnboardingTourModal'));
+const SupportReportModal = React.lazy(() =>
+  import('./components/common/support/SupportReportForm').then((m) => ({ default: m.SupportReportModal })),
+);
+const TelegramPostDiscussionHost = React.lazy(() =>
+  import('./components/chat/telegram/posts/TelegramPostDiscussion').then((m) => ({ default: m.TelegramPostDiscussionHost })),
+);
+const TelegramMiniAppHost = React.lazy(() =>
+  import('./components/chat/telegram/miniapp/TelegramMiniApp').then((m) => ({ default: m.TelegramMiniAppHost })),
+);
 
 const HEALTH_CHECK_INTERVAL_MS = 60 * 1000; // 1 minute
 const NETWORK_RECONNECT_COOLDOWN_MS = 15 * 1000; // 15 seconds
@@ -201,36 +208,37 @@ function refreshEmployeeSnapshot(reason: string): void {
 async function loadEmployeeConversationsForAccounts(accounts: Array<{ zalo_id: string }>, limit = 200) {
   if (!accounts.length) return;
   const chatStore = useChatStore.getState();
-  for (const account of accounts) {
+  // Prioritize active account first, then hydrate remaining accounts with bounded concurrency (4) instead of serially
+  const activeId = useAccountStore.getState().activeAccountId;
+  const ordered = activeId
+    ? [...accounts.filter((a) => a.zalo_id === activeId), ...accounts.filter((a) => a.zalo_id !== activeId)]
+    : accounts;
+  for (const account of ordered) {
     chatStore.setConversationsLoading(account.zalo_id, true);
   }
-  try {
-    for (const account of accounts) {
+  const loadOne = async (account: { zalo_id: string }) => {
+    try {
       const existing = useChatStore.getState().contacts[account.zalo_id];
-      if ((existing?.length || 0) >= limit) continue;
-
-      try {
-        const result = await DataAccessor.getConversations(account.zalo_id, limit, 0);
-        const items = Array.isArray(result?.items) ? result.items : [];
-        if (items.length > 0) {
-          console.log(`[App] Loaded ${items.length} conversations from REST for ${account.zalo_id}`);
-          const current = useChatStore.getState().contacts[account.zalo_id] || [];
-          const seen = new Set(items.map((contact: any) => contact.contact_id));
-          useChatStore.getState().setContacts(account.zalo_id, [
-            ...items,
-            ...current.filter((contact: any) => !seen.has(contact.contact_id)),
-          ]);
-        } else {
-          console.warn(`[App] REST returned 0 conversations for ${account.zalo_id}`);
-        }
-      } catch (err) {
-        console.warn(`[App] Failed to load conversations from REST for ${account.zalo_id}:`, err);
+      if ((existing?.length || 0) >= limit) return;
+      const result = await DataAccessor.getConversations(account.zalo_id, limit, 0);
+      const items = Array.isArray(result?.items) ? result.items : [];
+      if (items.length > 0) {
+        const current = useChatStore.getState().contacts[account.zalo_id] || [];
+        const seen = new Set(items.map((contact: any) => contact.contact_id));
+        useChatStore.getState().setContacts(account.zalo_id, [
+          ...items,
+          ...current.filter((contact: any) => !seen.has(contact.contact_id)),
+        ]);
       }
-    }
-  } finally {
-    for (const account of accounts) {
+    } catch (err) {
+      console.warn(`[App] Failed to load conversations from REST for ${account.zalo_id}:`, err);
+    } finally {
       useChatStore.getState().setConversationsLoading(account.zalo_id, false);
     }
+  };
+  const CONCURRENCY = 4;
+  for (let i = 0; i < ordered.length; i += CONCURRENCY) {
+    await Promise.allSettled(ordered.slice(i, i + CONCURRENCY).map(loadOne));
   }
 }
 
@@ -875,16 +883,16 @@ export default function App() {
           );
         }
 
-        // Load flags (non-blocking, with timeout)
+        // Load flags in parallel (bounded with 3s timeout so workspace switching doesn't stall serially)
         const { loadFlags } = useAppStore.getState();
-        for (const acc of nextAccounts) {
-          try {
-            await Promise.race([
+        await Promise.allSettled(
+          nextAccounts.map((acc) =>
+            Promise.race([
               loadFlags(acc.zalo_id),
-              new Promise(r => setTimeout(r, 3000)),
-            ]);
-          } catch {}
-        }
+              new Promise((r) => setTimeout(r, 3000)),
+            ]).catch(() => {}),
+          ),
+        );
 
         ipc.app?.setBadge(getFilteredUnreadCount());
       } catch (err) {
@@ -1865,7 +1873,9 @@ export default function App() {
                         </RenderErrorBoundary>
                       )}
                       {/* Telegram channel post comments: overlay on the channel + composer (the channel keeps its scroll position below) */}
-                      <TelegramPostDiscussionHost activeAccountId={activeAccountId} activeThreadId={activeThreadId} />
+                      <Suspense fallback={null}>
+                        <TelegramPostDiscussionHost activeAccountId={activeAccountId} activeThreadId={activeThreadId} />
+                      </Suspense>
                     </div>
                     {/* Group board panel */}
                     {showGroupBoard && activeThreadId && activeAccountId && (() => {
@@ -1990,7 +2000,9 @@ export default function App() {
 
       {/* Add Account Modal */}
       {addAccountModalOpen && (
-        <AddAccountModal onClose={() => setAddAccountModalOpen(false)} />
+        <Suspense fallback={null}>
+          <AddAccountModal onClose={() => setAddAccountModalOpen(false)} />
+        </Suspense>
       )}
 
       {/* Global Notification (subscribes to the store itself) */}
@@ -2068,7 +2080,9 @@ export default function App() {
       <InAppMessageToasts belowFriendRequest={friendRequestQueue.length > 0} />
 
       {/* Telegram bot Mini App (runs inside the app) + the Telegram login box of the bot button */}
-      <TelegramMiniAppHost />
+      <Suspense fallback={null}>
+        <TelegramMiniAppHost />
+      </Suspense>
       {/* Zalo / Telegram group links and bot ?start links tapped in a message: Join / Start box (lib/chat/links/chatLinks) */}
       <ChatLinkHost />
 
@@ -2089,10 +2103,12 @@ export default function App() {
 
       {/* Account Init Panel - shown once for new/uninitialized accounts */}
       {accountInitId && (
-        <AccountInitPanel
-          accountId={accountInitId}
-          onClose={() => setAccountInitId(null)}
-        />
+        <Suspense fallback={null}>
+          <AccountInitPanel
+            accountId={accountInitId}
+            onClose={() => setAccountInitId(null)}
+          />
+        </Suspense>
       )}
 
       {/* Auto-update notification - bottom-right corner */}
@@ -2105,9 +2121,13 @@ export default function App() {
         </Suspense>
       </RenderErrorBoundary>
       <RenderErrorBoundary name="onboarding-tour" variant="inline">
-        <OnboardingTourModal />
+        <Suspense fallback={null}>
+          <OnboardingTourModal />
+        </Suspense>
       </RenderErrorBoundary>
-      <SupportReportModal />
+      <Suspense fallback={null}>
+        <SupportReportModal />
+      </Suspense>
       <AccountSwitcherOverlay />
       {/* Incoming Telegram call: decline / open chat (Zago Care cannot answer the call yet) */}
       <TelegramIncomingCall />

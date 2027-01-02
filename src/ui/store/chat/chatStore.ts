@@ -17,6 +17,7 @@ import { FB_TEMPLATE_MSG_TYPE, fbTemplateFromAttachments, shouldUpgradeFbTemplat
 import { tr } from '../../../shared/i18n';
 
 const MESSAGE_TOPIC_KEY_SEPARATOR = '__tg_topic__';
+const typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 /**
  * Conversations of Telegram / Facebook accounts always carry the account's channel (resolveChannel): the contacts.channel column
@@ -644,9 +645,10 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       }
 
       const updated = [...filtered, message];
-      // Sort by timestamp ASC to maintain chronological order
-      // (needed when old messages arrive after new ones, e.g. getGroupChatHistory)
-      updated.sort(compareMessagesChronologically);
+      // Fast-path: 99% of incoming messages arrive chronologically at the end — skip O(M log M) sort
+      if (filtered.length > 0 && compareMessagesChronologically(filtered[filtered.length - 1], message) > 0) {
+        updated.sort(compareMessagesChronologically);
+      }
       return { messages: { ...state.messages, [key]: updated } };
     });
   },
@@ -747,36 +749,54 @@ export const useChatStore = create<ChatStore>((set, get) => ({
   updateContact: (zaloId, contact) =>
     set((state) => {
       const list = state.contacts[zaloId] || [];
-      const exists = list.some((c) => c.contact_id === contact.contact_id);
+      const existingIdx = list.findIndex((c) => c.contact_id === contact.contact_id);
       const fixChannel = ownerChannelFix(zaloId);
       const withChannel = (c: ContactItem): ContactItem => (fixChannel && isZalo(c.channel) ? { ...c, channel: fixChannel } : c);
       // Nothing changes (avatar / group info loaders often write the values the row already has): keep the same list,
       // a new one re-renders the conversation list and the open chat window
-      if (exists) {
-        const current = list.find((c) => c.contact_id === contact.contact_id)!;
+      if (existingIdx >= 0) {
+        const current = list[existingIdx];
         const same = withChannel(current) === current
           && Object.keys(contact).every((key) => Object.is((current as any)[key], (contact as any)[key]));
         if (same) return state;
+        const nextItem = withChannel({ ...current, ...contact });
+        const timeChanged = (nextItem.last_message_time || 0) !== (current.last_message_time || 0);
+        // Fast-path: when last_message_time did not change (alias, avatar, unread, mention, profile), replace in place in O(N) without sorting
+        if (!timeChanged) {
+          const updated = list.slice();
+          updated[existingIdx] = nextItem;
+          return { contacts: { ...state.contacts, [zaloId]: updated } };
+        }
+        // When last_message_time changed, re-insert in sorted position in O(N) instead of O(N log N) full sort
+        const nextTime = nextItem.last_message_time || 0;
+        const updated = list.slice();
+        updated.splice(existingIdx, 1);
+        let insertAt = 0;
+        while (insertAt < updated.length && (updated[insertAt].last_message_time || 0) > nextTime) {
+          insertAt++;
+        }
+        updated.splice(insertAt, 0, nextItem);
+        return { contacts: { ...state.contacts, [zaloId]: updated } };
       }
-      const updated = exists
-        ? list.map((c) => (c.contact_id === contact.contact_id ? withChannel({ ...c, ...contact }) : c))
-        : [
-            ...list,
-            withChannel({
-              // Safe defaults so display_name is never undefined
-              owner_zalo_id: zaloId,
-              display_name: contact.contact_id || '',
-              avatar_url: '',
-              is_friend: 0,
-              contact_type: 'user',
-              unread_count: 0,
-              last_message: '',
-              last_message_time: 0,
-              ...contact,
-            } as ContactItem),
-          ];
-      // Sort by last_message_time desc
-      updated.sort((a, b) => (b.last_message_time || 0) - (a.last_message_time || 0));
+      const nextItem = withChannel({
+        // Safe defaults so display_name is never undefined
+        owner_zalo_id: zaloId,
+        display_name: contact.contact_id || '',
+        avatar_url: '',
+        is_friend: 0,
+        contact_type: 'user',
+        unread_count: 0,
+        last_message: '',
+        last_message_time: 0,
+        ...contact,
+      } as ContactItem);
+      const nextTime = nextItem.last_message_time || 0;
+      const updated = list.slice();
+      let insertAt = 0;
+      while (insertAt < updated.length && (updated[insertAt].last_message_time || 0) > nextTime) {
+        insertAt++;
+      }
+      updated.splice(insertAt, 0, nextItem);
       return { contacts: { ...state.contacts, [zaloId]: updated } };
     }),
 
@@ -829,14 +849,14 @@ export const useChatStore = create<ChatStore>((set, get) => ({
   markReplied: (zaloId, contactId) =>
     set((state) => {
       const list = state.contacts[zaloId] || [];
-      return {
-        contacts: {
-          ...state.contacts,
-          [zaloId]: list.map((c) =>
-            c.contact_id === contactId ? { ...c, unread_count: c.marked_unread ? 1 : 0, is_replied: 1 } : c
-          ),
-        },
-      };
+      const idx = list.findIndex((c) => c.contact_id === contactId);
+      if (idx < 0) return state;
+      const cur = list[idx];
+      const nextUnread = cur.marked_unread ? 1 : 0;
+      if (cur.unread_count === nextUnread && cur.is_replied === 1) return state;
+      const updated = list.slice();
+      updated[idx] = { ...cur, unread_count: nextUnread, is_replied: 1 };
+      return { contacts: { ...state.contacts, [zaloId]: updated } };
     }),
 
   syncRepliedState: (zaloId, contactId, ownZaloId) =>
@@ -1255,22 +1275,36 @@ export const useChatStore = create<ChatStore>((set, get) => ({
 
   setTyping: (zaloId, threadId, userId) => {
     const key = `${zaloId}_${threadId}_${userId}`;
-    set((state) => ({ typingUsers: { ...state.typingUsers, [key]: Date.now() } }));
-    // Auto-clear after 8s max (an incoming message clears it earlier via clearTypingForThread).
-    // Threshold 7.5s (< the timer's 8s): the old 9.5s threshold was never reached → the key was never deleted.
-    setTimeout(() => {
+    const now = Date.now();
+    // Avoid creating redundant timers when repeated typing events arrive for the same user
+    const existingTimer = typingTimers.get(key);
+    if (existingTimer) clearTimeout(existingTimer);
+    set((state) => {
+      const prev = state.typingUsers[key];
+      // Skip store churn if typing timestamp was already refreshed within the last 1.5s
+      if (prev && now - prev < 1500) return state;
+      return { typingUsers: { ...state.typingUsers, [key]: now } };
+    });
+    const timer = setTimeout(() => {
+      typingTimers.delete(key);
       set((state) => {
-        // Nothing left to delete → keep the state (returning a new object would make every subscribed screen re-render)
         if (!state.typingUsers[key] || Date.now() - state.typingUsers[key] < 7500) return state;
         const updated = { ...state.typingUsers };
         delete updated[key];
         return { typingUsers: updated };
       });
     }, 8000);
+    typingTimers.set(key, timer);
   },
 
   clearTypingForThread: (zaloId, threadId) => {
     const prefix = `${zaloId}_${threadId}_`;
+    for (const [k, t] of typingTimers) {
+      if (k.startsWith(prefix)) {
+        clearTimeout(t);
+        typingTimers.delete(k);
+      }
+    }
     set((state) => {
       const updated = { ...state.typingUsers };
       let changed = false;
@@ -1295,13 +1329,21 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     const key = `${zaloId}_${threadId}`;
     set((state) => {
       const prev = state.seenInfo[key];
-      // Merge UIDs - deduplicate, keep union
+      const nextMsgId = msgId || prev?.msgId || 'seen';
       const prevUids = prev?.seenUids || [];
-      const merged = Array.from(new Set([...prevUids, ...seenUids]));
+      const mergedSet = new Set(prevUids);
+      let added = false;
+      for (const uid of seenUids) {
+        if (!mergedSet.has(uid)) {
+          mergedSet.add(uid);
+          added = true;
+        }
+      }
+      if (prev && !added && prev.msgId === nextMsgId && prev.isGroup === isGroup) return state;
       return {
         seenInfo: {
           ...state.seenInfo,
-          [key]: { msgId: msgId || prev?.msgId || 'seen', seenUids: merged, isGroup },
+          [key]: { msgId: nextMsgId, seenUids: Array.from(mergedSet), isGroup },
         },
       };
     });
@@ -1309,16 +1351,25 @@ export const useChatStore = create<ChatStore>((set, get) => ({
 
   setPresence: (zaloId, userId, status, wasOnline) => {
     const key = `${zaloId}_${userId}`;
-    set((state) => ({
-      userPresence: {
-        ...state.userPresence,
-        [key]: {
-          status,
-          lastSeen: wasOnline || (status === 'online' ? Math.floor(Date.now() / 1000) : state.userPresence[key]?.lastSeen),
-          updatedAt: Date.now(),
+    const now = Date.now();
+    set((state) => {
+      const prev = state.userPresence[key];
+      const nextLastSeen = wasOnline || (status === 'online' ? Math.floor(now / 1000) : prev?.lastSeen);
+      // Skip redundant presence updates when status & lastSeen are unchanged within 30s
+      if (prev && prev.status === status && prev.lastSeen === nextLastSeen && now - prev.updatedAt < 30_000) {
+        return state;
+      }
+      return {
+        userPresence: {
+          ...state.userPresence,
+          [key]: {
+            status,
+            lastSeen: nextLastSeen,
+            updatedAt: now,
+          },
         },
-      },
-    }));
+      };
+    });
   },
 
   getPresence: (zaloId, userId) => {
